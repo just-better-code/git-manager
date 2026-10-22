@@ -10,6 +10,7 @@
 #include "Patch.h"
 #include "Blob.h"
 #include "Id.h"
+#include "Index.h"
 #include "Repository.h"
 #include "git2/config.h"
 #include "git2/filter.h"
@@ -17,6 +18,8 @@
 #include <QDataStream>
 #include <QFile>
 #include <QMap>
+#include <QFileInfo>
+#include <QSaveFile>
 
 namespace git {
 
@@ -511,6 +514,86 @@ Patch Patch::forDisplay(int contextLines, bool ignoreWhitespace,
                             contextLines, ignoreWhitespace);
   if (!result.isValid() && error) *error = QObject::tr("Unable to generate comparison.");
   return result;
+}
+
+bool Patch::revertWorkdirBlock(const Repository &repo, const QByteArray &expectedWorking,
+                              int block, QString *error) const {
+  if (error) error->clear();
+  auto fail = [error](const QString &message) {
+    if (error) *error = message;
+    return false;
+  };
+  if (!isValid() || isBinary() || block < 0 || !repo.isValid())
+    return fail(QObject::tr("This block cannot be restored."));
+  const QString path = name();
+  const QString root = repo.workdir().canonicalPath() + '/';
+  QFile file(repo.workdir().filePath(path));
+  QFileInfo info(file);
+  if (!info.isFile() || info.isSymLink() || !info.canonicalFilePath().startsWith(root))
+    return fail(QObject::tr("Only regular files inside this working tree can be restored."));
+  if (!file.open(QIODevice::ReadOnly)) return fail(file.errorString());
+  const auto current = file.readAll();
+  if (file.error() != QFileDevice::NoError) return fail(file.errorString());
+  file.close();
+  if (current != expectedWorking)
+    return fail(QObject::tr("The file changed since this comparison was opened. Refresh before restoring a block."));
+
+  // Recompute the unfiltered comparison: a filtered display patch must never
+  // become a write operation, nor may an older index overwrite new staging.
+  repo.index().read();
+  auto diff = repo.diffIndexToWorkdir(Index(), nullptr, false, {path});
+  const int index = diff.isValid() ? diff.indexOf(path) : -1;
+  if (index < 0) return fail(QObject::tr("The comparison changed. Refresh before restoring a block."));
+  const auto fresh = diff.patch(index).forDisplay(-1, false);
+  if (!fresh.isValid() || fresh.mOldBuffer != mOldBuffer || fresh.mNewBuffer != mNewBuffer)
+    return fail(QObject::tr("The index or comparison changed. Refresh before restoring a block."));
+
+  QByteArray restored;
+  int number = -1;
+  bool found = false;
+  for (int h = 0; h < fresh.count(); ++h) {
+    bool inChange = false;
+    for (int l = 0; l < fresh.lineCount(h); ++l) {
+      const char kind = fresh.lineOrigin(h, l);
+      if (kind == '+' || kind == '-') {
+        if (!inChange) { ++number; inChange = true; }
+        if (number == block) found = true;
+        if ((number == block && kind == '-') || (number != block && kind == '+'))
+          restored += fresh.lineContent(h, l);
+      } else if (kind == ' ') {
+        inChange = false;
+        restored += fresh.lineContent(h, l);
+      }
+      // EOF newline annotations are metadata, never source bytes.
+    }
+  }
+  if (!found) return fail(QObject::tr("This block is no longer available."));
+
+  const auto filters = repo.filters(path);
+  auto smudge = [&filters](const QByteArray &bytes, QByteArray &out) {
+    if (!filters.isValid()) { out = bytes; return true; }
+    git_buf buffer = GIT_BUF_INIT;
+    const int result = git_filter_list_apply_to_buffer(&buffer, filters, bytes.constData(), bytes.size());
+    if (!result) out = QByteArray(buffer.ptr, buffer.size);
+    git_buf_dispose(&buffer);
+    return result == 0;
+  };
+  QByteArray roundtrip, output;
+  if (!smudge(mNewBuffer, roundtrip) || !smudge(restored, output))
+    return fail(QObject::tr("Unable to apply this file's Git filters."));
+  if (roundtrip != expectedWorking)
+    return fail(QObject::tr("Git filters cannot reproduce this working file exactly. Restore the block in Unified view."));
+  QSaveFile save(file.fileName());
+  save.setDirectWriteFallback(false);
+  if (!save.open(QIODevice::WriteOnly)) return fail(save.errorString());
+  if (save.write(output) != output.size()) return fail(save.errorString());
+  // Confirmation and filters may have taken time. Check again before the
+  // atomic replacement; QSaveFile never truncates the original on failure.
+  if (!file.open(QIODevice::ReadOnly) || file.readAll() != expectedWorking)
+    return fail(QObject::tr("The file changed while restoring. Refresh and try again."));
+  file.close();
+  if (!save.commit()) return fail(save.errorString());
+  return true;
 }
 
 void Patch::clearConflictResolutions(const Repository &repo) {

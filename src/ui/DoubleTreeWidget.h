@@ -13,6 +13,7 @@
 #include "DiffTreeModel.h"
 #include "DetailView.h"
 #include "git/Index.h"
+#include "git/Patch.h"
 #include <QModelIndexList>
 #include "conf/Settings.h"
 
@@ -131,6 +132,8 @@ private:
   QList<QAction *> mViewActions;
   QAction *mDiffNotice{nullptr};
   QLabel *mDiffTitle{nullptr};
+  git::Patch mWorkdirPatch;
+  QByteArray mWorkdirSnapshot;
   QLabel *mInventoryNotice{nullptr};
   quint64 mInventoryGeneration = 0;
   int mRequestedView = 2;

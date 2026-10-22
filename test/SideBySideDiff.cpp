@@ -6,6 +6,9 @@
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextLayout>
+#include <QToolButton>
+#include <QSignalSpy>
+#include <QProcess>
 #include "git/Commit.h"
 #include "git/Reference.h"
 #include "git/Tree.h"
@@ -13,6 +16,172 @@
 class TestSideBySideDiff : public QObject {
   Q_OBJECT
 private slots:
+  void revertOnlyOneBlock_data() {
+    QTest::addColumn<QByteArray>("before");
+    QTest::addColumn<QByteArray>("after");
+    QTest::addColumn<QByteArray>("expected");
+    QTest::newRow("replacement and insertion") << QByteArray("first\nold\nmiddle\nlast\n")
+        << QByteArray("first\nnew\nmiddle\nlast\nextra\n")
+        << QByteArray("first\nold\nmiddle\nlast\nextra\n");
+    QTest::newRow("deletion") << QByteArray("first\nremoved\nmiddle\nlast\n")
+        << QByteArray("first\nmiddle\nlast\nextra\n")
+        << QByteArray("first\nremoved\nmiddle\nlast\nextra\n");
+    QTest::newRow("insertion") << QByteArray("first\nmiddle\nlast\n")
+        << QByteArray("first\nadded\nmiddle\nlast\nextra\n")
+        << QByteArray("first\nmiddle\nlast\nextra\n");
+    QTest::newRow("CRLF") << QByteArray("first\r\nold\r\nmiddle\r\nlast\r\n")
+        << QByteArray("first\r\nnew\r\nmiddle\r\nlast\r\nextra\r\n")
+        << QByteArray("first\r\nold\r\nmiddle\r\nlast\r\nextra\r\n");
+    QTest::newRow("no final newline") << QByteArray("first\nold\nmiddle\nlast")
+        << QByteArray("first\nnew\nmiddle\nlast\nextra")
+        << QByteArray("first\nold\nmiddle\nlast\nextra");
+    QTest::newRow("EOF newline only") << QByteArray("first\nlast\n")
+        << QByteArray("first\nlast") << QByteArray("first\nlast\n");
+  }
+  void revertOnlyOneBlock() {
+    QFETCH(QByteArray, before);
+    QFETCH(QByteArray, after);
+    QFETCH(QByteArray, expected);
+    Test::ScratchRepository repo;
+    const QString name = "literal[1].txt";
+    const auto path = repo->workdir().filePath(name);
+    auto write = [&path](const QByteArray &bytes) {
+      QFile file(path);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      QCOMPARE(file.write(bytes), bytes.size());
+    };
+    write("head version\n");
+    repo->index().setStaged({name}, true);
+    QVERIFY(repo->commit("Initial file"));
+    write(before);
+    repo->index().setStaged({name}, true);
+    QFile index(repo->dir().filePath("index"));
+    QVERIFY(index.open(QIODevice::ReadOnly));
+    const auto stagedBytes = index.readAll();
+    index.close();
+    write(after);
+    auto diff = repo->diffIndexToWorkdir();
+    auto patch = diff.patch(diff.indexOf(name)).forDisplay(-1, false);
+    QString error;
+    QVERIFY2(patch.revertWorkdirBlock(repo, after, 0, &error), qPrintable(error));
+    QFile result(path);
+    QVERIFY(result.open(QIODevice::ReadOnly));
+    QCOMPARE(result.readAll(), expected);
+    QVERIFY(index.open(QIODevice::ReadOnly));
+    QCOMPARE(index.readAll(), stagedBytes);
+  }
+  void refusesStaleFileAndIndex() {
+    Test::ScratchRepository repo;
+    const QString name = "stale.txt";
+    const auto path = repo->workdir().filePath(name);
+    auto write = [&path](const QByteArray &bytes) {
+      QFile file(path);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      QCOMPARE(file.write(bytes), bytes.size());
+    };
+    write("before\n");
+    repo->index().setStaged({name}, true);
+    QVERIFY(repo->commit("Initial file"));
+    write("after\n");
+    auto diff = repo->diffIndexToWorkdir();
+    auto patch = diff.patch(diff.indexOf(name)).forDisplay(-1, false);
+    write("external edit\n");
+    QString error;
+    QVERIFY(!patch.revertWorkdirBlock(repo, "after\n", 0, &error));
+    QVERIFY(error.contains("file changed"));
+    repo->index().setStaged({name}, true);
+    write("after\n");
+    QVERIFY(!patch.revertWorkdirBlock(repo, "after\n", 0, &error));
+    QVERIFY(error.contains("index or comparison changed"));
+    QFile result(path);
+    QVERIFY(result.open(QIODevice::ReadOnly));
+    QCOMPARE(result.readAll(), QByteArray("after\n"));
+  }
+  void revertRespectsCrlfAttributes() {
+    Test::ScratchRepository repo;
+    auto write = [&repo](const QString &name, const QByteArray &bytes) {
+      QFile file(repo->workdir().filePath(name));
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      QCOMPARE(file.write(bytes), bytes.size());
+    };
+    write(".gitattributes", "*.txt text eol=crlf\n");
+    write("sample.txt", "first\r\nold\r\nlast\r\n");
+    repo->index().setStaged({".gitattributes", "sample.txt"}, true);
+    QVERIFY(repo->commit("CRLF attributes"));
+    const QByteArray after("first\r\nnew\r\nlast\r\nextra\r\n");
+    write("sample.txt", after);
+    auto diff = repo->diffIndexToWorkdir();
+    const auto patch = diff.patch(diff.indexOf("sample.txt")).forDisplay(-1, false);
+    QString error;
+    QVERIFY2(patch.revertWorkdirBlock(repo, after, 0, &error), qPrintable(error));
+    QFile file(repo->workdir().filePath("sample.txt"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), QByteArray("first\r\nold\r\nlast\r\nextra\r\n"));
+  }
+  void visibleBlockButtonsFollowScrollAndReadOnlyMode() {
+    SideBySideDiff view;
+    view.resize(1000, 400);
+    view.setPatch(git::Patch::fromBuffers("a\nb\nc\n", "a\nnew\nc\n", "file.txt", "file.txt", -1));
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    view.setRevertEnabled(true);
+    auto button = view.findChild<QToolButton *>("RevertDiffBlock");
+    QVERIFY(button);
+    QTRY_VERIFY(button->isVisible());
+    QSignalSpy requested(&view, &SideBySideDiff::revertBlockRequested);
+    QTest::mouseClick(button, Qt::LeftButton);
+    QCOMPARE(requested.size(), 1);
+    QCOMPARE(requested.first().first().toInt(), 0);
+    const QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) QVERIFY(view.grab().save(QDir(shots).filePath("block-revert.png")));
+    view.setRevertEnabled(false);
+    QVERIFY(!button->isVisible());
+    view.activateWindow();
+    view.findChild<QPlainTextEdit *>("DiffNew")->setFocus();
+  }
+  void compactSidesKeepSourceAndScrollAnchors_data() {
+    QTest::addColumn<bool>("removed");
+    QTest::newRow("insertion") << false;
+    QTest::newRow("deletion") << true;
+  }
+  void compactSidesKeepSourceAndScrollAnchors() {
+    QFETCH(bool, removed);
+    QByteArray original;
+    for (int i = 0; i < 220; ++i)
+      original += i == 10 ? QByteArray("\n") : "line " + QByteArray::number(i) + '\n';
+    QByteArray inserted;
+    for (int i = 0; i < 80; ++i) inserted += "added " + QByteArray::number(i) + '\n';
+    auto changed = original;
+    changed.replace("line 49\n", "line 49\n" + inserted);
+    if (removed) qSwap(original, changed);
+    SideBySideDiff view;
+    view.resize(1200, 500);
+    view.setPatch(git::Patch::fromBuffers(original, changed, "compact.txt", "compact.txt", -1));
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto before = view.findChild<QPlainTextEdit *>("DiffOld");
+    auto after = view.findChild<QPlainTextEdit *>("DiffNew");
+    QCOMPARE(before->toPlainText(), QString::fromUtf8(original.chopped(1)));
+    QCOMPARE(after->toPlainText(), QString::fromUtf8(changed.chopped(1)));
+    auto compact = removed ? after : before;
+    auto extended = removed ? before : after;
+    QCOMPARE(compact->blockCount(), 220);
+    QCOMPARE(extended->blockCount(), 300);
+    QVERIFY(compact->document()->findBlockByNumber(10).text().isEmpty());
+    // Scrolling within the insertion anchors the old side at the insertion
+    // boundary rather than allocating eighty empty placeholder lines.
+    extended->verticalScrollBar()->setValue(70);
+    QCOMPARE(compact->verticalScrollBar()->value(), 50);
+    extended->verticalScrollBar()->setValue(155);
+    QCOMPARE(compact->verticalScrollBar()->value(), 75);
+    compact->verticalScrollBar()->setValue(100);
+    QCOMPARE(extended->verticalScrollBar()->value(), 180);
+    view.navigateChange(true);
+    QCOMPARE(compact->textCursor().block().text(), QString("line 50"));
+    QCOMPARE(extended->textCursor().block().text(), QString("added 0"));
+    const QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) QVERIFY(view.grab().save(QDir(shots).filePath(removed ? "compact-deletion.png" : "compact-insertion.png")));
+  }
   void selectedPathDiffIsLiteralAndKeepsComparisonSides() {
     Test::ScratchRepository repo;
     auto write = [&repo](const QString &name, const QByteArray &bytes) {
@@ -62,7 +231,7 @@ private slots:
     QVERIFY(!before->toPlainText().contains("@@"));
     QVERIFY(before->toPlainText().contains("lines hidden"));
     QVERIFY(!before->toPlainText().contains("value_60"));
-    QCOMPARE(before->blockCount(), after->blockCount());
+    QCOMPARE(after->blockCount() - before->blockCount(), 2);
     QCOMPARE(view.changeCount(), 3);
     // Search expands context on either side, including text absent from the
     // visible document, then selects actual source text.
@@ -90,7 +259,7 @@ private slots:
     before->setFocus();
     QTest::keyClick(before, Qt::Key_Return);
     QVERIFY(!before->toPlainText().contains("value_60"));
-    QCOMPARE(before->blockCount(), after->blockCount());
+    QCOMPARE(after->blockCount() - before->blockCount(), 2);
     after->setFocus();
     view.find("value_10");
     QVERIFY(after->toPlainText().contains("value_10"));
@@ -105,8 +274,12 @@ private slots:
     QVERIFY(colors.size() >= 3);
     for (int i = 0; i < 4; ++i) {
       view.navigateChange();
-      QCOMPARE(before->textCursor().blockNumber(), after->textCursor().blockNumber());
-      QCOMPARE(before->verticalScrollBar()->value(), after->verticalScrollBar()->value());
+      QVERIFY(before->textCursor().block().isValid());
+      QVERIFY(after->textCursor().block().isValid());
+      if (i == 0 || i == 3) {
+        QVERIFY(before->textCursor().block().text().contains("value_20"));
+        QVERIFY(after->textCursor().block().text().contains("value_20"));
+      }
     }
     const QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
     if (!shots.isEmpty()) QVERIFY(view.grab().save(QDir(shots).filePath("reference-diff.png")));
@@ -132,13 +305,13 @@ private slots:
     QCOMPARE(string.foreground().color(), formatAt(3, 21).foreground().color());
     QVERIFY(editor->toPlainText().contains(QString::fromUtf8("Привіт 🐧")));
   }
-  void alignsInsertionsAndRemovals() {
+  void omitsInsertionPadding() {
     SideBySideDiff view;
     view.setPatch(git::Patch::fromBuffers("first\nold\nlast\n", "first\nnew\nextra\nlast\n",
                                          "example.txt", "example.txt"));
     auto before = view.findChild<QPlainTextEdit *>("DiffOld");
     auto after = view.findChild<QPlainTextEdit *>("DiffNew");
-    QCOMPARE(before->blockCount(), after->blockCount());
+    QCOMPARE(after->blockCount(), before->blockCount() + 1);
     QVERIFY(before->toPlainText().contains("old"));
     QVERIFY(!before->toPlainText().contains("extra"));
     QVERIFY(after->toPlainText().contains("extra"));
