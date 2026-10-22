@@ -43,6 +43,8 @@ GitFlow tests перевіряють refs/content, Full/Light × merge/rebase ×
 
 ## Перспективи й фокус
 
+Постійний ReferenceView має hierarchical model з єдиним невидимим root: Local Branches, кожний remote, Tags, Stashes. Не встановлюйте rootIndex у parent вибраного leaf: це знову приховає інші секції. Popup ReferenceList зберігає плоску модель і tabs. Recursive proxy filter використовує повний шлях для всіх типів refs; групи без збігів прибираються. При пошуку розкривайте збіги після proxy layout events; після очищення відновлюйте лише вручну згорнуті шляхи. Checkout у persistent ReferenceWidget не повинен закривати дерево, як успадкований dropdown.
+
 У History не позиціонуйте автора/комітера/дату через `move()` та ручні size hints: довга локалізована дата обрізалася у вузькій панелі. Використовується Qt layout із word wrap, а metadata stack має вертикальну політику Maximum. Workspace перевіряє фактичні межі labels, ширину панелі та перемикання Main/History з довгими даними й українською датою.
 
 `RepoView::panelWidget/focusPanel` адресують branches, files, changes, journal, commit та output; Repositories належить MainWindow. Фокус Commit переводить історичний вибір у working tree і відкриває composer. При переході до згорнутої панелі `MainWindow::revealPanel` відновлює доступне місце в ancestor splitters.

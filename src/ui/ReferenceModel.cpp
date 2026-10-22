@@ -5,10 +5,12 @@
 #include "git/Branch.h"
 #include "git/TagRef.h"
 #include "git/Config.h"
+#include "git/Remote.h"
 #include "Icons.h"
 
 #include <QDateTime>
 #include <functional>
+#include <QMap>
 
 namespace {
 const QString kNowrapFmt = "<span style='white-space: nowrap'>%1</span>";
@@ -31,6 +33,10 @@ ReferenceModel::ReferenceModel(const git::Repository &repo,
     connect(notifier, &git::RepositoryNotifier::referenceRemoved, this,
             &ReferenceModel::update);
     connect(notifier, &git::RepositoryNotifier::referenceUpdated, this,
+            &ReferenceModel::update);
+    connect(notifier, &git::RepositoryNotifier::remoteAdded, this,
+            &ReferenceModel::update);
+    connect(notifier, &git::RepositoryNotifier::remoteRemoved, this,
             &ReferenceModel::update);
   }
 }
@@ -108,41 +114,74 @@ void ReferenceModel::buildHierarchy() {
     parent->children << node;
     return node.data();
   };
+  Node *stashes = nullptr;
+  QMap<QString, Node *> remoteRoots;
+  auto remoteRoot = [&](const QString &name) {
+    if (remoteRoots.contains(name)) return remoteRoots.value(name);
+    auto root = append(mRoot.data(), name, ":remote/" + name, "cloud");
+    const auto remote = mRepo.lookupRemote(name);
+    root->tooltip = remote.isValid() ? remote.url() : name;
+    remoteRoots.insert(name, root);
+    return root;
+  };
   for (const auto &list : mRefs) {
-    auto root = append(mRoot.data(), list.name, ":" + list.name, QString());
-    Node *stashes = nullptr;
+    Node *root = nullptr;
+    if (list.type == Branches) root = append(mRoot.data(), tr("Local Branches"), ":local", "git-branch");
+    else if (list.type == Tags) root = append(mRoot.data(), tr("Tags"), ":tags", "tag");
+    else {
+      auto remotes = mRepo.remotes();
+      std::sort(remotes.begin(), remotes.end(), [](const auto &a, const auto &b) {
+        return a.name().localeAwareCompare(b.name()) < 0;
+      });
+      for (const auto &remote : remotes) remoteRoot(remote.name());
+    }
     for (const auto &ref : list.refs) {
       if (!ref.isValid()) continue;
       if (ref.isStash()) {
-        if (!stashes) stashes = append(root, tr("Stashes"), ":" + list.name + "/@stashes/", "archive");
+        if (!stashes) stashes = append(mRoot.data(), tr("Stashes"), ":stashes", "archive");
         append(stashes, tr("Latest stash"), ref.name(), "archive-restore", ref);
         continue;
       }
       auto parent = root;
-      auto parts = ref.name().split('/');
+      auto shortName = ref.name();
+      if (list.type == Remotes) {
+        const auto remote = git::Branch(ref).remote();
+        const auto name = remote.isValid() ? remote.name() : shortName.section('/', 0, 0);
+        parent = remoteRoot(name);
+        shortName.remove(0, name.size() + 1);
+      }
+      const auto parts = shortName.split('/');
       QString path;
       for (int i = 0; i + 1 < parts.size(); ++i) {
         path += parts[i] + "/";
         Node *folder = nullptr;
         for (const auto &child : parent->children)
           if (!child->ref.isValid() && child->text == parts[i]) { folder = child.data(); break; }
-        if (!folder) folder = append(parent, parts[i], ":" + list.name + "/" + path,
-            list.type == Remotes && i == 0 ? "cloud" : folderIcon(path));
+        if (!folder) folder = append(parent, parts[i], parent->path + "/" + parts[i], folderIcon(path));
         parent = folder;
       }
       append(parent, parts.last(), ref.name(), ref.isTag() ? "tag" :
           ref.isDetachedHead() ? "git-commit-horizontal" : "git-branch", ref);
     }
-    std::function<void(Node *)> sort = [&sort, stashes](Node *node) {
-      std::stable_sort(node->children.begin(), node->children.end(), [stashes](const auto &a, const auto &b) {
-        if (a.data() == stashes) return false;
-        if (b.data() == stashes) return true;
+  }
+  // Keep the section order from the reference: local branches, each remote,
+  // tags, then stashes. Within every section folders precede real references.
+  if (stashes) {
+    for (int i = 0; i < mRoot->children.size(); ++i)
+      if (mRoot->children[i].data() == stashes) { mRoot->children.move(i, mRoot->children.size() - 1); break; }
+  }
+  std::function<int(Node *)> finish = [&finish](Node *node) {
+      std::stable_sort(node->children.begin(), node->children.end(), [](const auto &a, const auto &b) {
         if (a->children.isEmpty() != b->children.isEmpty()) return !a->children.isEmpty();
         return a->text.localeAwareCompare(b->text) < 0;
       });
-      for (const auto &child : node->children) sort(child.data());
-    };
-    sort(root);
+      int count = node->ref.isValid() ? 1 : 0;
+      for (const auto &child : node->children) count += finish(child.data());
+      return count;
+  };
+  for (const auto &section : mRoot->children) {
+    const int count = finish(section.data());
+    section->text += tr(" (%1)").arg(count);
   }
 }
 
@@ -288,17 +327,18 @@ QModelIndex ReferenceModel::firstTag() {
 }
 
 QModelIndex ReferenceModel::firstHierarchicalReference(ReferenceType type) const {
-  const int row = referenceTypeToIndex(type);
-  if (!mRoot || row < 0 || row >= mRoot->children.size()) return {};
-  std::function<QModelIndex(Node *)> first = [this, &first](Node *node) -> QModelIndex {
-    if (node->ref.isValid() && !node->ref.isStash()) return nodeIndex(node);
+  if (!mRoot) return {};
+  std::function<QModelIndex(Node *)> first = [this, type, &first](Node *node) -> QModelIndex {
+    const auto &ref = node->ref;
+    if (ref.isValid() && ((type == Branches && (ref.isLocalBranch() || ref.isDetachedHead())) ||
+        (type == Remotes && ref.isRemoteBranch()) || (type == Tags && ref.isTag()))) return nodeIndex(node);
     for (const auto &child : node->children) {
       const auto result = first(child.data());
       if (result.isValid()) return result;
     }
     return {};
   };
-  return first(mRoot->children[row].data());
+  return first(mRoot.data());
 }
 
 QModelIndex ReferenceModel::index(int row, int column,
@@ -354,13 +394,14 @@ QVariant ReferenceModel::data(const QModelIndex &index, int role) const {
     switch (role) {
       case Qt::DisplayRole: return node->text;
       case Qt::EditRole: return node->path;
-      case Qt::ToolTipRole: return node->ref.isValid() ? node->ref.name() : node->path;
+      case Qt::ToolTipRole: return node->tooltip.isEmpty()
+          ? (node->ref.isValid() ? node->ref.name() : node->text) : node->tooltip;
       case Qt::DecorationRole: return node->icon.isEmpty() ? QVariant() : QVariant::fromValue(Icons::get(node->icon));
       case Qt::UserRole: return node->ref.isValid() ? QVariant::fromValue(node->ref) : QVariant();
       case ReferenceView::QualifiedNameRole: return node->ref.isValid() ? QVariant(node->ref.qualifiedName()) : QVariant();
       case Qt::FontRole: {
         QFont font;
-        font.setBold(node->ref.isValid() && node->ref.isHead());
+        font.setBold(node->parent == mRoot.data() || (node->ref.isValid() && node->ref.isHead()));
         return font;
       }
       default: return {};

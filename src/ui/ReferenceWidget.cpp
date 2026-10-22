@@ -104,6 +104,7 @@ private:
 } // namespace
 
 void ReferenceWidget::setPersistent(bool persistent) {
+  mPersistent = persistent;
   mView->setHierarchical(persistent);
   mView->setMaximumHeight(persistent ? QWIDGETSIZE_MAX : 200);
   mView->setSizePolicy(QSizePolicy::Preferred,
@@ -144,7 +145,9 @@ ReferenceWidget::ReferenceWidget(const git::Repository &repo,
   mView->setSelectionModel(new SelectionModel(mView->model(), repo));
 
   // Close the drop-down list of branches if it has just been checked out.
-  connect(mView, &ReferenceView::checkedOut, [button] { button->click(); });
+  connect(mView, &ReferenceView::checkedOut, this, [this, button] {
+    if (!mPersistent) button->click();
+  });
 
   QVBoxLayout *layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
@@ -168,7 +171,8 @@ ReferenceWidget::ReferenceWidget(const git::Repository &repo,
   });
 
   connect(mView, &ReferenceView::clicked, [this](const QModelIndex &index) {
-    emit referenceSelected(index.data(Qt::UserRole).value<git::Reference>());
+    const auto ref = index.data(Qt::UserRole).value<git::Reference>();
+    if (ref.isValid()) emit referenceSelected(ref);
   });
 
   // Handle model reset.
@@ -240,7 +244,11 @@ void ReferenceWidget::select(const git::Reference &ref, bool suppress) {
     return;
   }
 
-  mView->setRootIndex(index.parent());
+  if (!mPersistent) mView->setRootIndex(index.parent());
+  else if (mView->rootIndex().isValid()) mView->setRootIndex(QModelIndex());
+  if (mPersistent)
+    for (auto parent = index.parent(); parent.isValid(); parent = parent.parent())
+      mView->expand(parent);
   mView->setCurrentIndex(index);
   mView->resetTabIndex();
 }

@@ -67,6 +67,7 @@ protected:
   void checkout(git::Reference &ref);
 
 private:
+  void restoreExpansion();
   bool mPopup;
   bool mHierarchical = false;
   bool mRestoringExpansion = false;

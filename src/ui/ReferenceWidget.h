@@ -43,6 +43,7 @@ private:
   git::Repository mRepo;
   git::Reference mStoredRef;
   bool mSpontaneous = true;
+  bool mPersistent = false;
 };
 
 #endif
