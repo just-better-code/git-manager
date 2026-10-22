@@ -16,6 +16,71 @@
 #include <QVBoxLayout>
 #include <QToolButton>
 #include <QTimer>
+#include <QMouseEvent>
+#include <limits>
+
+class DiffOverview : public QWidget {
+public:
+  struct Marker { int first, count, block, kind; };
+  DiffOverview(QWidget *parent, std::function<void(int)> jump)
+      : QWidget(parent), mJump(std::move(jump)) {
+    setFixedWidth(6);
+    setCursor(Qt::PointingHandCursor);
+    setToolTip(tr("All changes in this source. Click to jump to a change; the outline shows visible source lines."));
+  }
+  void setMarkers(int lines, QList<Marker> markers) {
+    mLines = qMax(1, lines);
+    mMarkers = std::move(markers);
+    update();
+  }
+  void setVisibleSource(const QRect &viewport, int first, int last) {
+    mTrack = QRect(0, viewport.top(), width(), viewport.height());
+    mFirst = first;
+    mLast = last;
+    update();
+  }
+protected:
+  QRectF sourceRect(int first, int count) const {
+    const qreal scale = qMax(1, mTrack.height() - 2) / qreal(mLines);
+    const qreal top = qBound(qreal(mTrack.top()), mTrack.top() + first * scale,
+                            qreal(mTrack.top() + qMax(0, mTrack.height() - 2)));
+    return {0, top, qreal(width()), qMin(qMax(2., count * scale), qreal(mTrack.bottom() + 1) - top)};
+  }
+  void paintEvent(QPaintEvent *) override {
+    QPainter painter(this);
+    painter.fillRect(rect(), palette().color(QPalette::Window));
+    painter.fillRect(mTrack, palette().color(QPalette::Base));
+    painter.setClipRect(mTrack);
+    const bool dark = palette().color(QPalette::Base).lightness() < 128;
+    for (const auto &marker : mMarkers) {
+      const QColor color(marker.kind > 0 ? (dark ? "#70c879" : "#3d9b4a")
+          : marker.kind < 0 ? (dark ? "#e5959c" : "#cb6574") : (dark ? "#d5b668" : "#b68a27"));
+      painter.fillRect(sourceRect(marker.first, marker.count), color);
+    }
+    if (!mMarkers.isEmpty()) {
+      painter.setPen(palette().color(QPalette::Highlight));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRect(sourceRect(mFirst, qMax(1, mLast - mFirst)).adjusted(0, 0, -1, -1));
+    }
+  }
+  void mousePressEvent(QMouseEvent *event) override {
+    if (event->button() != Qt::LeftButton || !mTrack.contains(event->position().toPoint())) return;
+    int nearest = -1;
+    qreal distance = std::numeric_limits<qreal>::max();
+    for (const auto &marker : mMarkers) {
+      const auto area = sourceRect(marker.first, marker.count);
+      const qreal y = event->position().y();
+      const qreal next = y < area.top() ? area.top() - y : y > area.bottom() ? y - area.bottom() : 0;
+      if (next < distance) { nearest = marker.block; distance = next; }
+    }
+    if (nearest >= 0) mJump(nearest);
+  }
+private:
+  std::function<void(int)> mJump;
+  QList<Marker> mMarkers;
+  QRect mTrack;
+  int mLines = 1, mFirst = 0, mLast = 0;
+};
 
 namespace {
 struct Range { int row, start, length; };
@@ -109,11 +174,17 @@ SideBySideDiff::SideBySideDiff(QWidget *parent) : QWidget(parent) {
   mNew->setOuterEdge(Qt::RightEdge);
   mOld->setObjectName("DiffOld");
   mNew->setObjectName("DiffNew");
+  for (int side = 0; side < 2; ++side) {
+    mOverviews[side] = new DiffOverview(this, [this](int block) { jumpToChange(block); });
+    mOverviews[side]->setObjectName(side ? "DiffOverviewNew" : "DiffOverviewOld");
+    mOverviews[side]->setAccessibleName(side ? tr("After changes overview") : tr("Before changes overview"));
+  }
   for (auto edit : {mOld, mNew}) {
     connect(edit, &DiffEditor::foldActivated, this, &SideBySideDiff::toggleFold);
     connect(edit, &QPlainTextEdit::updateRequest, this, [this] {
       mConnections->update();
       updateRevertButtons();
+      updateOverviews();
     });
   }
   for (auto orientation : {Qt::Vertical, Qt::Horizontal}) {
@@ -130,9 +201,11 @@ SideBySideDiff::SideBySideDiff(QWidget *parent) : QWidget(parent) {
   auto comparison = new QHBoxLayout;
   comparison->setContentsMargins(0, 0, 0, 0);
   comparison->setSpacing(0);
+  comparison->addWidget(mOverviews[0]);
   comparison->addWidget(mOld, 1);
   comparison->addWidget(mConnections);
   comparison->addWidget(mNew, 1);
+  comparison->addWidget(mOverviews[1]);
   layout->addLayout(comparison, 1);
 }
 
@@ -158,7 +231,7 @@ void SideBySideDiff::setBlockTransfer(BlockTransfer mode, bool enabled,
 
 void SideBySideDiff::resizeEvent(QResizeEvent *event) {
   QWidget::resizeEvent(event);
-  QTimer::singleShot(0, this, [this] { updateRevertButtons(); });
+  QTimer::singleShot(0, this, [this] { updateRevertButtons(); updateOverviews(); });
 }
 
 void SideBySideDiff::updateRevertButtons() {
@@ -337,6 +410,23 @@ void SideBySideDiff::render() {
     mFoldRows[side].clear();
     mVisibleRows[side] = QList<int>(mRows.size(), -1);
     mBoundaryRows[side] = QList<int>(mRows.size(), -1);
+    mSourceBoundaries[side] = QList<int>(mRows.size() + 1, 0);
+    int source = 0;
+    for (int row = 0; row < mRows.size(); ++row) {
+      const int number = side ? mRows[row].newNumber : mRows[row].oldNumber;
+      if (number > 0) source = number - 1;
+      mSourceBoundaries[side][row] = source;
+      if (number > 0) ++source;
+      mSourceBoundaries[side][row + 1] = source;
+    }
+    QList<DiffOverview::Marker> markers;
+    for (int block = 0; block < mBlocks.size(); ++block) {
+      const auto &change = mBlocks[block];
+      markers << DiffOverview::Marker{mSourceBoundaries[side][change.row],
+          side ? change.newCount : change.oldCount, block,
+          !change.oldCount ? 1 : !change.newCount ? -1 : 0};
+    }
+    mOverviews[side]->setMarkers(source, std::move(markers));
   }
   QList<bool> visible(mRows.size(), mContextLines < 0 || mBlocks.isEmpty());
   if (mContextLines >= 0) {
@@ -425,7 +515,7 @@ void SideBySideDiff::render() {
   mOld->setChangeBorders(borders[0]);
   mNew->setChangeBorders(borders[1]);
   mConnections->update();
-  QTimer::singleShot(0, this, [this] { updateRevertButtons(); });
+  QTimer::singleShot(0, this, [this] { updateRevertButtons(); updateOverviews(); });
 }
 
 int SideBySideDiff::fullRowAt(int side, int displayedRow) const {
@@ -448,7 +538,27 @@ void SideBySideDiff::synchronizeScroll(int side) {
   if (mFoldRows[side].contains(top))
     target = mFoldRows[1 - side].key(mFoldRows[side].value(top), target);
   editors[1 - side]->verticalScrollBar()->setValue(target);
-  QTimer::singleShot(0, this, [this] { updateRevertButtons(); });
+  QTimer::singleShot(0, this, [this] { updateRevertButtons(); updateOverviews(); });
+}
+
+void SideBySideDiff::updateOverviews() {
+  DiffEditor *editors[] = {mOld, mNew};
+  for (int side = 0; side < 2; ++side) {
+    if (!mOverviews[side]) continue;
+    auto editor = editors[side];
+    const int first = fullRowAt(side, editor->firstVisibleRow());
+    const int displayedLast = editor->cursorForPosition(QPoint(0, editor->viewport()->height() - 1)).blockNumber();
+    int last = fullRowAt(side, displayedLast) + 1;
+    if (mFoldRows[side].contains(displayedLast)) {
+      const int start = mFoldRows[side].value(displayedLast);
+      if (!mExpanded.contains(start))
+        for (const auto &fold : mFolds)
+          if (fold.first == start) { last = fold.second; break; }
+    }
+    const auto &boundaries = mSourceBoundaries[side];
+    mOverviews[side]->setVisibleSource(editor->viewport()->geometry(), boundaries.value(first),
+        boundaries.value(qMin(last, int(boundaries.size()) - 1)));
+  }
 }
 
 void SideBySideDiff::toggleFold(int id) {
@@ -500,16 +610,22 @@ void SideBySideDiff::setMessage(const QString &message) {
 
 void SideBySideDiff::navigateChange(bool previous) {
   if (mBlocks.isEmpty()) return;
-  QScopedValueRollback guard(mSyncingScroll, true);
-  mCurrentChange = mCurrentChange < 0 ? (previous ? mBlocks.size() - 1 : 0)
+  const int next = mCurrentChange < 0 ? (previous ? mBlocks.size() - 1 : 0)
       : (mCurrentChange + (previous ? -1 : 1) + mBlocks.size()) % mBlocks.size();
+  jumpToChange(next);
+}
+
+void SideBySideDiff::jumpToChange(int block) {
+  if (block < 0 || block >= mBlocks.size()) return;
+  QScopedValueRollback guard(mSyncingScroll, true);
+  mCurrentChange = block;
   DiffEditor *editors[] = {mOld, mNew};
   for (int side = 0; side < 2; ++side) {
     const int row = qMin(mChanges[side][mCurrentChange], editors[side]->blockCount() - 1);
     editors[side]->setTextCursor(QTextCursor(editors[side]->document()->findBlockByNumber(row)));
     editors[side]->centerCursor();
   }
-  QTimer::singleShot(0, this, [this] { updateRevertButtons(); });
+  QTimer::singleShot(0, this, [this] { updateRevertButtons(); updateOverviews(); });
 }
 
 void SideBySideDiff::find(const QString &text, bool previous) {

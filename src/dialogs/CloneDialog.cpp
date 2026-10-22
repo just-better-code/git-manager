@@ -25,8 +25,10 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QUrl>
 #include <QtConcurrent>
+#include <climits>
 
 namespace {
 
@@ -171,6 +173,30 @@ public:
     QCheckBox *bare = new QCheckBox(tr("Create a bare repository"));
     form->addRow(bare);
 
+    if (!init) {
+      auto shallow = new QCheckBox(tr("Limit history to"), this);
+      shallow->setObjectName("CloneShallow");
+      shallow->setEnabled(git::Remote::supportsFetchDepth());
+      auto depth = new QSpinBox(this);
+      depth->setObjectName("CloneHistoryDepth");
+      depth->setRange(1, INT_MAX - 1);
+      depth->setValue(100);
+      depth->setEnabled(false);
+      depth->setSuffix(tr(" commits per branch"));
+      auto depthRow = new QHBoxLayout;
+      depthRow->addWidget(shallow);
+      depthRow->addWidget(depth);
+      depthRow->addStretch();
+      form->addRow(tr("History:"), depthRow);
+      auto help = new QLabel(tr("Leave unchecked for complete history. Shallow history can be extended later with Fetch More."), this);
+      help->setWordWrap(true);
+      form->addRow(QString(), help);
+      if (!shallow->isEnabled()) shallow->setToolTip(tr("The installed libgit2 does not support shallow clone."));
+      connect(shallow, &QCheckBox::toggled, depth, &QSpinBox::setEnabled);
+      registerField("shallow", shallow);
+      registerField("depth", depth);
+    }
+
     mLabel = new QLabel(this);
 
     QVBoxLayout *layout = new QVBoxLayout(this);
@@ -232,15 +258,19 @@ public:
     layout->addWidget(mLogView);
   }
 
+  ~ClonePage() override { cancel(); }
+
   bool isComplete() const override {
-    return (!mWatcher || mWatcher->isFinished());
+    return mSucceeded;
   }
 
   void initializePage() override {
+    mSucceeded = false;
     QString url = field("url").toString().trimmed();
     QString name = field("name").toString().trimmed();
     QString path = QDir(field("path").toString().trimmed()).filePath(name);
     bool bare = field("bare").toBool();
+    int depth = field("shallow").toBool() ? field("depth").toInt() : 0;
     LogEntry *entry = mLogRoot->addEntry(url, tr("Clone"));
 
     mWatcher = new QFutureWatcher<git::Result>(this);
@@ -255,6 +285,7 @@ public:
                 error(entry, tr("clone"), path, result.errorString());
               } else {
                 mCallbacks->storeDeferredCredentials();
+                mSucceeded = true;
                 emit completeChanged();
               }
 
@@ -269,7 +300,7 @@ public:
 
     entry->setBusy(true);
     mWatcher->setFuture(
-        QtConcurrent::run(&git::Remote::clone, mCallbacks, url, path, bare));
+        QtConcurrent::run(&git::Remote::clone, mCallbacks, url, path, bare, depth));
   }
 
   void cleanupPage() override { cancel(); }
@@ -296,12 +327,13 @@ private:
 
   RemoteCallbacks *mCallbacks = nullptr;
   QFutureWatcher<git::Result> *mWatcher = nullptr;
+  bool mSucceeded = false;
 };
 
 } // namespace
 
 CloneDialog::CloneDialog(Kind kind, QWidget *parent, Repository *repo)
-    : QWizard(parent) {
+    : QWizard(parent), mKind(kind) {
   bool init = (kind == Init);
   setAttribute(Qt::WA_DeleteOnClose);
   setWindowTitle(init ? tr("Initialize Repository") : tr("Clone Repository"));
@@ -322,10 +354,14 @@ CloneDialog::CloneDialog(Kind kind, QWidget *parent, Repository *repo)
 }
 
 void CloneDialog::accept() {
+  if (mKind == Clone) {
+    auto progress = qobject_cast<ClonePage *>(currentPage());
+    if (!progress || !progress->isComplete()) return;
+  }
   QString path = this->path();
   bool bare = field("bare").toBool();
   if (git::Repository::open(path).isValid() ||
-      git::Repository::init(path, bare).isValid()) {
+      (mKind == Init && git::Repository::init(path, bare).isValid())) {
     QSettings().setValue(kPathKey, field("path"));
     QDialog::accept();
   }

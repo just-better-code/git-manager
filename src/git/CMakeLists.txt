@@ -19,6 +19,7 @@ add_library(
   Object.cpp
   Patch.cpp
   Rebase.cpp
+  ResetWorkflow.cpp
   Reference.cpp
   Remote.cpp
   Repository.cpp
@@ -31,6 +32,7 @@ add_library(
   TagRef.cpp
   Tree.cpp
   UndoLastCommit.cpp
+  WorkingFileOperations.cpp
   WorkingTreeFiles.cpp)
 
 if(USE_SYSTEM_LIBGIT2)

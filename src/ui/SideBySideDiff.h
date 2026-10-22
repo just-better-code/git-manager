@@ -9,6 +9,7 @@ class DiffEditor;
 class QLabel;
 class QPainter;
 class QToolButton;
+class DiffOverview;
 
 class SideBySideDiff : public QWidget {
   Q_OBJECT
@@ -45,12 +46,15 @@ private:
   void paintConnections(QPainter &painter, const QRect &rect);
   void updateRevertButtons();
   void synchronizeScroll(int side);
+  void jumpToChange(int block);
+  void updateOverviews();
   int fullRowAt(int side, int displayedRow) const;
   int displayRowAt(int side, int fullRow) const;
   QLabel *mTitle;
   DiffEditor *mOld;
   DiffEditor *mNew;
   QWidget *mConnections = nullptr;
+  DiffOverview *mOverviews[2]{};
   QList<QToolButton *> mRevertButtons;
   QList<QToolButton *> mTransferButtons;
   BlockTransfer mTransferMode = NoTransfer;
@@ -62,6 +66,7 @@ private:
   QList<Change> mColorSpans;
   QList<int> mVisibleRows[2];
   QList<int> mBoundaryRows[2];
+  QList<int> mSourceBoundaries[2];
   QList<QPair<int, int>> mFolds;
   QHash<int, int> mFoldRows[2];
   QSet<int> mExpanded;

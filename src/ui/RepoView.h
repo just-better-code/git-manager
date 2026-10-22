@@ -306,6 +306,7 @@ public:
              const git::Signature &committer, const QString &commitMessage);
 
   // reset
+  void promptToReset();
   void promptToReset(const git::Commit &commit, git_reset_t type);
   void reset(const git::Commit &commit, git_reset_t type,
              const git::Commit &commitToAmend = git::Commit());
