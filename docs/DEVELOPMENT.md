@@ -24,11 +24,21 @@
 - `src/git/GitFlow.*` — асинхронний запуск engine, конфігурація, блокування одночасних Flow-операцій між вікнами.
 - `src/ui/GitFlowDialog.*` — конфігурація Full/Light й операції.
 
-## Git Flow recovery
+## Граф вибору Merge/Rebase
 
 `CommitGraphPicker` використовує read-only factories моделі/делегата CommitList, без status row, stars, mutation menu та selection-driven diff. Roots, tracked upstream refs і text filter належать лише picker, не змінюють налаштування основного журналу. Walker читає bounded pages асинхронно, зі скасуванням/generation guard. Явний історичний target шукається наступними pages зі збереженням контексту. Text filter показує matching nodes без вигаданих edges між пропущеними комітами. Repository wrappers реєструються на GUI через неспроможний до concurrent mutation registry; робочий read-only handle окремий, destruction чекає bounded worker. Початкове створення native badges ще синхронне, як в основному журналі; затримку на дуже великих refs поки не вимірювали.
 
 MergeDialog має явні flags: Create Merge-Commit = Merge|NoFastForward, Working Tree = Merge|NoFastForward|NoCommit, Squash = Squash, Rebase = Rebase. Це не залежить від legacy CommitMergeImmediately. More залишає allow-fast-forward/ff-only. У всіх accepted handlers слід передавати target.annotatedCommit(), якщо reference порожній, інакше вибраний проміжний коміт загубиться. HEAD/branch перевіряються повторно на accept; Cancel не записує Git. `MergeTarget` перевіряє реальні state/content/parents для всіх режимів, ff-кандидатів і arbitrary non-tip target; `CommitGraphPicker` — reachability roots/track/filter, deep target та відсутність side effects.
+
+## Мережеві дії
+
+RemoteActions створює меню Pull/Sync/Apply із захопленим QPointer власника на показі меню; stash action містить OID, який native runner повторно визначає перед записом. Dropdown призначається QToolButton, а не shared QAction: інакше пункт Pull основного меню перетвориться на submenu замість виконання дії. Shared command IDs — pull/sync/applyStash/popStash/fetchMore; toolbar config v3 мігрує лише точний попередній default, без примусового повернення команд у власні layouts.
+
+Sync фіксує branch/upstream/destination і незмінні remoteName/remoteUrl. Native remoteReady може переписати URL instance з локального шляху на file://; порівняння з цим мутованим об’єктом давало хибну відмову. Pull повторно перевіряє HEAD після fetch. Completion існує для up-to-date, fast-forward, merge commit та rebase; conflict/abort скидають його. Підмодулі передають aggregate success і завершуються до наступного Push. NoAutoPush у Sync пригнічує лише автоматичний push його merge-коміту, зберігаючи налаштовану merge/rebase policy. Відхилення refs сервером вважається failure навіть при загальному result 0.
+
+Fetch More передає реальний depth у libgit2 1.9+, INT_MAX означає unshallow; старі бібліотеки повідомляють unsupported. Тест використовує тимчасовий git daemon 127.0.0.1 й доводить 2→5 commits→повну історію. Sandbox забороняє listen, тому цей один тест потребує локального network escalation. У всіх explicit-network fixtures вимкнути startup autofetch: Test::refresh чекає status, але не network watcher; інакше spy побачить чужу початкову передачу та хибно підтвердить depth.
+
+## Git Flow context та recovery
 
 `GitFlowContext::read` визначає primary action toolbar за конфігурацією engine й журналом, literal topic prefixes та ancestry configured parent. Основна гілка пропонує Start; topic з parent-only commits — Integrate; актуальний feature/release/hotfix — Finish. Support не має Finish, pending recovery має пріоритет навіть при detached HEAD. Контекст читається асинхронно з debounce/generation guards; конкретну дію toolbar лише відкриває в GitFlowDialog для перегляду та підтвердження. Publish/Track потребують доступного configured remote. Dropdown лишає Configure й інші підтримувані операції. `FlowToolbar` перевіряє реальні Full/Light round trips, custom prefixes, інші topics, recovery та UI routing.
 

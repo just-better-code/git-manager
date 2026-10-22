@@ -499,8 +499,10 @@ private slots:
     QTest::mouseClick(button, Qt::LeftButton);
     QCOMPARE(view->workspaceLayout(), RepoView::HistoryLayout);
     QCOMPARE(toggle->text(), QString("Main Perspective"));
+    QCOMPARE(button->text(), toggle->text());
     QTest::mouseClick(button, Qt::LeftButton);
     QCOMPARE(view->workspaceLayout(), RepoView::WorkingTreeLayout);
+    QCOMPARE(button->text(), toggle->text());
     window->findChild<QAction *>("command.history")->trigger();
     QCOMPARE(toggle->text(), QString("Main Perspective"));
     Test::ScratchRepository second;
@@ -535,6 +537,8 @@ private slots:
     toolbar->configureCommands();
     QVERIFY(available.contains("search") && available.contains("perspective"));
     QVERIFY(!available.contains("main") && !available.contains("history"));
+    for (const auto &id : {"sync", "applyStash", "popStash", "fetchMore"})
+      QVERIFY(available.contains(id));
     window->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     window = new MainWindow(repo);

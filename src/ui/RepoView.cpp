@@ -62,6 +62,7 @@
 #include <QtNetwork>
 #include <QPushButton>
 #include <QSettings>
+#include <QScopedValueRollback>
 #include <QShortcut>
 #include <QUrl>
 #include <QUrlQuery>
@@ -71,6 +72,13 @@
 #include <QPlainTextEdit>
 #include <QTextEdit>
 #include <QtConcurrent>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QComboBox>
+#include <QSpinBox>
+#include <QRadioButton>
+#include <QLabel>
+#include <climits>
 
 #if defined(Q_OS_WIN)
 #include <Windows.h>
@@ -1211,6 +1219,120 @@ void RepoView::fetchAll() {
     fetch(remote, false, true, entry);
 }
 
+void RepoView::promptToFetchMore() {
+  auto dialog = new QDialog(this);
+  dialog->setObjectName("FetchMoreDialog");
+  dialog->setAttribute(Qt::WA_DeleteOnClose);
+  dialog->setWindowTitle(tr("Fetch More History"));
+  auto layout = new QFormLayout(dialog);
+  auto remotes = new QComboBox(dialog);
+  remotes->setObjectName("FetchMoreRemote");
+  for (const auto &remote : mRepo.remotes()) remotes->addItem(remote.name());
+  if (const auto remote = mRepo.defaultRemote(); remote.isValid()) remotes->setCurrentText(remote.name());
+  auto depth = new QSpinBox(dialog);
+  depth->setObjectName("FetchMoreDepth");
+  depth->setRange(1, INT_MAX - 1);
+  depth->setValue(100);
+  auto complete = new QCheckBox(tr("Fetch complete history (unshallow)"), dialog);
+  complete->setObjectName("FetchMoreComplete");
+  complete->setChecked(true);
+  auto explanation = new QLabel(tr("Depth counts commits from each remote branch tip. Complete history removes shallow boundaries."), dialog);
+  explanation->setWordWrap(true);
+  layout->addRow(explanation);
+  layout->addRow(tr("Remote"), remotes);
+  layout->addRow(tr("History depth"), depth);
+  layout->addRow(complete);
+  auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+  layout->addRow(buttons);
+  depth->setProperty("countReady", false);
+  const auto update = [this, remotes, complete, depth, buttons, explanation] {
+    const auto remote = mRepo.lookupRemote(remotes->currentText());
+    complete->setEnabled(remote.isShallow());
+    if (!complete->isEnabled()) complete->setChecked(false);
+    depth->setEnabled(remote.isShallow() && !complete->isChecked() && depth->property("countReady").toBool());
+    if (remote.isValid() && !remote.isShallow()) explanation->setText(tr("This repository already has complete history. Use Fetch to retrieve new remote commits."));
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(remote.isValid() && remote.isShallow() &&
+        git::Remote::supportsFetchDepth() && (complete->isChecked() || depth->property("countReady").toBool()));
+  };
+  connect(remotes, &QComboBox::currentTextChanged, dialog, update);
+  connect(complete, &QCheckBox::toggled, dialog, update);
+  connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+  connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+  connect(dialog, &QDialog::accepted, this, [this, remotes, complete, depth] {
+    fetch(mRepo.lookupRemote(remotes->currentText()), false, true, nullptr, nullptr, false,
+        complete->isChecked() ? INT_MAX : depth->value());
+  });
+  auto count = new QFutureWatcher<int>(dialog);
+  connect(count, &QFutureWatcher<int>::finished, dialog, [count, depth, update] {
+    const auto current = count->result();
+    if (current >= 0 && current < INT_MAX - 1) {
+      depth->setMinimum(current + 1);
+      depth->setValue(current > INT_MAX - 101 ? INT_MAX - 1 : current + 100);
+      depth->setProperty("countReady", true);
+    }
+    count->deleteLater();
+    update();
+  });
+  const auto root = mRepo.workdir().path();
+  count->setFuture(QtConcurrent::run([root] {
+    QProcess git;
+    git.start("git", {"-C", root, "rev-list", "--count", "--all"});
+    if (!git.waitForFinished(30000) || git.exitCode()) return -1;
+    bool ok = false;
+    const auto value = git.readAllStandardOutput().trimmed().toInt(&ok);
+    return ok ? value : -1;
+  }));
+  update();
+  dialog->open();
+}
+
+void RepoView::synchronize(bool pushFirst) {
+  auto entry = addLogEntry(pushFirst ? tr("Push, then Pull") : tr("Pull, then Push"), tr("Synchronize"));
+  const git::Branch head = mRepo.head();
+  const auto upstream = head.isValid() && head.isLocalBranch() ? head.upstream() : git::Branch();
+  const auto remote = upstream.isValid() ? upstream.remote() : git::Remote();
+  const auto destination = head.isValid() && head.isLocalBranch()
+      ? mRepo.gitConfig().value<QString>("branch." + head.name() + ".merge") : QString();
+  if (mWatcher || mRepo.state() != GIT_REPOSITORY_STATE_NONE || !head.isValid() || !head.isLocalBranch() ||
+      !upstream.isValid() || !remote.isValid() || !destination.startsWith("refs/heads/")) {
+    entry->addEntry(LogEntry::Error, tr("Synchronize needs an idle local branch with a configured remote upstream."));
+    return;
+  }
+  QPointer<RepoView> self(this);
+  const QString remoteName = remote.name();
+  const QString remoteUrl = remote.url();
+  const auto sameTarget = [self, head, remoteName, remoteUrl, destination, entry] {
+    if (!self) return false;
+    const git::Branch current = self->repo().head();
+    const auto config = self->repo().gitConfig();
+    const auto currentUpstream = current.isValid() && current.isLocalBranch() ? current.upstream() : git::Branch();
+    const auto currentRemote = currentUpstream.isValid() ? currentUpstream.remote() : git::Remote();
+    if (!current.isValid() || !current.isLocalBranch() || current.qualifiedName() != head.qualifiedName() ||
+        !currentRemote.isValid() || currentRemote.name() != remoteName || currentRemote.url() != remoteUrl ||
+        config.value<QString>("branch." + head.name() + ".merge") != destination) {
+      entry->addEntry(LogEntry::Error, tr("The branch or its upstream changed. Synchronization stopped."));
+      return false;
+    }
+    return true;
+  };
+  if (pushFirst) {
+    push(remote, head, destination, false, false, false,
+        [self, head, remote, sameTarget, entry](bool success) {
+      if (!success || !sameTarget()) return;
+      if (self->repo().head().target().id() != head.target().id()) {
+        entry->addEntry(LogEntry::Error, tr("HEAD changed during push. Synchronization stopped."));
+        return;
+      }
+      self->pull(NoAutoPush, remote);
+    });
+  } else {
+    pull(NoAutoPush, remote, false, false, [self, remote, destination, sameTarget] {
+      if (!sameTarget()) return;
+      self->push(remote, self->repo().head(), destination);
+    });
+  }
+}
+
 QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
                                      bool interactive, LogEntry *parent,
                                      QStringList *submodules) {
@@ -1222,12 +1344,12 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
 
 QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
                                      bool interactive, LogEntry *parent,
-                                     QStringList *submodules, bool prune) {
+                                     QStringList *submodules, bool prune, int depth) {
   if (mWatcher) {
     // Queue fetch.
     connect(mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
-            [this, rmt, tags, interactive, parent, submodules, prune] {
-              fetch(rmt, tags, interactive, parent, submodules, prune);
+            [this, rmt, tags, interactive, parent, submodules, prune, depth] {
+              fetch(rmt, tags, interactive, parent, submodules, prune, depth);
             });
 
     return QFuture<git::Result>();
@@ -1256,6 +1378,7 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
         entry->setBusy(false);
 
         git::Result result = mWatcher->result();
+        const bool success = bool(result) && !mCallbacks->isCanceled();
         if (mCallbacks->isCanceled()) {
           entry->addEntry(LogEntry::Error, tr("Fetch canceled."));
         } else if (!result) {
@@ -1289,6 +1412,7 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
         mWatcher->deleteLater();
         mWatcher = nullptr;
         mCallbacks = nullptr;
+        emit remoteOperationFinished("fetch", success);
       });
 
   QString url = remote.url();
@@ -1299,8 +1423,8 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
 
   entry->setBusy(true);
   mWatcher->setFuture(
-      QtConcurrent::run([this, remote, tags, submodules, prune] {
-        git::Result result = git::Remote(remote).fetch(mCallbacks, tags, prune);
+      QtConcurrent::run([this, remote, tags, submodules, prune, depth] {
+        git::Result result = git::Remote(remote).fetch(mCallbacks, tags, prune, depth);
 
         if (result && submodules) {
           // Scan for unmodified submodules on the fetch thread.
@@ -1318,11 +1442,11 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
 }
 
 void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
-                    bool prune) {
+                    bool prune, const std::function<void()> &completed) {
   if (mWatcher) {
     // Queue pull.
     connect(mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
-            [this, flags, rmt, tags] { pull(flags, rmt, tags); });
+            [this, flags, rmt, tags, prune, completed] { pull(flags, rmt, tags, prune, completed); });
 
     return;
   }
@@ -1335,6 +1459,12 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
   QString name = remote.isValid() ? remote.name() : tr("<i>no remote</i>");
   QString text = tr("%1 from %2").arg(headName, name);
   LogEntry *entry = addLogEntry(text, tr("Pull"));
+  const auto upstream = head.isValid() && head.isLocalBranch() ? head.upstream() : git::Branch();
+  if (!head.isValid() || !head.isLocalBranch() || !remote.isValid() || !upstream.isValid() ||
+      upstream.remote().name() != remote.name()) {
+    entry->addEntry(LogEntry::Error, tr("Pull needs a local branch with an upstream on the selected remote."));
+    return;
+  }
 
   // Read submodule setting.
   QStringList *submodules = nullptr;
@@ -1346,7 +1476,7 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
 
   QFutureWatcher<git::Result> *watcher = new QFutureWatcher<git::Result>(this);
   connect(watcher, &QFutureWatcher<git::Result>::finished, watcher,
-          [this, flags, entry, watcher, submodules] {
+          [this, flags, entry, watcher, submodules, completed, head, upstream] {
             // Copy submodule names.
             QStringList names;
             if (submodules) {
@@ -1357,21 +1487,32 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
             watcher->deleteLater();
             if (!watcher->result())
               return;
+            const auto current = mRepo.head();
+            const auto currentUpstream = current.isValid() && current.isLocalBranch() ? git::Branch(current).upstream() : git::Branch();
+            if (!current.isValid() || !current.isLocalBranch() || current.qualifiedName() != head.qualifiedName() ||
+                current.target().id() != head.target().id() ||
+                !currentUpstream.isValid() || currentUpstream.qualifiedName() != upstream.qualifiedName()) {
+              entry->addEntry(LogEntry::Error, tr("HEAD changed during fetch. Pull stopped before modifying another branch."));
+              return;
+            }
 
             // Create callback to update submodules.
-            std::function<void()> callback;
-            if (!names.isEmpty()) {
-              callback = [this, entry, names] {
+            std::function<void()> callback = [this, entry, names, completed] {
+              if (!names.isEmpty()) {
                 QList<git::Submodule> modules;
                 for (const QString &name : names)
                   modules.append(mRepo.lookupSubmodule(name));
-                updateSubmodules(modules, true, false, false, entry);
-              };
-            }
+                updateSubmodules(modules, true, false, false, entry, true, [completed](bool success) {
+                  if (success && completed) completed();
+                });
+                return;
+              }
+              if (completed) completed();
+            };
 
             // Merge the upstream of the HEAD branch.
             MergeFlags mf = flags;
-            if (flags == Default) {
+            if ((flags & ~MergeFlags(NoAutoPush)) == Default) {
               // Read pull.rebase from config.
               git::Config config = mRepo.gitConfig();
               bool rebase = config.value<bool>("pull.rebase");
@@ -1382,10 +1523,15 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
                 rebase = config.value<bool>(key, rebase);
               }
 
-              mf = rebase ? Rebase : Merge;
+              mf = MergeFlags(rebase ? Rebase : Merge) | (flags & NoAutoPush);
             }
 
-            merge(mf, git::Reference(), git::AnnotatedCommit(), entry,
+            const auto fetched = mRepo.lookupRef(upstream.qualifiedName());
+            if (!fetched.isValid()) {
+              entry->addEntry(LogEntry::Error, tr("The selected upstream was not fetched. Pull stopped."));
+              return;
+            }
+            merge(mf, fetched, git::AnnotatedCommit(), entry,
                   callback);
           });
 
@@ -1457,6 +1603,7 @@ void RepoView::merge(MergeFlags flags, const git::Reference &ref,
   // Choose strategy.
   if (analysis & GIT_MERGE_ANALYSIS_UP_TO_DATE) {
     entry->addEntry(tr("Already up-to-date."));
+    if (callback) callback();
     return;
   }
 
@@ -1475,7 +1622,7 @@ void RepoView::merge(MergeFlags flags, const git::Reference &ref,
     return;
 
   if (flags & Rebase) {
-    rebase(upstream, entry);
+    rebase(upstream, entry, callback);
     return;
   }
 
@@ -1578,8 +1725,9 @@ void RepoView::merge(MergeFlags flags, const git::AnnotatedCommit &upstream,
       mergeAbort(parent);
     });
     connect(dialog, &QDialog::accepted, this,
-            [this, dialog, upstream, parent, suspended, callback] {
+            [this, dialog, upstream, parent, suspended, callback, flags] {
               resumeLogTimer(suspended);
+              QScopedValueRollback<bool> suppress(mSuppressAutomaticPush, flags.testFlag(NoAutoPush));
               if (commit(dialog->message(), upstream, parent) && callback)
                 callback();
             });
@@ -1589,6 +1737,7 @@ void RepoView::merge(MergeFlags flags, const git::AnnotatedCommit &upstream,
   }
 
   // Automatically commit with the default message.
+  QScopedValueRollback<bool> suppress(mSuppressAutomaticPush, flags.testFlag(NoAutoPush));
   if (commit(msg, upstream, parent) && callback)
     callback();
 }
@@ -1661,6 +1810,7 @@ void RepoView::mergeAbort(LogEntry *parent) {
 }
 
 void RepoView::abortRebase() {
+  mRebaseCompleted = {};
   mRepo.rebaseAbort();
   mRebase = nullptr;
   refresh(false);
@@ -1675,7 +1825,8 @@ void RepoView::continueRebase() {
   mRepo.rebaseContinue(mDetails->commitMessage());
 }
 
-void RepoView::rebase(const git::AnnotatedCommit &upstream, LogEntry *parent) {
+void RepoView::rebase(const git::AnnotatedCommit &upstream, LogEntry *parent,
+                       const std::function<void()> &completed) {
   git::Branch head = mRepo.head();
   if (!head.isValid()) {
     addLogEntry(tr("Invalid head."), tr("Abort"), parent);
@@ -1683,11 +1834,13 @@ void RepoView::rebase(const git::AnnotatedCommit &upstream, LogEntry *parent) {
   }
 
   mRebase = parent;
+  mRebaseCompleted = completed;
 
   mRepo.rebase(upstream, mDetails->overrideUser(), mDetails->overrideEmail());
 }
 
 void RepoView::rebaseInitError() {
+  mRebaseCompleted = {};
   const git::Branch head = mRepo.head();
   Q_ASSERT(head.isValid());
   LogEntry *err = error(mRebase, tr("rebase"), head.name());
@@ -1705,6 +1858,7 @@ void RepoView::rebaseInitError() {
 }
 
 void RepoView::rebaseCommitInvalid(const git::Rebase rebase) {
+  mRebaseCompleted = {};
   const git::Branch head = mRepo.head();
   error(mRebase, tr("rebase"), head.name());
 }
@@ -1719,6 +1873,7 @@ void RepoView::rebaseAboutToRebase(const git::Rebase rebase,
 }
 
 void RepoView::rebaseConflict(const git::Rebase rebase) {
+  mRebaseCompleted = {};
   if (mRebase) {
     mRebase->addEntry(tr("Please resolve conflicts before continue"),
                       tr("Conflict"));
@@ -1754,6 +1909,9 @@ void RepoView::rebaseFinished(const git::Rebase rebase) {
   QString text = tr("Rebase finished");
   mRebase->addEntry(text, tr("Rebase"));
   mRebase = nullptr;
+  const auto completed = std::move(mRebaseCompleted);
+  mRebaseCompleted = {};
+  if (completed) completed();
 }
 
 void RepoView::squash(const git::AnnotatedCommit &upstream, LogEntry *parent) {
@@ -1905,12 +2063,12 @@ void RepoView::promptToForcePush(const git::Remote &remote,
 
 void RepoView::push(const git::Remote &rmt, const git::Reference &src,
                     const QString &dst, bool setUpstream, bool force,
-                    bool tags) {
+                    bool tags, const std::function<void(bool)> &completed) {
   if (mWatcher) {
     // Queue push.
     connect(mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
-            [this, rmt, src, dst, setUpstream, force, tags] {
-              push(rmt, src, dst, setUpstream, force, tags);
+            [this, rmt, src, dst, setUpstream, force, tags, completed] {
+              push(rmt, src, dst, setUpstream, force, tags, completed);
             });
 
     return;
@@ -1931,6 +2089,10 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
   QString title = !force ? tr("Push") : tr("Push (Force)");
   QString text = tr("%1 to %2").arg(refName, name);
   LogEntry *entry = addLogEntry(text, title);
+  const auto failed = [this, completed] {
+    emit remoteOperationFinished("push", false);
+    if (completed) completed(false);
+  };
 
   if (!ref.isValid()) {
     QString text = tr("You are not currently on a branch.");
@@ -1946,6 +2108,7 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
       err->addEntry(LogEntry::Hint, hint);
     }
 
+    failed();
     return;
   }
 
@@ -1964,6 +2127,7 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
            "if you don't want to track a remote branch.");
     err->addEntry(LogEntry::Hint, hint1);
     err->addEntry(LogEntry::Hint, hint2);
+    failed();
     return;
   }
 
@@ -1983,22 +2147,26 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
                         .arg(ref.qualifiedName(), refName);
     err->addEntry(LogEntry::Hint, hint1);
     err->addEntry(LogEntry::Hint, hint2);
+    failed();
     return;
   }
 
   if (!tags && upstream.isValid() && ref.target() == upstream.target() &&
       (dst.isEmpty() || dst == ref.qualifiedName())) {
     entry->addEntry(tr("Everything up-to-date."));
+    emit remoteOperationFinished("push", true);
+    if (completed) completed(true);
     return;
   }
 
   mWatcher = new QFutureWatcher<git::Result>(this);
   connect(
       mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
-      [this, src, ref, setUpstream, remote, entry, remoteBranchName] {
+      [this, src, ref, setUpstream, remote, entry, remoteBranchName, completed] {
         entry->setBusy(false);
 
         git::Result result = mWatcher->result();
+        const bool success = bool(result) && !mCallbacks->isCanceled() && !mCallbacks->wasRejected();
         if (mCallbacks->isCanceled()) {
           entry->addEntry(LogEntry::Error, tr("Push canceled."));
         } else if (int err = result.error()) {
@@ -2035,6 +2203,8 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
               errorEntry->addEntry(LogEntry::Warning, hint2);
             }
           }
+        } else if (mCallbacks->wasRejected()) {
+          entry->addEntry(LogEntry::Error, tr("The server rejected the push."));
         } else {
           mCallbacks->storeDeferredCredentials();
           if (entry->entries().isEmpty())
@@ -2054,6 +2224,8 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
         mWatcher->deleteLater();
         mWatcher = nullptr;
         mCallbacks = nullptr;
+        emit remoteOperationFinished("push", success);
+        if (completed) completed(success);
       });
 
   QString url = remote.url();
@@ -2148,6 +2320,7 @@ bool RepoView::commit(const git::Signature &author,
 }
 
 void RepoView::pushCommittedChanges(bool requested) {
+  if (mSuppressAutomaticPush) return;
   // An explicit Commit & Push and the automatic policy produce one transfer.
   bool enable =
       Settings::instance()->value(Setting::Id::PushAfterEachCommit).toBool();
@@ -2739,26 +2912,29 @@ RepoView::submoduleResetInfoList(const git::Repository &repo,
 
 void RepoView::updateSubmodules(const QList<git::Submodule> &submodules,
                                 bool recursive, bool init, bool checkout_force,
-                                LogEntry *parent, bool restoreSelection) {
+                                LogEntry *parent, bool restoreSelection,
+                                const std::function<void(bool)> &completed) {
   if (mWatcher) {
     // Queue update. synchrone
     connect(mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
-            [this, submodules, recursive, init, checkout_force, parent] {
+            [this, submodules, recursive, init, checkout_force, parent, restoreSelection, completed] {
               updateSubmodules(submodules, recursive, init, checkout_force,
-                               parent);
+                               parent, restoreSelection, completed);
             });
 
     return;
   }
 
-  if (submodules.isEmpty())
+  if (submodules.isEmpty()) {
+    if (completed) completed(true);
     return;
+  }
 
   // Start updating asynchronously.
   QList<SubmoduleInfo> infos =
       submoduleUpdateInfoList(mRepo, submodules, init, checkout_force, parent);
   updateSubmodulesAsync(infos, recursive, init, checkout_force,
-                        restoreSelection);
+                        restoreSelection, completed);
 }
 
 /*!
@@ -2804,9 +2980,12 @@ QList<RepoView::SubmoduleInfo> RepoView::submoduleUpdateInfoList(
 void RepoView::updateSubmodulesAsync(const QList<SubmoduleInfo> &submodules,
                                      bool recursive, bool init,
                                      bool checkout_force,
-                                     bool restoreSelection) {
+                                     bool restoreSelection,
+                                     const std::function<void(bool)> &completed,
+                                     bool success) {
   if (submodules.isEmpty()) {
     refresh(restoreSelection);
+    if (completed) completed(success);
     return;
   }
 
@@ -2819,10 +2998,12 @@ void RepoView::updateSubmodulesAsync(const QList<SubmoduleInfo> &submodules,
   mWatcher = new QFutureWatcher<git::Result>(this);
   connect(mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
           [this, init, recursive, checkout_force, tail, info, entry,
-           restoreSelection] {
+           restoreSelection, completed, success] {
             entry->setBusy(false);
 
             git::Result result = mWatcher->result();
+            const bool canceled = mCallbacks->isCanceled();
+            const bool succeeded = bool(result) && !canceled;
             if (mCallbacks->isCanceled()) {
               entry->addEntry(LogEntry::Error, tr("Fetch canceled."));
             } else if (!result) {
@@ -2835,6 +3016,12 @@ void RepoView::updateSubmodulesAsync(const QList<SubmoduleInfo> &submodules,
             mWatcher->deleteLater();
             mWatcher = nullptr;
             mCallbacks = nullptr;
+            emit remoteOperationFinished("submodule", succeeded);
+            if (canceled) {
+              refresh(restoreSelection);
+              if (completed) completed(false);
+              return;
+            }
 
             // Build list of submodules recursively.
             QList<SubmoduleInfo> prefix;
@@ -2849,7 +3036,7 @@ void RepoView::updateSubmodulesAsync(const QList<SubmoduleInfo> &submodules,
 
             // Restart with smaller list.
             updateSubmodulesAsync(prefix + tail, recursive, init,
-                                  checkout_force, restoreSelection);
+                                  checkout_force, restoreSelection, completed, success && succeeded);
           });
 
   QString url = submodule.url();

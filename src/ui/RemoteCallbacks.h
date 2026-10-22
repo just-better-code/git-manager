@@ -30,6 +30,7 @@ public:
                   const git::Repository &repo = git::Repository());
 
   bool isCanceled() const { return mCanceled; }
+  bool wasRejected() const { return mRejected; }
   void setCanceled(bool canceled);
 
   void storeDeferredCredentials();
@@ -102,6 +103,7 @@ private:
   QString mSideband;
   size_t mBytesReceived = 0;
   bool mCanceled = false;
+  bool mRejected = false;
 
   LogEntry *mSidebandItem = nullptr;
   LogEntry *mTransferItem = nullptr;

@@ -16,6 +16,7 @@
 #include "HotkeyManager.h"
 #include "MainWindow.h"
 #include "RepoView.h"
+#include "RemoteActions.h"
 #include "GitFlowDialog.h"
 #include "DoubleTreeWidget.h"
 #include "FileContextMenu.h"
@@ -668,6 +669,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     }
     local->addSeparator();
     local->addAction(mStash);
+    local->addAction(mStashApply);
     local->addAction(mStashPop);
     QList<QAction *> other;
     for (auto action : remaining) if (!action->isSeparator()) other << action;
@@ -703,6 +705,10 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     dialog->open();
   });
 
+  mFetchMore = remote->addAction(tr("Fetch More…"));
+  mFetchMore->setObjectName("command.fetchMore");
+  connect(mFetchMore, &QAction::triggered, this, [this] { if (view()) view()->promptToFetchMore(); });
+
   remote->addSeparator();
 
   mPull = remote->addAction(tr("Pull"));
@@ -714,6 +720,12 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   connect(mPullFrom, &QAction::triggered, [this] {
     RemoteDialog *dialog = new RemoteDialog(RemoteDialog::Pull, view());
     dialog->open();
+  });
+
+  mSynchronize = remote->addAction(tr("Synchronize"));
+  mSynchronize->setObjectName("command.sync");
+  connect(mSynchronize, &QAction::triggered, this, [this] {
+    if (view()) view()->synchronize(RemoteActions::pushFirst());
   });
 
   remote->addSeparator();
@@ -938,8 +950,13 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   connect(mStash, &QAction::triggered, [this] { view()->promptToStash(); });
 
   mStashPop = stash->addAction(tr("Pop Stash"));
+  mStashPop->setObjectName("command.popStash");
   stashPopHotkey.use(mStashPop);
   connect(mStashPop, &QAction::triggered, [this] { view()->popStash(); });
+
+  mStashApply = stash->addAction(tr("Apply Stash"));
+  mStashApply->setObjectName("command.applyStash");
+  connect(mStashApply, &QAction::triggered, this, [this] { RemoteActions::applyLatestStash(view()); });
 
   // History
   QMenu *historyMenu = addMenu(tr("History"));
@@ -1265,6 +1282,8 @@ void MenuBar::updateRemote() {
   mPull->setEnabled(view && !view->repo().isBare());
   mPush->setEnabled(view);
   mFetchFrom->setEnabled(view);
+  mFetchMore->setEnabled(view && !view->repo().remotes().isEmpty() && git::Remote::supportsFetchDepth());
+  mSynchronize->setEnabled(view && !view->repo().isBare());
   mPullFrom->setEnabled(view);
   mPushTo->setEnabled(view);
 }
@@ -1341,6 +1360,7 @@ void MenuBar::updateStash() {
   mShowStashes->setEnabled(stash);
   mStash->setEnabled(view && view->isWorkingDirectoryDirty());
   mStashPop->setEnabled(stash);
+  mStashApply->setEnabled(stash && !view->repo().isBare());
 }
 
 void MenuBar::updateHistory() {
@@ -1415,7 +1435,8 @@ QList<QPair<QString, QAction *>> MenuBar::toolbarCommands() const {
           {"merge", mMerge}, {"rebase", mRebase}, {"stageAll", mStageAll},
           {"unstageAll", mUnstageAll}, {"amend", mAmendCommit},
           {"indexEditor", mIndexEditor},
-          {"stash", mStash}, {"applyStash", mStashPop}, {"refresh", mRefresh},
+          {"stash", mStash}, {"applyStash", mStashApply}, {"popStash", mStashPop},
+          {"sync", mSynchronize}, {"fetchMore", mFetchMore}, {"refresh", mRefresh},
           {"output", mToggleLog}, {"tree", mToggleView},
           {"main", findChild<QAction *>("command.main")},
           {"history", findChild<QAction *>("command.history")}};

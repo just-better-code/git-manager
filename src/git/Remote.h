@@ -139,7 +139,9 @@ public:
   QString url() const;
   void setUrl(const QString &url);
 
-  Result fetch(Callbacks *callbacks, bool tags = false, bool prune = false);
+  Result fetch(Callbacks *callbacks, bool tags = false, bool prune = false, int depth = 0);
+  static bool supportsFetchDepth();
+  bool isShallow() const;
   Result push(Callbacks *callbacks, const QStringList &refspecs);
   Result push(Callbacks *callbacks, const Reference &src,
               const QString &dst = QString(), bool force = false,

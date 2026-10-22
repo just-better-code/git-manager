@@ -65,7 +65,8 @@ public:
     FastForward = 0x4,   // equivalent to --ff-only
     NoFastForward = 0x8, // equivalent to --no-ff
     NoCommit = 0x10,     // equivalent to --no-commit
-    Squash = 0x20
+    Squash = 0x20,
+    NoAutoPush = 0x40
   };
 
   Q_DECLARE_FLAGS(MergeFlags, MergeFlag);
@@ -195,12 +196,14 @@ public:
                              QStringList *submodules = nullptr);
   QFuture<git::Result> fetch(const git::Remote &remote, bool tags,
                              bool interactive, LogEntry *parent,
-                             QStringList *submodules, bool prune);
+                             QStringList *submodules, bool prune, int depth = 0);
+  void promptToFetchMore();
+  void synchronize(bool pushFirst);
 
   // pull
   void pull(MergeFlags flags = Default,
             const git::Remote &remote = git::Remote(), bool tags = false,
-            bool prune = false);
+            bool prune = false, const std::function<void()> &completed = {});
   void merge(MergeFlags flags, const git::Reference &ref = git::Reference(),
              const git::AnnotatedCommit &commit = git::AnnotatedCommit(),
              LogEntry *parent = nullptr,
@@ -219,7 +222,8 @@ public:
   void mergeAbort(LogEntry *parent = nullptr);
 
   // rebase
-  void rebase(const git::AnnotatedCommit &upstream, LogEntry *parent);
+  void rebase(const git::AnnotatedCommit &upstream, LogEntry *parent,
+               const std::function<void()> &completed = {});
 
   // Aborting the current ongoing rebase
   void abortRebase();
@@ -243,7 +247,8 @@ public:
   void push(const git::Remote &remote = git::Remote(),
             const git::Reference &src = git::Reference(),
             const QString &dst = QString(), bool setUpstream = false,
-            bool force = false, bool tags = false);
+            bool force = false, bool tags = false,
+            const std::function<void(bool)> &completed = {});
 
   // commit
   bool commit(const git::Signature &author, const git::Signature &commiter,
@@ -304,7 +309,8 @@ public:
   void updateSubmodules(
       const QList<git::Submodule> &submodules = QList<git::Submodule>(),
       bool recursive = true, bool init = false, bool checkout_force = false,
-      LogEntry *parent = nullptr, bool restoreSelection = true);
+      LogEntry *parent = nullptr, bool restoreSelection = true,
+      const std::function<void(bool)> &completed = {});
   bool openSubmodule(const git::Submodule &submodule);
 
   // config
@@ -357,6 +363,7 @@ private slots:
 
 signals:
   void commitCreated();
+  void remoteOperationFinished(const QString &operation, bool success);
   void statusChanged(bool dirty);
   void loadingChanged(bool loading);
   void workspaceLayoutAboutToChange();
@@ -390,7 +397,9 @@ private:
   void updateSubmodulesAsync(const QList<SubmoduleInfo> &submodules,
                              bool recursive = true, bool init = false,
                              bool checkout_force = false,
-                             bool restoreSelection = true);
+                             bool restoreSelection = true,
+                             const std::function<void(bool)> &completed = {},
+                             bool success = true);
 
   QList<SubmoduleInfo>
   submoduleResetInfoList(const git::Repository &repo,
@@ -429,6 +438,8 @@ private:
 
   LogEntry *mLogRoot;
   LogEntry *mRebase{nullptr};
+  std::function<void()> mRebaseCompleted;
+  bool mSuppressAutomaticPush = false;
   LogView *mLogView;
   QTimer mLogTimer;
   bool mIsLogVisible = false;

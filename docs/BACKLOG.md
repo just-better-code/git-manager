@@ -10,6 +10,8 @@
 
 Пакет `build/packages/git-manager_0.2.0~alpha.1-2_amd64.deb` пройшов runtime/launcher/engine та simulated apt upgrade revision 1→2. Усі B001–B007 увійшли до цього пакета.
 
+Поточний етап після `38c6571d`: B009–B011. Контекстний Flow і remote toolbar workflow реалізуються паралельно, координатор інтегрує графічний Merge/Rebase та окремі режими merge. Усі записи перевіряються лише на тимчасових repositories/local bare remotes. Центральна збірка почнеться після freeze production і test файлів усіх агентів.
+
 ## B001 — Некоректне жовте накладання в side-by-side diff
 
 - Статус: виправлено, перевірено, включено до revision 2.
@@ -84,18 +86,25 @@
 - Нові референси: `.reference/Screenshot_20261022_200729.png`, `Screenshot_20261022_201158.png`.
 - Видима вимога з анотації: основна дія кнопки залежить від поточної гілки й Flow-контексту; без активної feature пропонується Start, для feature — Finish. У меню показані Start Feature / Integrate Develop / Finish Feature / Configure. Точну матрицю Integrate/Finish для основних гілок не вважати доведеною лише цим скріном.
 - Не підміняти перевірену Full/Light engine-логіку припущенням зі скріна: окремо визначити доступність дій для кожного preset, release/hotfix/support і pending recovery.
-- Статус: новий референс, наступний етап після поточних Stage/Unstage та Undo.
+- Статус: реалізовано й перевірено, окремий коміт `3f9d8a4b`. FlowToolbar — 9 pass; після UI-уточнень routing повторно 3 pass. Full/Light, custom prefix, parent-ahead update, finish, інші topics та recovery пройшли. Очікує загального пакета revision 4.
 
 ## B010 — Dropdown Apply / Sync / Fetch
 
 - Нові референси: `.reference/Screenshot_20261022_200813.png`, `Screenshot_20261022_200835.png`, `Screenshot_20261022_200849.png`.
 - Apply показує список stash; Sync дає вибрати Push then Pull або Pull then Push; dropdown Pull містить Fetch / Fetch All / Fetch More.
 - Скріни підтверджують склад і вигляд команд, не точну поведінку Sync/Fetch More. Узгодити її з реальними Git-сценаріями; не запускати наступну мережеву дію після помилки попередньої.
-- Статус: нові референси, наступний етап.
+- Статус: реалізовано й перевірено, готове до окремого коміту. Фінальні RemoteActions: 8 pass (4 успішних Sync + 2 submodule сценарії), 7 pass (4 failure guards + pinned-menu/OID), 3 pass (реальний depth/unshallow). Журнали `/tmp/git-manager-revision4-{remote-success,remote-guards,shallow-final}.log`. Перший прогін відтворив startup autofetch race у фікстурах і mutable remote URL guard; виправлено без послаблення assertions. Очікує загального пакета revision 4.
 
 ## B011 — Граф і вибір видимих гілок у Merge / Rebase
 
 - Нові референси: `.reference/Screenshot_20261022_201001.png`, `Screenshot_20261022_201116.png`.
 - Вибір коміту/гілки через граф із фільтром; окремий Select Branches із групами refs, множинним вибором і Include tracked remote branches.
 - Merge показує Create Merge-Commit / Merge to Working Tree / Squash-Merge. Rebase має вибір commit target. Семантику підтвердити окремими тимчасовими Git-фікстурами.
-- Статус: нові референси, наступний етап; поточну роботу не переривати.
+- Статус: реалізовано й перевірено, окремий коміт `f1a05451`. CommitGraphPicker — 5 pass, MergeTarget — 9 pass; реальні target/parents/index/WT, deep selection, ff-кандидати, Cancel/stale та screenshots перевірені. Очікує загального пакета revision 4.
+
+## B012 — Зрозумілі напрямки block actions і звичайний курсор diff
+
+- Репорт: `.reference/Screenshot_20261022_203217.png`, revision 3. Кнопки виглядають усі зліва й спрямованими вліво, хоча очікується відмінність між передачею вправо/вліво та відкатом `×`.
+- Перевірити кожний тип блока й порівняння, походження/призначення Stage/Unstage/Discard, доступність і розташування кнопок. Не міняти тільки glyph без правильної семантики дії.
+- На всьому центральному полі в користувача resize cursor. Він просить прибрати перетягування цієї межі, зберегти рівні колонки та звичайний arrow cursor на полі / pointer над кнопками.
+- Статус: новий репорт; брати після поточного B009–B011 без переривання етапу.
