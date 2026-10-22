@@ -57,7 +57,7 @@ void DiffTreeModel::createDiffTree() {
   }
 }
 
-void DiffTreeModel::setDiff(const git::Diff &diff) {
+void DiffTreeModel::setDiff(const git::Diff &diff, bool workingTree) {
   beginResetModel();
 
   // Always rebuild the tree, even for an invalid diff, so callers that
@@ -65,10 +65,28 @@ void DiffTreeModel::setDiff(const git::Diff &diff) {
   // tree instead of the previous diff's stale rows.
   delete mRoot;
   mDiff = diff;
+  mWorkingTree = workingTree || (diff.isValid() && diff.isStatusDiff());
+  mInventory.clear();
   mRoot = new Node(mRepo.workdir().path(), -1);
   if (diff)
     createDiffTree();
 
+  endResetModel();
+}
+
+void DiffTreeModel::setInventory(const QList<git::WorkingTreeFile> &files) {
+  beginResetModel();
+  mInventory.clear();
+  delete mRoot;
+  mRoot = new Node(mRepo.workdir().path(), -1);
+  if (mDiff) createDiffTree();
+  if (mWorkingTree) {
+    for (const auto &file : files) {
+      mInventory.insert(file.path, file);
+      if (!mDiff.isValid() || mDiff.indexOf(file.path) < 0)
+        mRoot->addChild(file.path.split("/"), -2, 0, mListView);
+    }
+  }
   endResetModel();
 }
 
@@ -110,7 +128,7 @@ void DiffTreeModel::handleDataChanged(const QModelIndex &index, int role) {
 }
 
 int DiffTreeModel::rowCount(const QModelIndex &parent) const {
-  return mDiff ? node(parent)->children().size() : 0;
+  return mRoot ? node(parent)->children().size() : 0;
 }
 
 QVariant DiffTreeModel::headerData(int section, Qt::Orientation orientation,
@@ -166,7 +184,7 @@ void DiffTreeModel::modelIndices(const QModelIndex &parent,
   // parent is added
   Node *n = node(parent);
   if (!n->hasChildren()) {
-    list.append(index(n));
+    if (n->patchIndex() >= 0) list.append(index(n));
     return;
   }
 
@@ -174,7 +192,7 @@ void DiffTreeModel::modelIndices(const QModelIndex &parent,
     auto child = createIndex(i, parent.column(), n->children()[i]);
     if (recursive)
       modelIndices(child, list);
-    else if (!node(child)->hasChildren())
+    else if (!node(child)->hasChildren() && node(child)->patchIndex() >= 0)
       list.append(child);
   }
 }
@@ -207,6 +225,7 @@ QModelIndex DiffTreeModel::index(Node *n) const {
 }
 
 QModelIndex DiffTreeModel::index(const QString &name) const {
+  if (!mRoot) return {};
   if (mListView) {
     for (auto c : mRoot->children()) {
       if (c->name() == name)
@@ -251,11 +270,29 @@ QVariant DiffTreeModel::data(const QModelIndex &index, int role) const {
     case Qt::EditRole:
       return node->path(true);
 
-    case Qt::ToolTipRole:
-      return node->path();
+    case Qt::ToolTipRole: {
+      QString text = node->path();
+      if (data(index, AssumeUnchangedRole).toBool()) text += tr("\nAssume unchanged");
+      if (data(index, SkipWorktreeRole).toBool()) text += tr("\nSkip worktree");
+      if (data(index, CategoryRole).toInt() == Ignored) text += tr("\nIgnored (read only)");
+      if (data(index, CategoryRole).toInt() == Unchanged) text += tr("\nUnchanged");
+      return text;
+    }
+    case AssumeUnchangedRole:
+      return mWorkingTree && !node->hasChildren() && mRepo.index().assumeUnchanged(node->path(true));
+    case SkipWorktreeRole:
+      return mWorkingTree && !node->hasChildren() && mRepo.index().skipWorktree(node->path(true));
+    case CategoryRole: {
+      if (node->hasChildren()) return Changed;
+      if (node->patchIndex() >= 0)
+        return mDiff.status(node->patchIndex()) == GIT_DELTA_UNTRACKED ? Unversioned : Changed;
+      const auto file = mInventory.value(node->path(true));
+      if (file.ignored) return Ignored;
+      return file.assumeUnchanged || file.skipWorktree ? IndexFlagged : Unchanged;
+    }
 
     case Qt::CheckStateRole: {
-      if (!mDiff.isValid() || !mDiff.isStatusDiff() || index.column() > 0)
+      if (!mDiff.isValid() || !mDiff.isStatusDiff() || index.column() > 0 || node->fileCount() == 0)
         return QVariant();
 
       git::Index index = mDiff.index();
@@ -300,9 +337,15 @@ QVariant DiffTreeModel::data(const QModelIndex &index, int role) const {
     }
 
     case StatusRole: {
-      if (!mDiff.isValid())
-        return QString();
-
+      if (node->patchIndex() == -2) {
+        const auto file = mInventory.value(node->path(true));
+        if (file.ignored) return QString("I");
+        QString status;
+        if (file.assumeUnchanged) status += "a";
+        if (file.skipWorktree) status += "S";
+        return status.isEmpty() ? QString("=") : status;
+      }
+      if (!mDiff.isValid()) return QString();
       QString status;
       QList<int> patchIndices;
       node->patchIndices(patchIndices);
@@ -387,7 +430,7 @@ bool DiffTreeModel::setData(const QModelIndex &index, const QVariant &value,
                             int role, bool ignoreIndexChanges) {
   switch (role) {
     case Qt::CheckStateRole: {
-      QStringList files;
+      if (!index.isValid() || !data(index, Qt::CheckStateRole).isValid()) return false;
       Node *node = this->node(index);
 
       if (!ignoreIndexChanges) {
@@ -416,7 +459,8 @@ bool DiffTreeModel::setData(const QModelIndex &index, const QVariant &value,
 }
 
 Qt::ItemFlags DiffTreeModel::flags(const QModelIndex &index) const {
-  return QAbstractItemModel::flags(index) | Qt::ItemIsUserCheckable;
+  return QAbstractItemModel::flags(index) |
+         (data(index, Qt::CheckStateRole).isValid() ? Qt::ItemIsUserCheckable : Qt::NoItemFlags);
 }
 
 Node *DiffTreeModel::node(const QModelIndex &index) const {
@@ -489,8 +533,9 @@ void Node::addChild(const QStringList &pathPart, int patchIndex,
 
 git::Index::StagedState
 Node::stageState(const git::Index &idx, ParentStageState searchingState) const {
-  git::Index::StagedState childState = idx.isStaged(path(true));
+  git::Index::StagedState childState = mPatchIndex >= 0 ? idx.isStaged(path(true)) : git::Index::Disabled;
   for (auto child : mChildren) {
+    if (child->fileCount() == 0) continue;
 
     childState = child->stageState(idx, searchingState);
 
@@ -527,19 +572,19 @@ Node::stageState(const git::Index &idx, ParentStageState searchingState) const {
   return childState;
 }
 
-void Node::childFiles(QStringList &files) {
+void Node::childFiles(QStringList &files, bool actualOnly) {
   if (!hasChildren()) {
-    files.append(path(true));
+    if (!actualOnly || mPatchIndex >= 0) files.append(path(true));
     return;
   }
 
   for (auto child : mChildren)
-    child->childFiles(files);
+    child->childFiles(files, actualOnly);
 }
 
 int Node::fileCount() const {
   if (!hasChildren())
-    return 1;
+    return mPatchIndex >= 0 ? 1 : 0;
 
   int count = 0;
   for (auto child : mChildren)
@@ -550,8 +595,7 @@ int Node::fileCount() const {
 
 void Node::patchIndices(QList<int> &list) {
   if (!hasChildren()) {
-    assert(patchIndex() >= 0);
-    list.append(patchIndex());
+    if (patchIndex() >= 0) list.append(patchIndex());
     return;
   }
 

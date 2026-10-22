@@ -64,7 +64,7 @@ target_compile_definitions(
          GITTYUP_IDENTIFIER="${GITTYUP_IDENTIFIER}"
          GITTYUP_ORGANIZATION_DOMAIN="${GITTYUP_ORGANIZATION_DOMAIN}"
          GITTYUP_DBUS_INTERFACE_NAME="${GITTYUP_IDENTIFIER}.Application"
-         GITTYUP_DBUS_OBJECT_PATH="/com/github/Murmele/Gittyup/Application"
+         GITTYUP_DBUS_OBJECT_PATH="/io/github/justbettercode/GitManager/Application"
   PRIVATE QT_TRANSLATIONS_DIR="${QT_TRANSLATIONS_DIR}"
           BUILD_DESCRIPTION="${BUILD_DESCRIPTION}")
 
@@ -214,8 +214,9 @@ else()
   # Windows and UNIX must be ./ otherwise it is interpreted as absolute path
   if(UNIX)
     install(
-      FILES ${CMAKE_SOURCE_DIR}/rsrc/linux/com.github.Murmele.Gittyup.desktop
-      DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+      FILES ${CMAKE_SOURCE_DIR}/rsrc/linux/io.github.justbettercode.GitManager.desktop
+      DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
+      COMPONENT ${GITTYUP_NAME})
     if(${GENERATE_APPDATA})
       install(FILES ${APPDATA} DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
     endif()

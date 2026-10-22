@@ -407,8 +407,10 @@ bool DiffView::canFetchMore() {
   auto dtw = dynamic_cast<DoubleTreeWidget *>(
       mParent); // for an unknown reason parent() and p are not the same
   assert(dtw);
-  return mDiff.isValid() &&
-         mFiles.size() < mDiffTreeModel->fileCount(dtw->selectedIndex());
+  QSet<int> patches;
+  for (auto index : dtw->selectedIndices())
+    for (int patch : mDiffTreeModel->patchIndices(index)) patches.insert(patch);
+  return mDiff.isValid() && mFiles.size() < patches.size();
 }
 
 /*!
@@ -470,7 +472,7 @@ void DiffView::fetchMore(int fetchWidgets) {
       git::Patch patch = mDiff.patch(pidx);
       if (!patch.isValid()) {
         // This diff is stale. Refresh the view.
-        QTimer::singleShot(0, [view]() { view->refresh(); });
+        QTimer::singleShot(0, view, [view]() { view->refresh(); });
         return;
       }
 

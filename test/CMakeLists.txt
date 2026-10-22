@@ -121,6 +121,12 @@ test(NAME RepositoryWatcher)
 test(NAME RepoViewAutoRefresh)
 test(NAME PathFilter)
 test(NAME SpellChecker)
+test(NAME GitFlow)
+test(NAME SideBySideDiff)
+test(NAME Workspace)
+test(NAME CommitWorkflow)
+test(NAME WorkingTreeFiles)
+test(NAME Languages)
 
 # Test case not compatible with Windows
 if(NOT WIN32)

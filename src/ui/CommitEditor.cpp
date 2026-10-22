@@ -1,4 +1,6 @@
 #include "CommitEditor.h"
+#include "git/Rebase.h"
+#include <QDialog>
 #include "TemplateButton.h"
 #include "app/Application.h"
 #include "conf/Settings.h"
@@ -9,6 +11,7 @@
 
 #include <QLabel>
 #include <QPushButton>
+#include <QCheckBox>
 #include <QLocale>
 #include <QAction>
 #include <QMessageBox>
@@ -439,12 +442,7 @@ CommitEditor::CommitEditor(const git::Repository &repo, QWidget *parent)
   mMessage->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
   connect(mMessage, &QTextEdit::textChanged, [this] {
     mPopulate = false;
-
-    bool empty = mMessage->toPlainText().isEmpty();
-    if (mEditorEmpty != empty)
-      updateButtons();
-    mEditorEmpty = empty;
-
+    if (mHasMessage != !message().trimmed().isEmpty()) updateButtons(false);
     mPopulate = mMessage->toPlainText().isEmpty();
   });
 
@@ -487,57 +485,118 @@ CommitEditor::CommitEditor(const git::Repository &repo, QWidget *parent)
 
   mCommit = new QPushButton(tr("Commit"), this);
   mCommit->setDefault(true);
-  connect(mCommit, &QPushButton::clicked, this, &CommitEditor::commit);
+  connect(mCommit, &QPushButton::clicked, this, [this] { commit(); });
+  mCommitPush = new QPushButton(tr("Commit & Push"), this);
+  mCommitPush->setObjectName("SubmitCommitPush");
+  mCommitPush->setToolTip(tr("Create the commit, then push the current branch. If push fails, the local commit is kept."));
+  connect(mCommitPush, &QPushButton::clicked, this, [this] { submit(true); });
+
+  mAmend = new QCheckBox(tr("Amend last commit"), this);
+  mAmend->setObjectName("AmendLastCommit");
+  mAmend->setToolTip(tr("Rewrite the last commit. Pushing an amended published commit may require a separate force push."));
+  mAmendNotice = new QLabel(this);
+  mAmendNotice->setObjectName("AmendNotice");
+  mAmendNotice->setWordWrap(true);
+  mAmendNotice->hide();
+  connect(mAmend, &QCheckBox::toggled, this, [this](bool checked) {
+    if (checked) {
+      mNormalMessage = message();
+      mAmendHead = mRepo.head();
+      setMessage(mAmendHead.target().message());
+    } else {
+      mAmendHead = git::Reference();
+      setMessage(mNormalMessage);
+    }
+    updateButtons(false);
+    emit amendChanged();
+  });
 
   mRebaseAbort = new QPushButton(tr("Abort rebasing"), this);
   mRebaseAbort->setObjectName("AbortRebase");
+  mRebaseAbort->hide();
   connect(mRebaseAbort, &QPushButton::clicked, this,
           &CommitEditor::abortRebase);
 
   mRebaseContinue = new QPushButton(tr("Continue rebasing"), this);
   mRebaseContinue->setObjectName("ContinueRebase");
+  mRebaseContinue->hide();
   connect(mRebaseContinue, &QPushButton::clicked, this,
           &CommitEditor::continueRebase);
 
   mMergeAbort = new QPushButton(tr("Abort Merge"), this);
+  mMergeAbort->hide();
   connect(mMergeAbort, &QPushButton::clicked, [this] {
     RepoView *view = RepoView::parentView(this);
     view->mergeAbort();
   });
 
   // Update buttons on index change.
-  connect(repo.notifier(), &git::RepositoryNotifier::indexChanged,
+  connect(repo.notifier(), &git::RepositoryNotifier::indexChanged, this,
           [this](const QStringList &paths, bool yieldFocus) {
             updateButtons(yieldFocus);
           });
 
-  QVBoxLayout *buttonLayout = new QVBoxLayout;
+  connect(repo.notifier(), &git::RepositoryNotifier::rebaseFinished, this,
+          [this] { updateButtons(false); });
+  connect(repo.notifier(), &git::RepositoryNotifier::rebaseConflict, this,
+          [this] { updateButtons(false); });
+  connect(repo.notifier(), &git::RepositoryNotifier::referenceUpdated, this,
+          [this] { updateButtons(false); });
+
+  QHBoxLayout *buttonLayout = new QHBoxLayout;
   buttonLayout->setContentsMargins(0, 8, 12, 0);
-  buttonLayout->addStretch();
   buttonLayout->addWidget(mStage);
   buttonLayout->addWidget(mUnstage);
+  buttonLayout->addStretch();
+  if (auto dialog = qobject_cast<QDialog *>(parent)) {
+    auto cancel = new QPushButton(tr("Cancel"), this);
+    cancel->setObjectName("CancelCommit");
+    connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
+    buttonLayout->addWidget(cancel);
+  }
   buttonLayout->addWidget(mCommit);
+  buttonLayout->addWidget(mCommitPush);
+  mCommit->setObjectName("SubmitCommit");
   buttonLayout->addWidget(mRebaseContinue);
   buttonLayout->addWidget(mRebaseAbort);
   buttonLayout->addWidget(mMergeAbort);
 
-  QHBoxLayout *layout = new QHBoxLayout(this);
-  layout->setContentsMargins(0, 0, 0, 12);
-  layout->addLayout(messageLayout);
+  QVBoxLayout *layout = new QVBoxLayout(this);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->addLayout(messageLayout, 1);
+  layout->addWidget(mAmend);
+  layout->addWidget(mAmendNotice);
   layout->addLayout(buttonLayout);
 }
 
 void CommitEditor::commit(bool force) {
+  submit(false, force);
+}
+
+git::Reference CommitEditor::amendedHead() const { return mAmendHead; }
+
+void CommitEditor::resetAfterCommit() {
+  mAmend->setChecked(false);
+  mNormalMessage.clear();
+  mMessage->clear();
+}
+
+void CommitEditor::submit(bool pushAfter, bool force) {
+  RepoView *view = RepoView::parentView(this);
+  if (mAmend->isChecked()) {
+    view->amendHead(mAmendHead, message(), pushAfter);
+    return;
+  }
   // Check for a merge head.
   git::AnnotatedCommit upstream;
-  RepoView *view = RepoView::parentView(this);
   if (git::Reference mergeHead = view->repo().lookupRef(
           "MERGE_HEAD")) // TODO: is it possible to use instead of the string
                          // GIT_MERGE_HEAD_FILE?
     upstream = mergeHead.annotatedCommit();
 
-  if (view->commit(mMessage->toPlainText(), upstream, nullptr, force))
-    mMessage->clear(); // Clear the message field.
+  if (view->commit(mMessage->toPlainText(), upstream, nullptr, force, pushAfter)) {
+    mMessage->clear();
+  }
 }
 
 void CommitEditor::abortRebase() {
@@ -551,11 +610,11 @@ void CommitEditor::continueRebase() {
 }
 
 bool CommitEditor::isRebaseAbortVisible() const {
-  return mRebaseAbort->isVisible();
+  return !mRebaseAbort->isHidden();
 }
 
 bool CommitEditor::isRebaseContinueVisible() const {
-  return mRebaseContinue->isVisible();
+  return !mRebaseContinue->isHidden();
 }
 
 bool CommitEditor::isCommitEnabled() const { return mCommit->isEnabled(); }
@@ -676,6 +735,7 @@ void CommitEditor::applyTemplate(const QString &t, const QStringList &files) {
 void CommitEditor::applyTemplate(const QString &t) { applyTemplate(t, {}); }
 
 void CommitEditor::updateButtons(bool yieldFocus) {
+  mHasMessage = !message().trimmed().isEmpty();
   RepoView *view = RepoView::parentView(this);
   if (!view || !view->repo().isValid()) {
     mRebaseContinue->setVisible(false);
@@ -721,10 +781,26 @@ void CommitEditor::updateButtons(bool yieldFocus) {
   mMergeAbort->setText(tr("Abort %1").arg(text));
   mMergeAbort->setVisible(headBranch.isValid() && merging);
 
+  const bool amending = mAmend->isChecked();
+  const bool canAmend = head.isValid() && head.isLocalBranch() && head.target().isValid() &&
+      mRepo.state() == GIT_REPOSITORY_STATE_NONE;
+  mAmend->setEnabled(amending || canAmend);
+  const bool amendTargetMatches = canAmend && mAmendHead.isValid() &&
+      head.qualifiedName() == mAmendHead.qualifiedName() &&
+      head.target() == mAmendHead.target();
+  mAmendNotice->setVisible(amending);
+  if (amending) {
+    mAmendNotice->setText(amendTargetMatches
+        ? tr("Replace commit %1 using the staged content. The original author date is kept.").arg(mAmendHead.target().shortId())
+        : tr("HEAD or the repository state changed. Turn Amend last commit off and on to reload it."));
+  }
+
   if (!mDiff.isValid()) {
+    mStatus->setText(tr("Nothing staged"));
     mStage->setEnabled(false);
     mUnstage->setEnabled(false);
     mCommit->setEnabled(false);
+    mCommitPush->setEnabled(false);
     return;
   }
 
@@ -760,7 +836,7 @@ void CommitEditor::updateButtons(bool yieldFocus) {
     }
   }
 
-  if (mPopulate) {
+  if (mPopulate && !amending) {
     QSignalBlocker blocker(mMessage);
     (void)blocker;
 
@@ -805,20 +881,25 @@ void CommitEditor::updateButtons(bool yieldFocus) {
   switch (repo.state()) {
     case GIT_REPOSITORY_STATE_MERGE:
       mCommit->setText(tr("Commit Merge"));
-      mCommit->setEnabled(total && !mMessage->document()->isEmpty());
       break;
     case GIT_REPOSITORY_STATE_REBASE:
     case GIT_REPOSITORY_STATE_REBASE_MERGE:
     case GIT_REPOSITORY_STATE_REBASE_INTERACTIVE:
       mCommit->setText(tr("Commit Rebase"));
-      mCommit->setEnabled(total && conflicted == 0 &&
-                          !mMessage->document()->isEmpty());
       break;
     default:
       mCommit->setText(tr("Commit"));
-      mCommit->setEnabled(total && !mMessage->document()->isEmpty());
       break;
   }
+
+  mHasMessage = !message().trimmed().isEmpty();
+  const bool hasConflicts = index.isValid() && index.hasConflicts();
+  mCommit->setEnabled(mHasMessage && !hasConflicts &&
+      (amending ? amendTargetMatches : (total > 0 || merging)));
+  if (amending) mCommit->setText(tr("Amend Commit"));
+  mCommitPush->setText(amending ? tr("Amend & Push") : tr("Commit & Push"));
+  mCommitPush->setEnabled(mCommit->isEnabled() && !repo.rebaseOngoing() &&
+      ((head.isValid() && head.isLocalBranch()) || repo.isHeadUnborn()));
 
   // Update menu actions.
   MenuBar::instance(this)->updateRepository();

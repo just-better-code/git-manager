@@ -10,6 +10,7 @@ add_library(
   Diff.cpp
   Filter.cpp
   FilterList.cpp
+  GitFlow.cpp
   Hunk.cpp
   Id.cpp
   Index.cpp
@@ -25,7 +26,8 @@ add_library(
   Submodule.cpp
   Tag.cpp
   TagRef.cpp
-  Tree.cpp)
+  Tree.cpp
+  WorkingTreeFiles.cpp)
 
 if(USE_SYSTEM_LIBGIT2)
   target_link_libraries(git ${LIBGIT2_LIBRARIES} gittyupUtil Qt6::Core
@@ -38,3 +40,4 @@ else()
 endif()
 
 set_target_properties(git PROPERTIES AUTOMOC ON)
+target_include_directories(git PRIVATE ${LIBSSH2_INCLUDE_DIRS})

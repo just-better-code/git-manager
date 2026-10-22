@@ -8,6 +8,7 @@
 #include "ui/DiffView/HunkWidget.h"
 
 #include <QScrollBar>
+#include <QSettings>
 
 using namespace Test;
 using namespace QTest;
@@ -74,6 +75,7 @@ void TestDiffView::loadsUntilScrollbarVisible() {
   QFETCH(bool, committed);
 
   Settings::instance()->setValue(Setting::Id::ShowChangedFilesAsList, false);
+  QSettings().setValue("workspace/diffMode", 1); // This suite tests the Unified renderer.
 
   ScratchRepository repo;
   QDir workdir = repo->workdir();
@@ -98,6 +100,9 @@ void TestDiffView::loadsUntilScrollbarVisible() {
   window.resize(1200, 2000);
 
   RepoView *repoView = window.currentView();
+  // Give the diff a known viewport, independent of saved workspace geometry.
+  repoView->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+  repoView->setSizes({300, 1300, 300});
   if (committed)
     repoView->selectFirstCommit();
 

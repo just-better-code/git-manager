@@ -30,14 +30,16 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QSettings>
-#include <QTimeLine>
+#include <QStackedWidget>
+#include <QAbstractItemView>
+#include <QSplitter>
 #include <QToolButton>
 #include "util/Debug.h"
 
 namespace {
 
-const int kDefaultWidth = 1200;
-const int kDefaultHeight = 800;
+const int kDefaultWidth = 1600;
+const int kDefaultHeight = 1000;
 
 const QString kPathKey = "path";
 const QString kIndexKey = "index";
@@ -125,15 +127,26 @@ MainWindow::MainWindow(const git::Repository &repo, QWidget *parent,
 
   // Create splitter.
   QSplitter *splitter = new QSplitter(this);
-  splitter->setHandleWidth(0);
+  splitter->setHandleWidth(5);
   connect(splitter, &QSplitter::splitterMoved, [this] {
     QSplitter *splitter = static_cast<QSplitter *>(centralWidget());
     mIsSideBarVisible = (splitter->sizes().first() > 0);
+    if (mIsSideBarVisible) mNavigationWidth = splitter->sizes().first();
+    if (auto repo = currentView()) saveNavigationState(repo->workspaceLayout());
+    mMenuBar->updateView();
   });
 
   // Create tab container.
   TabWidget *tabs = new TabWidget(splitter);
   connect(tabs, &TabWidget::currentChanged, [this](int index) {
+    setPanelMaximized(false);
+    if (mNavigationOwner) saveNavigationState(mNavigationOwner->workspaceLayout());
+    if (auto repo = currentView()) {
+      mNavigationStack->setCurrentWidget(repo->navigationWidget());
+      restoreNavigationState(repo->workspaceLayout());
+    }
+    mNavigationOwner = currentView();
+    mLastFocusedPanel.clear();
     updateInterface();
     MenuBar::instance(this)->update();
   });
@@ -143,12 +156,29 @@ MainWindow::MainWindow(const git::Repository &repo, QWidget *parent,
   connect(tabs, QOverload<>::of(&TabWidget::tabRemoved), this,
           &MainWindow::updateTabNames);
 
-  splitter->addWidget(new SideBar(tabs, this, splitter));
+  auto navigation = new QSplitter(Qt::Vertical, splitter);
+  navigation->setObjectName("RepositoryNavigation");
+  navigation->setHandleWidth(5);
+  navigation->setMinimumWidth(190);
+  auto repositories = new SideBar(tabs, this, navigation);
+  repositories->setObjectName("RepositoriesPanel");
+  navigation->addWidget(repositories);
+  mNavigationStack = new QStackedWidget(navigation);
+  navigation->addWidget(mNavigationStack);
+  navigation->setSizes({420, 350});
+  connect(navigation, &QSplitter::splitterMoved, this, [this] {
+    if (auto repo = currentView()) saveNavigationState(repo->workspaceLayout());
+  });
+  splitter->addWidget(navigation);
   splitter->addWidget(tabs);
   splitter->setCollapsible(1, false);
   splitter->setStretchFactor(1, 1);
 
   setCentralWidget(splitter);
+  connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *now) {
+    if (now && now->window() == this)
+      if (auto panel = focusedPanel()) mLastFocusedPanel = panel;
+  });
 
   if (repo)
     addTab(repo);
@@ -174,7 +204,7 @@ MainWindow::MainWindow(const git::Repository &repo, QWidget *parent,
   }
 
   // Restore sidebar.
-  setSideBarVisible(QSettings().value(kSidebarKey, true).toBool());
+  if (!currentView()) setSideBarVisible(QSettings().value(kSidebarKey, true).toBool());
 
   // Set initial state of interface.
   updateInterface();
@@ -183,33 +213,148 @@ MainWindow::MainWindow(const git::Repository &repo, QWidget *parent,
 bool MainWindow::isSideBarVisible() const { return mIsSideBarVisible; }
 
 void MainWindow::setSideBarVisible(bool visible) {
-  if (visible == mIsSideBarVisible)
-    return;
+  setPanelMaximized(false);
 
   mIsSideBarVisible = visible;
 
   // Remember in settings.
   QSettings().setValue(kSidebarKey, visible);
 
-  // Animate sidebar sliding in or out.
   QSplitter *splitter = static_cast<QSplitter *>(centralWidget());
-  QWidget *sidebar = splitter->widget(0);
-  int pos = visible ? sidebar->sizeHint().width() : splitter->sizes().first();
+  auto parts = splitter->sizes();
+  int total = parts.first() + parts.last();
+  if (!visible && parts.first() > 0) mNavigationWidth = parts.first();
+  splitter->setSizes({visible ? mNavigationWidth : 0,
+                       qMax(1, total - (visible ? mNavigationWidth : 0))});
+  if (auto repo = currentView()) saveNavigationState(repo->workspaceLayout());
+  mMenuBar->updateView();
+}
 
-  QTimeLine *timeline = new QTimeLine(250, this);
-  timeline->setDirection(visible ? QTimeLine::Forward : QTimeLine::Backward);
-  timeline->setEasingCurve(QEasingCurve(QEasingCurve::Linear));
-  timeline->setUpdateInterval(20);
+void MainWindow::focusRepositories() {
+  setPanelMaximized(false);
+  setSideBarVisible(true);
+  auto repositories = findChild<QWidget *>("RepositoriesPanel");
+  revealPanel(repositories);
+  if (auto tree = repositories->findChild<QAbstractItemView *>())
+    tree->setFocus(Qt::ShortcutFocusReason);
+}
 
-  connect(timeline, &QTimeLine::valueChanged, [this, pos](qreal value) {
-    QSplitter *splitter = static_cast<QSplitter *>(centralWidget());
-    splitter->setSizes({static_cast<int>(pos * value), 1});
-  });
+void MainWindow::revealPanel(QWidget *panel) {
+  for (QWidget *child = panel; child && child->parentWidget() != this; child = child->parentWidget()) {
+    auto parent = child->parentWidget();
+    if (!parent) break;
+    if (auto splitter = qobject_cast<QSplitter *>(parent)) {
+      auto parts = splitter->sizes();
+      int index = splitter->indexOf(child);
+      if (index >= 0 && parts[index] == 0) {
+        int total = 0;
+        for (int part : parts) total += part;
+        parts[index] = qMax(1, total / 2);
+        splitter->setSizes(parts);
+      }
+    }
+  }
+}
 
-  connect(timeline, &QTimeLine::finished,
-          [timeline] { timeline->deleteLater(); });
+QWidget *MainWindow::focusedPanel() const {
+  QList<QWidget *> panels{findChild<QWidget *>("RepositoriesPanel")};
+  if (auto repo = currentView())
+    for (auto panel : {RepoView::BranchesPanel, RepoView::FilesPanel, RepoView::ChangesPanel,
+                        RepoView::JournalPanel, RepoView::OutputPanel})
+      panels << repo->panelWidget(panel);
+  auto focus = QApplication::focusWidget();
+  for (auto panel : panels)
+    if (panel && focus && (panel == focus || panel->isAncestorOf(focus))) return panel;
+  if (panels.contains(mLastFocusedPanel) && mLastFocusedPanel &&
+      mLastFocusedPanel->isVisibleTo(const_cast<MainWindow *>(this))) return mLastFocusedPanel;
+  return currentView() ? currentView()->panelWidget(RepoView::ChangesPanel) : nullptr;
+}
 
-  timeline->start();
+void MainWindow::setPanelMaximized(bool maximized) {
+  if (maximized && isPanelMaximized()) return;
+  if (!maximized) {
+    if (!mMaximizedPanel && mHiddenPanels.isEmpty()) return;
+    for (auto panel : mHiddenPanels) if (panel) panel->show();
+    for (auto it = mPanelSplitterStates.crbegin(); it != mPanelSplitterStates.crend(); ++it)
+      if (it->first) it->first->restoreState(it->second);
+    mHiddenPanels.clear();
+    mPanelSplitterStates.clear();
+    mMaximizedPanel.clear();
+    if (mRestoreFocus && mRestoreFocus->isVisibleTo(this)) mRestoreFocus->setFocus(Qt::ShortcutFocusReason);
+    mRestoreFocus.clear();
+  } else {
+    auto panel = focusedPanel();
+    if (!panel || !panel->isVisibleTo(this)) return;
+    mRestoreFocus = QApplication::focusWidget();
+    mMaximizedPanel = panel;
+    for (QWidget *child = panel; child && child->parentWidget() != this; child = child->parentWidget()) {
+      QWidget *parent = child->parentWidget();
+      if (!parent) break;
+      QList<QWidget *> siblings;
+      if (auto splitter = qobject_cast<QSplitter *>(parent)) {
+        mPanelSplitterStates << qMakePair(QPointer<QSplitter>(splitter), splitter->saveState());
+        for (int i = 0; i < splitter->count(); ++i) siblings << splitter->widget(i);
+      } else if (!qobject_cast<QStackedWidget *>(parent)) {
+        siblings = parent->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
+      }
+      for (auto sibling : siblings) {
+        if (sibling != child && sibling->isVisible()) {
+          mHiddenPanels << sibling;
+          sibling->hide();
+        }
+      }
+    }
+  }
+  mMenuBar->updateView();
+}
+
+void MainWindow::saveNavigationState(int layout) const {
+  if (isPanelMaximized()) return;
+  auto key = QString("workspace/%1/").arg(layout);
+  QSettings settings;
+  settings.setValue(key + "outerSplitter", static_cast<QSplitter *>(centralWidget())->saveState());
+  settings.setValue(key + "navigationSplitter", findChild<QSplitter *>("RepositoryNavigation")->saveState());
+  settings.setValue(key + "navigationVisible", mIsSideBarVisible);
+}
+
+void MainWindow::restoreNavigationState(int layout) {
+  auto outer = static_cast<QSplitter *>(centralWidget());
+  auto navigation = findChild<QSplitter *>("RepositoryNavigation");
+  QSettings settings;
+  auto key = QString("workspace/%1/").arg(layout);
+  if (!outer->restoreState(settings.value(key + "outerSplitter").toByteArray())) {
+    outer->setSizes({260, qMax(1, width() - 265)});
+  }
+  // Old upstream auto-hide persisted a zero-width column containing both
+  // repositories and branches. Recover it unless the user explicitly hid
+  // navigation with the new workspace controls.
+  const bool visible = settings.value(key + "navigationVisible", true).toBool();
+  navigation->show();
+  auto parts = outer->sizes();
+  const int total = parts.first() + parts.last();
+  if (!visible || parts.first() == 0) {
+    const int left = visible ? qMin(mNavigationWidth, qMax(190, total / 2)) : 0;
+    outer->setSizes({left, qMax(1, total - left)});
+  }
+  if (!navigation->restoreState(settings.value(key + "navigationSplitter").toByteArray()))
+    navigation->setSizes({420, 350});
+  mIsSideBarVisible = outer->sizes().first() > 0;
+  if (mIsSideBarVisible) mNavigationWidth = outer->sizes().first();
+}
+
+void MainWindow::resetPerspective() {
+  setPanelMaximized(false);
+  QSettings().setValue(kSidebarKey, true);
+  if (auto repo = currentView()) {
+    repo->resetWorkspaceLayout();
+    auto key = QString("workspace/%1/").arg(int(repo->workspaceLayout()));
+    QSettings().remove(key + "outerSplitter");
+    QSettings().remove(key + "navigationSplitter");
+    QSettings().remove(key + "navigationVisible");
+    restoreNavigationState(repo->workspaceLayout());
+  }
+  mIsSideBarVisible = true;
+  mMenuBar->updateView();
 }
 
 TabWidget *MainWindow::tabWidget() const {
@@ -254,7 +399,17 @@ RepoView *MainWindow::addTab(const git::Repository &repo) {
   }
 
   RepoView *view = new RepoView(repo, this);
-  view->detailSplitterMaximize(mMenuBar->isMaximized());
+  mNavigationStack->addWidget(view->navigationWidget());
+  mNavigationStack->setCurrentWidget(view->navigationWidget());
+  connect(view, &RepoView::workspaceLayoutAboutToChange, this, [this, view] {
+    if (view == currentView()) saveNavigationState(view->workspaceLayout());
+  });
+  connect(view, &RepoView::workspaceLayoutChanged, this, [this, view] {
+    if (view == currentView()) {
+      restoreNavigationState(view->workspaceLayout());
+      mMenuBar->updateView();
+    }
+  });
   git::RepositoryNotifier *notifier = repo.notifier();
   connect(notifier, &git::RepositoryNotifier::referenceUpdated, this,
           &MainWindow::updateInterface);
@@ -280,7 +435,8 @@ RepoView *MainWindow::addTab(const git::Repository &repo) {
 int MainWindow::count() const { return tabWidget()->count(); }
 
 RepoView *MainWindow::currentView() const {
-  return static_cast<RepoView *>(tabWidget()->currentWidget());
+  auto view = qobject_cast<RepoView *>(tabWidget()->currentWidget());
+  return view && !view->property("closing").toBool() ? view : nullptr;
 }
 
 RepoView *MainWindow::view(int index) const {
@@ -419,6 +575,8 @@ void MainWindow::showEvent(QShowEvent *event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+  setPanelMaximized(false);
+  if (auto repo = currentView()) saveNavigationState(repo->workspaceLayout());
   // FIXME: Attempt to close windows before writing settings?
 
   // Remember size and position for the next new window, independent of

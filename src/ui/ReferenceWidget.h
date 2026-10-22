@@ -27,6 +27,7 @@ public:
 
   git::Reference currentReference() const;
   void select(const git::Reference &ref, bool suppress = false);
+  void setPersistent(bool persistent);
 
 signals:
   void referenceChanged(const git::Reference &ref);

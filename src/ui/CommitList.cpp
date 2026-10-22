@@ -1348,12 +1348,12 @@ CommitList::CommitList(Index *index, QWidget *parent)
   connect(model, &CommitModel::loadingChanged, this, &CommitList::setLoading);
 
   git::RepositoryNotifier *notifier = repo.notifier();
-  connect(notifier, &git::RepositoryNotifier::referenceUpdated,
+  connect(notifier, &git::RepositoryNotifier::referenceUpdated, this,
           [this](const git::Reference &ref, bool restoreSelection) {
             mRestoreSelection = restoreSelection;
             resetReference(ref);
           });
-  connect(notifier, &git::RepositoryNotifier::workdirChanged, [this] {
+  connect(notifier, &git::RepositoryNotifier::workdirChanged, this, [this] {
     resetReference(static_cast<const CommitModel *>(mModel)->reference());
   });
 
@@ -1518,6 +1518,7 @@ bool CommitList::selectRange(const QString &range, const QString &file,
   // Try to select the "status" index.
   QModelIndex index = model()->index(0, 0);
   if (range == "status" && !index.data(CommitRole).isValid()) {
+    if (index.isValid()) selectIndexes(QItemSelection(index, index), file, spontaneous);
     return true;
   }
 

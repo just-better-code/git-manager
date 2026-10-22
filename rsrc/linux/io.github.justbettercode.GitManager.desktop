@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Git Manager
+Comment=Git repositories, changes, commit graph and Git Flow
+Comment[uk]=Git-репозиторії, зміни, граф комітів і Git Flow
+Exec=git-manager %F
+TryExec=git-manager
+StartupWMClass=io.github.justbettercode.GitManager
+Icon=io.github.justbettercode.GitManager
+Terminal=false
+Type=Application
+Categories=Development;RevisionControl;
+Keywords=git;gitflow;version control;

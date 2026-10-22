@@ -160,6 +160,11 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
 
   connect(field, &QLineEdit::textChanged, [this, model](const QString &text) {
     model->setFilter(text);
+    if (mHierarchical && !text.isEmpty()) {
+      mRestoringExpansion = true;
+      expandAll();
+      mRestoringExpansion = false;
+    }
     QModelIndex root = rootIndex();
     if (!currentIndex().isValid() && model->rowCount(root) > 0)
       setCurrentIndex(model->index(0, 0, root));
@@ -173,6 +178,22 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
     QAbstractItemModel *model = this->model();
     for (int i = 0; i < model->rowCount(); ++i)
       tabs->addTab(model->index(i, 0).data().toString());
+    if (mHierarchical) {
+      mRestoringExpansion = true;
+      expandAll();
+      for (const auto &path : mCollapsedPaths) {
+        const auto indexes = model->match(model->index(0, 0), Qt::EditRole, path, 1,
+            Qt::MatchFixedString | Qt::MatchRecursive);
+        if (!indexes.isEmpty()) collapse(indexes.first());
+      }
+      mRestoringExpansion = false;
+    }
+  });
+  connect(this, &QTreeView::collapsed, this, [this](const QModelIndex &index) {
+    if (mHierarchical && !mRestoringExpansion) mCollapsedPaths.insert(index.data(Qt::EditRole).toString());
+  });
+  connect(this, &QTreeView::expanded, this, [this](const QModelIndex &index) {
+    if (mHierarchical && !mRestoringExpansion) mCollapsedPaths.remove(index.data(Qt::EditRole).toString());
   });
 
   if (!popup) {
@@ -198,6 +219,15 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
 
 void ReferenceView::setCommit(const git::Commit &commit) {
   static_cast<ReferenceModel *>(mSource)->setCommit(commit);
+}
+
+void ReferenceView::setHierarchical(bool enabled) {
+  mHierarchical = enabled;
+  auto proxy = static_cast<FilterProxyModel *>(model());
+  proxy->setRecursiveFilteringEnabled(enabled);
+  proxy->setFilterRole(enabled ? Qt::EditRole : Qt::DisplayRole);
+  setIndentation(enabled ? 14 : 20);
+  static_cast<ReferenceModel *>(mSource)->setHierarchical(enabled);
 }
 
 void ReferenceView::resetTabIndex() {

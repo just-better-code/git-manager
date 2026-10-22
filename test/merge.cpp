@@ -79,7 +79,7 @@ void TestMerge::firstCommit() {
   QVERIFY(editor);
 
   editor->setText("base commit");
-  view->commit();
+  Test::commit(view);
   refresh(view, false);
 }
 
@@ -116,7 +116,7 @@ void TestMerge::secondCommit() {
   QVERIFY(editor);
 
   editor->setText("conflicting commit b");
-  view->commit();
+  Test::commit(view);
   refresh(view, false);
 }
 
@@ -154,7 +154,7 @@ void TestMerge::thirdCommit() {
   QVERIFY(editor);
 
   editor->setText("conflicting commit a");
-  view->commit();
+  Test::commit(view);
   refresh(view, false);
 }
 
@@ -233,7 +233,7 @@ void TestMerge::resolve() {
   QVERIFY(editor);
 
   editor->setText("conflicts resolved");
-  view->commit();
+  Test::commit(view);
   refresh(view, false);
 
   // Diff is not in a conflicted state

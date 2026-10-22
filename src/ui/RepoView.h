@@ -24,6 +24,7 @@
 #include <QFuture>
 #include <QFutureWatcher>
 #include <QProcess>
+#include <QPointer>
 #include <QSplitter>
 #include <QTimer>
 #include <functional>
@@ -82,6 +83,17 @@ public:
   git::Repository repo() const { return mRepo; }
   History *history() const { return mHistory; }
   Index *index() const { return mIndex; }
+  QWidget *navigationWidget() const { return mNavigation; }
+  enum WorkspaceLayout { WorkingTreeLayout, HistoryLayout };
+  void setWorkspaceLayout(WorkspaceLayout layout);
+  WorkspaceLayout workspaceLayout() const { return mWorkspaceLayout; }
+  enum WorkspacePanel { BranchesPanel, FilesPanel, ChangesPanel, JournalPanel,
+                        CommitPanel, OutputPanel };
+  QWidget *panelWidget(WorkspacePanel panel) const;
+  void focusPanel(WorkspacePanel panel);
+  void resetWorkspaceLayout();
+  void navigateChange(bool previous = false);
+  void stageSelection(bool staged);
 
   Repository *remoteRepo();
 
@@ -118,6 +130,7 @@ public:
   // current selection
   QList<git::Commit> commits() const;
   git::Diff diff() const;
+  git::Diff workingTreeDiff() const;
   git::Tree tree() const;
 
   // background tasks
@@ -235,11 +248,14 @@ public:
               const QString &message,
               const git::AnnotatedCommit &upstream = git::AnnotatedCommit(),
               LogEntry *parent = nullptr, bool force = false,
-              bool fakeSignature = false);
+              bool fakeSignature = false, bool pushAfter = false);
   bool commit(const QString &message,
               const git::AnnotatedCommit &upstream = git::AnnotatedCommit(),
-              LogEntry *parent = nullptr, bool force = false);
+              LogEntry *parent = nullptr, bool force = false,
+              bool pushAfter = false);
   void amendCommit();
+  bool amendHead(const git::Reference &expectedHead, const QString &message,
+                 bool pushAfter = false);
 
   // checkout
   void promptToCheckout();
@@ -319,34 +335,6 @@ public:
 
   static RepoView *parentView(const QWidget *widget);
 
-  enum class DetailSplitterWidgets {
-    NotDefined,
-    SideBar,    // commit list, header, ...
-    DetailView, // DiffView, TreeView
-  };
-  /*!
-   * \brief match
-   * Check recursively if the searched object \p search is one of the childs of
-   * \p parent The \p parent is not checked. This must be done manually \param
-   * search Object which should match \param parent Parent of the childs which
-   * should be checked \return true if one of the childs is the searched one,
-   * else false
-   */
-  static bool match(QObject *search, QObject *parent);
-  /*!
-   * \brief detailsMaximized
-   * Returns if the details are maximized or not
-   * \return
-   */
-  bool detailsMaximized();
-  /*!
-   * \brief detailSplitterMaximize
-   *
-   * \param maximized
-   */
-  DetailSplitterWidgets detailSplitterMaximize(
-      bool maximized,
-      DetailSplitterWidgets maximizeWidget = DetailSplitterWidgets::NotDefined);
 
 public slots:
   void diffSelected(const git::Diff diff, const QString &file,
@@ -363,8 +351,11 @@ private slots:
   void rebaseConflict(const git::Rebase rebase);
 
 signals:
+  void commitCreated();
   void statusChanged(bool dirty);
   void loadingChanged(bool loading);
+  void workspaceLayoutAboutToChange();
+  void workspaceLayoutChanged();
 
 protected:
   void showEvent(QShowEvent *event) override;
@@ -381,6 +372,7 @@ private:
   CommitList *commitList() const;
 
   void notifyReferenceUpdated(const QString &name);
+  void pushCommittedChanges(bool requested);
 
   void startLogTimer();
   bool suspendLogTimer();
@@ -422,6 +414,12 @@ private:
   CommitList *mCommits;
   DetailView *mDetails;
   QWidget *mSideBar;
+  QPointer<QWidget> mNavigation;
+  QWidget *mChanges = nullptr;
+  WorkspaceLayout mWorkspaceLayout = WorkingTreeLayout;
+  bool mWorkspaceReady = false;
+  bool mFocusCommitRequested = false;
+  void saveWorkspaceState() const;
 
   LogEntry *mLogRoot;
   LogEntry *mRebase{nullptr};
@@ -444,13 +442,6 @@ private:
    * Splits the history list and the detailview (diffView, TreeView)
    */
   QSplitter *mDetailSplitter;
-  /*!
-   * \brief mMaximized
-   * Maximizes the widgets in the mDetailSplitter
-   * true: single widget is visible and the others are invisible
-   * false: all widgets are sized normaly and visible
-   */
-  bool mMaximized{false};
 };
 
 #endif

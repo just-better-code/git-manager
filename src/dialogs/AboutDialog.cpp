@@ -31,7 +31,7 @@
 namespace {
 
 const QString kIssueTracker =
-    QStringLiteral("https://github.com/Murmele/Gittyup/issues");
+    QStringLiteral("https://github.com/just-better-code/git-manager/issues");
 
 const QString kUrl =
     "https://stackoverflow.com/questions/tagged/gittyup?sort=frequent";
@@ -90,8 +90,13 @@ AboutDialog::AboutDialog(QWidget *parent) : QDialog(parent) {
   QDateTime dateTime = QDateTime::fromString(GITTYUP_BUILD_DATE, Qt::ISODate);
   QString date =
       dateTime.date().toString(QLocale().dateFormat(QLocale::LongFormat));
-  QString text = kTextFmt.arg(name, version, date, revision, kUrl,
-                              kIssueTracker, kUrlMatrix);
+  QString text = tr("<h3>%1 v%2</h3><p>Personal Linux Git client based on "
+                    "<a href='https://github.com/Murmele/Gittyup'>Gittyup</a> "
+                    "and GitAhead. MIT License.</p><p>Build %3 · %4</p>"
+                    "<p>Copyright © 2021–2026 Gittyup contributors.<br>"
+                    "Copyright © 2016–2020 Scientific Toolworks, Inc. and contributors.</p>"
+                    "<p><a href='%5'>Git Manager issue tracker</a></p>")
+                     .arg(name, version, revision, date, kIssueTracker);
   QLabel *label = new QLabel(text, this);
   label->setWordWrap(true);
   label->setTextInteractionFlags(kTextFlags);

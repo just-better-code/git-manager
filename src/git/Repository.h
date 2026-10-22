@@ -108,6 +108,7 @@ public:
   void setIndex(const Index &index);
 
   // status/diff
+  Diff stagedDiff(const Index &index) const;
   Diff status(const Index &index, Diff::Callbacks *callbacks,
               bool ignoreWhitespace = false) const;
   Diff diffTreeToIndex(const Tree &tree, const Index &index = Index(),

@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Git Manager contributors. MIT License.
+#ifndef GIT_MANAGER_GITFLOWDIALOG_H
+#define GIT_MANAGER_GITFLOWDIALOG_H
+#include "git/GitFlow.h"
+#include <QDialog>
+class RepoView;
+class QComboBox;
+class QLineEdit;
+class QCheckBox;
+class QPlainTextEdit;
+class QLabel;
+class QPushButton;
+class QTabWidget;
+
+class GitFlowDialog : public QDialog {
+  Q_OBJECT
+public:
+  explicit GitFlowDialog(RepoView *view);
+  void selectOperation(const QString &topic, const QString &operation);
+  void reject() override;
+private:
+  void reload();
+  void updateNames();
+  void execute();
+  void launch(const QStringList &args);
+  RepoView *mView;
+  git::GitFlow mFlow;
+  QWidget *mControls;
+  QTabWidget *mPages;
+  QComboBox *mPreset;
+  QLineEdit *mMain;
+  QLineEdit *mDevelop;
+  QLineEdit *mFeaturePrefix;
+  QLineEdit *mReleasePrefix;
+  QLineEdit *mHotfixPrefix;
+  QLineEdit *mSupportPrefix;
+  QLineEdit *mTagPrefix;
+  QComboBox *mRemote;
+  QPushButton *mInitialize;
+  QComboBox *mTopic;
+  QComboBox *mOperation;
+  QComboBox *mName;
+  QComboBox *mStartPoint;
+  QCheckBox *mKeep;
+  QCheckBox *mSquash;
+  QCheckBox *mRebase;
+  QLineEdit *mMessage;
+  QPushButton *mRun;
+  QLabel *mStatus;
+  QPlainTextEdit *mOutput;
+  QWidget *mRecoveryBox;
+  QLabel *mRecoveryStatus;
+  QPushButton *mContinue;
+  QPushButton *mAbort;
+  QString mPreviousTopic, mPreviousOperation;
+};
+#endif

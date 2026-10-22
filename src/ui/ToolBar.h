@@ -12,6 +12,7 @@
 
 #include <QAction>
 #include <QToolBar>
+#include <QMap>
 
 class History;
 class MainWindow;
@@ -27,6 +28,10 @@ public:
   ToolBar(MainWindow *parent);
 
   SearchField *searchField() const { return mSearchField; }
+  void updateRepository();
+  void configureCommands();
+  void applyCommands(const QStringList &ids, bool textBelowIcons);
+  QStringList commandIds() const { return mCommandIds; }
 
 private:
   void updateButtons(int ahead, int behind);
@@ -66,6 +71,14 @@ private:
   SearchField *mSearchField;
 
   QAction *mRepoConfigAction;
+  QAction *mFlowAction;
+  QAction *mStageAction;
+  QAction *mUnstageAction;
+  QAction *mCommitAction;
+  QAction *mSearchAction;
+  QMap<QString, QAction *> mCommands;
+  QStringList mCommandIds;
+  QList<QAction *> mGeneratedActions;
 
   friend class MainWindow;
   friend class RepoView;

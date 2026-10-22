@@ -69,5 +69,36 @@
         <file>logo-type_light@2x.png</file>
         <file>liberapay_icon_130890.png</file>
         <file alias="mocha.png">screenshots/catppuccin_mocha.png</file>
+        <file>lucide/archive-restore.svg</file>
+        <file>lucide/archive.svg</file>
+        <file>lucide/arrow-down-to-line.svg</file>
+        <file>lucide/arrow-down.svg</file>
+        <file>lucide/arrow-up.svg</file>
+        <file>lucide/boxes.svg</file>
+        <file>lucide/circle-alert.svg</file>
+        <file>lucide/cloud-download.svg</file>
+        <file>lucide/cloud-upload.svg</file>
+        <file>lucide/cloud.svg</file>
+        <file>lucide/folder-git-2.svg</file>
+        <file>lucide/folder-open.svg</file>
+        <file>lucide/folder-cog.svg</file>
+        <file>lucide/folder-check.svg</file>
+        <file>lucide/folder-heart.svg</file>
+        <file>lucide/git-branch.svg</file>
+        <file>lucide/git-fork.svg</file>
+        <file>lucide/git-commit-horizontal.svg</file>
+        <file>lucide/git-commit-vertical.svg</file>
+        <file>lucide/git-compare-arrows.svg</file>
+        <file>lucide/git-merge.svg</file>
+        <file>lucide/git-pull-request-arrow.svg</file>
+        <file>lucide/list-tree.svg</file>
+        <file>lucide/minus.svg</file>
+        <file>lucide/panels-top-left.svg</file>
+        <file>lucide/plus.svg</file>
+        <file>lucide/refresh-cw.svg</file>
+        <file>lucide/search.svg</file>
+        <file>lucide/settings.svg</file>
+        <file>lucide/tag.svg</file>
+        <file>lucide/terminal.svg</file>
     </qresource>
 </RCC>

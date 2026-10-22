@@ -50,6 +50,7 @@ public:
   bool isMaximized();
 
   void registerActions(QWidget *parent) const;
+  QList<QPair<QString, QAction *>> toolbarCommands() const;
 
   static const QString donationUrlLiberapay;
 
@@ -88,9 +89,10 @@ private:
   // View
   QAction *mRefresh;
   QAction *mToggleLog;
+  QAction *mToggleNavigation;
   QAction *mToggleView;
   QAction *mToggleMenuBar;
-  StateAction *mToggleMaximize;
+  QAction *mToggleMaximize;
 
   // Repository
   QAction *mConfigureRepository;
@@ -119,6 +121,7 @@ private:
   QAction *mRenameBranch;
   QAction *mMerge;
   QAction *mRebase;
+  QAction *mContinueRebase;
   QAction *mSquash;
   QAction *mAbort;
 
@@ -140,6 +143,11 @@ private:
   // Window
   QAction *mPrevTab;
   QAction *mNextTab;
+  QAction *mResetPerspective;
+  QAction *mFullScreen;
+  QAction *mFocusRepositories;
+  QList<QAction *> mPanelActions;
+  QList<QAction *> mFileFilterActions;
 
   static bool sDebugMenuVisible;
 };

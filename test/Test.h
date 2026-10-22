@@ -55,6 +55,7 @@ private:
 };
 
 void refresh(RepoView *repoView, bool expectDirty = true);
+void commit(RepoView *repoView, bool force = false);
 void fetch(RepoView *repoView, git::Remote remote);
 QString extractRepository(const QString &filename);
 void initRepo(git::Repository &repo);
