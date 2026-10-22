@@ -25,6 +25,7 @@
 #include "DoubleTreeWidget.h"
 #include "IndexEditorDialog.h"
 #include "git/UndoLastCommit.h"
+#include "git/SelectiveStash.h"
 #include "ToolBar.h"
 #include "Debug.h"
 #include "app/Application.h"
@@ -63,6 +64,9 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QScopedValueRollback>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QShortcut>
 #include <QUrl>
 #include <QUrlQuery>
@@ -2572,6 +2576,11 @@ void RepoView::stash(const QString &message) {
   QString text = tr("<i>working directory</i>");
   LogEntry *entry = addLogEntry(text, tr("Stash"));
 
+  if (mSelectiveStashBusy) {
+    entry->addEntry(LogEntry::Error, tr("Wait for the current stash operation to finish."));
+    return;
+  }
+
   git::Commit commit = mRepo.stash(message);
   if (!commit.isValid()) {
     error(entry, tr("stash"), text);
@@ -2580,6 +2589,131 @@ void RepoView::stash(const QString &message) {
 
   entry->setText(msg(commit));
   refresh(false);
+}
+
+void RepoView::promptToStashSelection(const QStringList &paths) {
+  if (paths.isEmpty() || !commits().isEmpty() || mSelectiveStashBusy) return;
+  const auto prepared = git::SelectiveStash::inspect(mRepo.workdir().path(), paths);
+  if (!prepared.ok()) {
+    addLogEntry(tr("Selected files"), tr("Stash Selection"))->addEntry(LogEntry::Error, prepared.error);
+    return;
+  }
+  auto dialog = new QDialog(this);
+  dialog->setObjectName("StashSelectionDialog");
+  dialog->setWindowTitle(tr("Stash Selection"));
+  dialog->setAttribute(Qt::WA_DeleteOnClose);
+  auto layout = new QVBoxLayout(dialog);
+  auto explanation = new QLabel(tr("Save and remove changes in these %n file(s). Other working files and their staging will be kept.", nullptr, prepared.snapshot.paths.size()), dialog);
+  explanation->setWordWrap(true);
+  layout->addWidget(explanation);
+  auto files = new QListWidget(dialog);
+  files->setObjectName("StashSelectionFiles");
+  files->addItems(prepared.snapshot.paths);
+  files->setSelectionMode(QAbstractItemView::NoSelection);
+  layout->addWidget(files);
+  auto message = new QLineEdit(dialog);
+  message->setObjectName("StashSelectionMessage");
+  message->setPlaceholderText(tr("Optional stash message"));
+  message->setClearButtonEnabled(true);
+  layout->addWidget(message);
+  auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+  buttons->button(QDialogButtonBox::Ok)->setText(tr("Stash Selection"));
+  layout->addWidget(buttons);
+  connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+  connect(dialog, &QDialog::accepted, this, [this, snapshot = prepared.snapshot, message] {
+    saveSelectedStash(snapshot, message->text());
+  });
+  dialog->resize(520, 300);
+  dialog->open();
+  message->setFocus();
+}
+
+void RepoView::stashSelection(const QStringList &paths, const QString &message) {
+  const auto prepared = git::SelectiveStash::inspect(mRepo.workdir().path(), paths);
+  if (!prepared.ok()) {
+    addLogEntry(tr("Selected files"), tr("Stash Selection"))->addEntry(LogEntry::Error, prepared.error);
+    return;
+  }
+  saveSelectedStash(prepared.snapshot, message);
+}
+
+void RepoView::saveSelectedStash(const git::SelectiveStashSnapshot &snapshot, const QString &message) {
+  QPointer<LogEntry> entry = addLogEntry(tr("%n selected file(s)", nullptr, snapshot.paths.size()), tr("Stash Selection"));
+  if (mSelectiveStashBusy || mWatcher || mUndoLastCommitBusy) {
+    entry->addEntry(LogEntry::Error, tr("Wait for the current repository operation to finish before stashing.")); return;
+  }
+  mSelectiveStashBusy = true;
+  entry->setBusy(true);
+  auto watcher = new QFutureWatcher<git::SelectiveStashResult>(this);
+  connect(watcher, &QFutureWatcher<git::SelectiveStashResult>::finished, this, [this, watcher, entry] {
+    const auto result = watcher->result();
+    watcher->deleteLater();
+    mSelectiveStashBusy = false;
+    if (entry) entry->setBusy(false);
+    if (entry && !result.ok()) {
+      entry->addEntry(LogEntry::Error, result.error);
+      if (!result.stashId.isEmpty())
+        entry->addEntry(LogEntry::Hint, tr("The saved stash %1 is available for recovery. Inspect the selected working files and their index before applying it.").arg(QString::fromLatin1(result.stashId)));
+    } else if (entry) {
+      entry->addEntry(tr("Created stash %1. Other files and their staging were kept.").arg(QString::fromLatin1(result.stashId)));
+    }
+    if (result.changed) {
+      emit mRepo.notifier()->referenceUpdated(mRepo.stashRef(), true);
+      emit mRepo.notifier()->indexChanged(result.snapshot.paths, false);
+      emit mRepo.notifier()->workdirChanged();
+      refresh(true);
+    }
+  });
+  watcher->setFuture(QtConcurrent::run([snapshot, message] { return git::SelectiveStash::save(snapshot, message); }));
+}
+
+git::Commit RepoView::selectedStash() const { return mRefs->currentStash(); }
+
+void RepoView::promptToRenameCurrentStash() { promptToRenameStash(selectedStash()); }
+
+void RepoView::promptToRenameStash(const git::Commit &stash) {
+  if (!stash.isValid() || mSelectiveStashBusy) return;
+  auto dialog = new QInputDialog(this);
+  dialog->setObjectName("RenameStashDialog");
+  dialog->setAttribute(Qt::WA_DeleteOnClose);
+  dialog->setWindowTitle(tr("Rename Stash"));
+  dialog->setLabelText(tr("New message for stash %1:").arg(stash.shortId()));
+  dialog->setTextValue(stash.summary());
+  dialog->setOkButtonText(tr("Rename"));
+  connect(dialog, &QInputDialog::textValueSelected, this, [this, stash](const QString &text) { renameStash(stash, text); });
+  dialog->open();
+}
+
+void RepoView::renameStash(const git::Commit &stash, const QString &message) {
+  if (!stash.isValid()) return;
+  QPointer<LogEntry> entry = addLogEntry(msg(stash), tr("Rename Stash"));
+  if (mSelectiveStashBusy) {
+    entry->addEntry(LogEntry::Error, tr("Wait for the current stash operation to finish.")); return;
+  }
+  mSelectiveStashBusy = true;
+  entry->setBusy(true);
+  const auto root = mRepo.workdir().path();
+  const auto oid = stash.id().toString().toLatin1();
+  auto watcher = new QFutureWatcher<git::SelectiveStashResult>(this);
+  connect(watcher, &QFutureWatcher<git::SelectiveStashResult>::finished, this, [this, watcher, entry] {
+    const auto result = watcher->result();
+    watcher->deleteLater();
+    mSelectiveStashBusy = false;
+    if (entry) entry->setBusy(false);
+    if (entry && !result.ok()) entry->addEntry(LogEntry::Error, result.error);
+    if (result.changed) {
+      emit mRepo.notifier()->referenceUpdated(mRepo.stashRef(), true);
+      refresh(true);
+      if (const auto references = mRefs->findChild<ReferenceView *>()) {
+        const auto model = references->model();
+        const auto matches = model->match(model->index(0, 0), ReferenceView::StashIdRole,
+            QString::fromLatin1(result.stashId), 1, Qt::MatchFixedString | Qt::MatchRecursive);
+        if (!matches.isEmpty()) references->setCurrentIndex(matches.first());
+      }
+    }
+  });
+  watcher->setFuture(QtConcurrent::run([root, oid, message] { return git::SelectiveStash::rename(root, oid, message); }));
 }
 
 void RepoView::applyStash(int index) {
@@ -2618,6 +2752,10 @@ bool RepoView::runStashAction(const git::Commit &stash, StashAction action) {
   const QString title = action == ApplyStash ? tr("Apply Stash")
       : action == PopStash ? tr("Pop Stash") : tr("Drop Stash");
   auto entry = addLogEntry(msg(stash), title);
+  if (mSelectiveStashBusy) {
+    entry->addEntry(LogEntry::Error, tr("Wait for the current stash operation to finish."));
+    return false;
+  }
   const auto stashes = mRepo.stashes();
   int index = -1;
   for (int i = 0; i < stashes.size(); ++i)

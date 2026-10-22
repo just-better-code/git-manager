@@ -637,6 +637,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   QMenu *local = new QMenu(tr("Local"), this);
   local->setObjectName("LocalMenu");
   connect(local, &QMenu::aboutToShow, this, [this, local] {
+    updateStash();
     local->clear();
     qDeleteAll(local->findChildren<QMenu *>(QString(), Qt::FindDirectChildrenOnly));
     const auto current = view();
@@ -669,6 +670,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     }
     local->addSeparator();
     local->addAction(mStash);
+    local->addAction(mStashSelection);
     local->addAction(mStashApply);
     local->addAction(mStashPop);
     QList<QAction *> other;
@@ -935,6 +937,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
 
   // Stash
   QMenu *stash = addMenu(tr("Stash"));
+  connect(stash, &QMenu::aboutToShow, this, &MenuBar::updateStash);
 
   mShowStashes = stash->addAction(tr("Show Stashes"));
   showStashesHotkey.use(mShowStashes);
@@ -949,6 +952,16 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   stashHotkey.use(mStash);
   connect(mStash, &QAction::triggered, [this] { view()->promptToStash(); });
 
+  mStashSelection = stash->addAction(tr("Stash Selection…"));
+  mStashSelection->setObjectName("command.stashSelection");
+  connect(mStashSelection, &QAction::triggered, this, [this] {
+    QPointer<RepoView> current = view();
+    if (!current || !current->commits().isEmpty() || current->repo().isBare()) return;
+    const auto panel = current->findChild<DoubleTreeWidget *>();
+    const auto paths = panel ? panel->selectedFiles() : QStringList();
+    if (!paths.isEmpty()) current->promptToStashSelection(paths);
+  });
+
   mStashPop = stash->addAction(tr("Pop Stash"));
   mStashPop->setObjectName("command.popStash");
   stashPopHotkey.use(mStashPop);
@@ -957,6 +970,13 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   mStashApply = stash->addAction(tr("Apply Stash"));
   mStashApply->setObjectName("command.applyStash");
   connect(mStashApply, &QAction::triggered, this, [this] { RemoteActions::applyLatestStash(view()); });
+
+  stash->addSeparator();
+  mStashRename = stash->addAction(tr("Rename Stash…"));
+  mStashRename->setObjectName("command.renameStash");
+  connect(mStashRename, &QAction::triggered, this, [this] {
+    if (auto current = view()) current->promptToRenameCurrentStash();
+  });
 
   // History
   QMenu *historyMenu = addMenu(tr("History"));
@@ -1361,6 +1381,10 @@ void MenuBar::updateStash() {
   mStash->setEnabled(view && view->isWorkingDirectoryDirty());
   mStashPop->setEnabled(stash);
   mStashApply->setEnabled(stash && !view->repo().isBare());
+  const auto files = view ? view->findChild<DoubleTreeWidget *>() : nullptr;
+  mStashSelection->setEnabled(view && !view->repo().isBare() && view->commits().isEmpty() &&
+                              files && !files->selectedFiles().isEmpty());
+  mStashRename->setEnabled(view && view->selectedStash().isValid());
 }
 
 void MenuBar::updateHistory() {
@@ -1436,6 +1460,7 @@ QList<QPair<QString, QAction *>> MenuBar::toolbarCommands() const {
           {"unstageAll", mUnstageAll}, {"amend", mAmendCommit},
           {"indexEditor", mIndexEditor},
           {"stash", mStash}, {"applyStash", mStashApply}, {"popStash", mStashPop},
+          {"stashSelection", mStashSelection}, {"renameStash", mStashRename},
           {"sync", mSynchronize}, {"fetchMore", mFetchMore}, {"refresh", mRefresh},
           {"output", mToggleLog}, {"tree", mToggleView},
           {"main", findChild<QAction *>("command.main")},
