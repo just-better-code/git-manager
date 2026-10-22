@@ -298,10 +298,12 @@ void FileContextMenu::handleUncommittedChanges(const git::Index &index,
     QAction *stage = addAction(tr("Stage"), [index, files] {
       git::Index(index).setStaged(files, true);
     });
+    stage->setObjectName("file.stage");
 
     QAction *unstage = addAction(tr("Unstage"), [index, files] {
       git::Index(index).setStaged(files, false);
     });
+    unstage->setObjectName("file.unstage");
 
     int staged = 0;
     int unstaged = 0;
@@ -404,6 +406,7 @@ void FileContextMenu::handleUncommittedChanges(const git::Index &index,
         dialog->open();
       });
   discard->setEnabled(!modified.isEmpty() || submodules.count());
+  discard->setObjectName("file.discard");
 
   QAction *remove = addAction(tr("Remove Untracked Files"),
                               [view, untracked] { view->clean(untracked); });
@@ -611,6 +614,7 @@ void FileContextMenu::addIndexFlagsActions(const QStringList &files) {
     skipped &= repo.index().skipWorktree(file);
   }
   auto menu = addMenu(tr("Index Flags"));
+  menu->menuAction()->setObjectName("file.indexFlags");
   const auto addFlag = [this, menu, files, tracked](const QString &text, const QString &id,
                                                   git::WorkingTreeFiles::Flag flag, bool checked) {
     auto action = menu->addAction(text);

@@ -25,7 +25,7 @@ class ReferenceView : public QTreeView {
   Q_OBJECT
 
 public:
-  enum Role { QualifiedNameRole = Qt::UserRole + 1 };
+  enum Role { QualifiedNameRole = Qt::UserRole + 1, StashCommitRole, StashIdRole };
   enum Kind {
     InvalidRef = 0x1, // invalid element
     DetachedHead = 0x2,

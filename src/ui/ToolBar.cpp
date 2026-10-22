@@ -749,6 +749,16 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   setContextMenuPolicy(Qt::CustomContextMenu);
   connect(this, &QWidget::customContextMenuRequested, this, [this](const QPoint &point) {
     QMenu menu(this);
+    auto compact = menu.addAction(tr("Compact Mode"));
+    compact->setObjectName("ToolbarCompactMode");
+    compact->setCheckable(true);
+    compact->setChecked(toolButtonStyle() == Qt::ToolButtonIconOnly);
+    connect(compact, &QAction::toggled, this, [this](bool enabled) {
+      setToolButtonStyle(enabled ? Qt::ToolButtonIconOnly
+                                : Qt::ToolButtonTextUnderIcon);
+      QSettings().setValue("toolbar/textBelowIcons", !enabled);
+    });
+    menu.addSeparator();
     auto configure = menu.addAction(tr("Configure Toolbar..."));
     connect(configure, &QAction::triggered, this, &ToolBar::configureCommands);
     menu.exec(mapToGlobal(point));

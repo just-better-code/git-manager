@@ -117,7 +117,7 @@ public:
   void setUnified(bool enabled) {
     mUnified = enabled;
     mTabs->setVisible(!enabled);
-    if (enabled) mField->setPlaceholderText(tr("Filter branches, remotes and tags"));
+    if (enabled) mField->setPlaceholderText(tr("Filter branches, remotes, tags and stashes"));
     updateGeometry();
   }
 
@@ -211,7 +211,7 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
 
               git::Reference ref =
                   index.data(Qt::UserRole).value<git::Reference>();
-              if (ref.isValid() && !ref.isHead())
+              if (ref.isValid() && !ref.isHead() && !ref.isStash())
                 checkout(ref);
             });
   }
@@ -336,6 +336,23 @@ void ReferenceView::showEvent(QShowEvent *event) {
 
 void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
   QModelIndex index = indexAt(event->pos());
+  const auto stash = index.data(StashCommitRole).value<git::Commit>();
+  if (stash.isValid()) {
+    QMenu menu(this);
+    menu.setObjectName("StashContextMenu");
+    auto view = RepoView::parentView(this);
+    auto apply = menu.addAction(tr("Apply Stash"), [view, stash] {
+      view->runStashAction(stash, RepoView::ApplyStash);
+    });
+    auto pop = menu.addAction(tr("Pop Stash"), [view, stash] {
+      view->runStashAction(stash, RepoView::PopStash);
+    });
+    menu.addAction(tr("Drop Stash…"), [view, stash] { view->promptToDropStash(stash); });
+    apply->setEnabled(!view->repo().isBare());
+    pop->setEnabled(!view->repo().isBare());
+    menu.exec(event->globalPos());
+    return;
+  }
   git::Reference ref = index.data(Qt::UserRole).value<git::Reference>();
   if (!ref.isValid())
     return;
@@ -345,7 +362,7 @@ void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
       menu.addAction(tr("Checkout"), [this, &ref] { this->checkout(ref); });
 
   RepoView *view = RepoView::parentView(this);
-  checkout->setEnabled(!ref.isHead() && !view->repo().isBare());
+  checkout->setEnabled(!ref.isHead() && !ref.isStash() && !view->repo().isBare());
 
   menu.addSeparator();
 
@@ -426,10 +443,10 @@ void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
     dialog->open();
   });
 
-  bool stash = ref.isStash();
-  merge->setEnabled(!stash);
-  rebase->setEnabled(!stash);
-  squash->setEnabled(!stash);
+  bool isStash = ref.isStash();
+  merge->setEnabled(!isStash);
+  rebase->setEnabled(!isStash);
+  squash->setEnabled(!isStash);
 
   menu.exec(event->globalPos());
 }

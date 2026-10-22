@@ -43,6 +43,7 @@ public:
   QModelIndex selectedIndex() const override;
   QList<QModelIndex> selectedIndices() const;
   QString selectedFile() const override;
+  QStringList selectedFiles() const;
 
   void setDiff(const git::Diff &diff, const QString &file = QString(),
                const QString &pathspec = QString()) override;

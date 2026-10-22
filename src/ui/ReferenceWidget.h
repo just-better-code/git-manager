@@ -26,12 +26,14 @@ public:
                   QWidget *parent = nullptr);
 
   git::Reference currentReference() const;
+  git::Commit currentStash() const;
   void select(const git::Reference &ref, bool suppress = false);
   void setPersistent(bool persistent);
 
 signals:
   void referenceChanged(const git::Reference &ref);
   void referenceSelected(const git::Reference &ref);
+  void stashSelected(const git::Commit &commit);
 
 private:
   void updateLabel(const git::Reference &ref);
@@ -42,6 +44,7 @@ private:
 
   git::Repository mRepo;
   git::Reference mStoredRef;
+  QString mStoredStashId;
   bool mSpontaneous = true;
   bool mPersistent = false;
 };

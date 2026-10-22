@@ -68,7 +68,7 @@ Qt::ItemFlags ExternalToolsModel::flags(const QModelIndex &index) const {
     return Qt::ItemIsEnabled | Qt::ItemIsEditable | Qt::ItemIsSelectable;
 
   if (mEntries.at(index.row()).found)
-    return Qt::ItemIsEnabled;
+    return Qt::ItemIsEnabled | Qt::ItemIsSelectable;
 
   return Qt::ItemFlags();
 }

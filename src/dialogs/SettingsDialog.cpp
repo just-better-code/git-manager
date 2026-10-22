@@ -44,12 +44,12 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QSignalBlocker>
 #include <QShortcut>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardItemModel>
 #include <QToolBar>
-#include <QMessageBox>
 
 #ifdef Q_OS_UNIX
 #include "cli/Installer.h"
@@ -121,9 +121,19 @@ public:
     }
 
     mStoreCredentials =
-        new QCheckBox(tr("Store credentials in secure storage"), this);
+        new QCheckBox(tr("Use a Git credential helper"), this);
+    mStoreCredentials->setObjectName("UseCredentialHelper");
 
     mAvailableStores = new QComboBox(this);
+    mAvailableStores->setObjectName("CredentialHelper");
+
+    auto credentialHelp = new QLabel(
+        tr("Optional: remember HTTPS passwords, tokens and SSH passphrases. "
+           "Without a helper, entered credentials are kept in memory until "
+           "the application exits. SSH keys and ssh-agent work without a "
+           "credential helper."), this);
+    credentialHelp->setWordWrap(true);
+    credentialHelp->setObjectName("CredentialHelperHelp");
 
     QLabel *privacy = new QLabel(tr("<a href='view'>View privacy policy</a>"));
     connect(privacy, &QLabel::linkActivated,
@@ -141,6 +151,7 @@ public:
     form->addRow(tr("Language:"), mNoTranslation);
     form->addRow(tr("Language:"), mLanguages);
     form->addRow(tr("Credentials:"), mStoreCredentials);
+    form->addRow(QString(), credentialHelp);
     form->addRow(tr("Credential store type:"), mAvailableStores);
     form->addRow(tr("Available Credential stores:"),
                  mCredentialStoresDescription);
@@ -153,6 +164,9 @@ public:
     form->addRow(tr("Single instance:"), mSingleInstance);
 #elif defined(Q_OS_MACOS)
     mSingleInstance->setVisible(false);
+#endif
+#ifdef Q_OS_UNIX
+    form->addRow(tr("Command line:"), shortcutControls());
 #endif
 
     QVBoxLayout *layout = new QVBoxLayout(this);
@@ -223,7 +237,9 @@ public:
     });
 
     connect(mAvailableStores, &QComboBox::currentTextChanged,
-            [](const QString &text) {
+            this, [this](const QString &text) {
+              if (!mStoreCredentials->isChecked())
+                return;
               git::Config config = git::Config::global();
               config.setValue("credential.helper", text);
 
@@ -269,15 +285,13 @@ public:
       }
     }
 
-    auto currentHelper = config.value<QString>("credential.helper");
-    auto checked = CredentialHelper::isHelperValid(currentHelper);
-    if (!checked) {
-      QMessageBox msg(QMessageBox::Information, tr("No credential store set"),
-                      tr("No credential store is set. Go to the application "
-                         "settings to set the desired credential store"));
-      msg.exec();
-    }
+    const QSignalBlocker storeSignals(mStoreCredentials);
+    const QSignalBlocker helperSignals(mAvailableStores);
+    const auto currentHelper = config.value<QString>("credential.helper");
+    const bool checked = CredentialHelper::isHelperValid(currentHelper);
     mStoreCredentials->setChecked(checked);
+    mAvailableStores->setEnabled(checked);
+    mAvailableStores->clear();
 
     QString info = "<table>";
     for (const auto &helper :
@@ -291,13 +305,96 @@ public:
     mAvailableStores->setToolTip(tr("Available Credential stores"));
     mAvailableStores->setWhatsThis(info);
     mAvailableStores->setEditable(true);
-    mAvailableStores->setCurrentText(currentHelper);
+    if (checked)
+      mAvailableStores->setCurrentText(currentHelper);
 
     mSingleInstance->setChecked(
         settings->value(Setting::Id::AllowSingleInstanceOnly).toBool());
   }
 
 private:
+#ifdef Q_OS_UNIX
+  QHBoxLayout *shortcutControls() {
+    auto settings = Settings::instance();
+    auto name = new QLineEdit(
+        settings->value(Setting::Id::TerminalName).toString(), this);
+    name->setObjectName("LauncherShortcutName");
+    name->setMaximumWidth(110);
+    auto location = new QLineEdit(
+        settings->value(Setting::Id::TerminalPath).toString(), this);
+    location->setObjectName("LauncherShortcutLocation");
+    auto apply = new QPushButton(tr("Apply"), this);
+    apply->setObjectName("ApplyLauncherShortcut");
+    const auto help = tr("Optional shell shortcut. The package already provides "
+                         "git-manager. Name and location are saved only on Apply.");
+    name->setToolTip(help);
+    location->setToolTip(help);
+
+    auto valid = [name, location] {
+      const auto text = name->text();
+      return !text.isEmpty() && text != "." && text != ".." &&
+             !text.contains('/') && !text.contains('\\') &&
+             !text.contains(QChar::Null) &&
+             QDir::isAbsolutePath(location->text());
+    };
+    auto update = [name, location, apply, help, valid] {
+      Installer installer(name->text(), location->text());
+      const QFileInfo target(QDir(location->text()).filePath(name->text()));
+      const bool installed = valid() && installer.isInstalled();
+      const bool saved = name->text() == Settings::instance()->value(
+                            Setting::Id::TerminalName).toString() &&
+                         location->text() == Settings::instance()->value(
+                            Setting::Id::TerminalPath).toString();
+      const bool occupied = (target.exists() || target.isSymLink()) && !installed;
+      apply->setText(installed && saved ? tr("Applied") : tr("Apply"));
+      apply->setEnabled(valid() && !occupied && !(installed && saved));
+      apply->setToolTip(occupied
+                           ? tr("A different file already exists at this location. "
+                                "Choose another name or location.")
+                           : valid() ? help
+                                     : tr("Enter a shortcut name and an absolute folder path."));
+    };
+    connect(name, &QLineEdit::textChanged, this, update);
+    connect(location, &QLineEdit::textChanged, this, update);
+    connect(apply, &QPushButton::clicked, this,
+            [this, name, location, valid, update] {
+      if (!valid())
+        return;
+      Installer installer(name->text(), location->text());
+      const QFileInfo target(QDir(location->text()).filePath(name->text()));
+      if (!installer.isInstalled() && (target.exists() || target.isSymLink())) {
+        QMessageBox::warning(this, tr("Shortcut not applied"),
+                             tr("A different file already exists at %1. "
+                                "Choose another name or location.")
+                                 .arg(target.absoluteFilePath()));
+        update();
+        return;
+      }
+      if (!installer.isInstalled())
+        installer.install();
+      if (!installer.isInstalled()) {
+        QMessageBox::warning(this, tr("Shortcut not applied"),
+                             tr("Could not create the shortcut at %1. "
+                                "Check folder permissions or choose a writable "
+                                "folder. The saved settings were not changed.")
+                                 .arg(target.absoluteFilePath()));
+        update();
+        return;
+      }
+      Settings::instance()->setValue(Setting::Id::TerminalName, name->text());
+      Settings::instance()->setValue(Setting::Id::TerminalPath, location->text());
+      update();
+    });
+    update();
+
+    auto row = new QHBoxLayout;
+    row->addWidget(name);
+    row->addWidget(location, 1);
+    row->addWidget(apply);
+    return row;
+  }
+#endif
+
   QLineEdit *mName;
   QLineEdit *mEmail;
 
@@ -400,7 +497,9 @@ private:
 
       // Update combo box when external tools dialog closes.
       connect(dialog, &QDialog::finished, this, [comboBox, type] {
-        QString name = comboBox->currentText();
+        const QSignalBlocker selectionSignals(comboBox);
+        const auto name = git::Config::global().value<QString>(
+            QString("%1.tool").arg(type));
         populateExternalTools(comboBox, type);
         comboBox->setCurrentIndex(comboBox->findText(name));
       });
@@ -808,62 +907,6 @@ public:
   }
 };
 
-#ifdef Q_OS_UNIX
-class TerminalPanel : public QWidget {
-  Q_OBJECT
-
-public:
-  TerminalPanel(QWidget *parent = nullptr) : QWidget(parent) {
-    Settings *settings = Settings::instance();
-
-    mNameBox = new QLineEdit(
-        settings->value(Setting::Id::TerminalName).toString(), this);
-    connect(mNameBox, &QLineEdit::textChanged, [this](const QString &text) {
-      Settings::instance()->setValue(Setting::Id::TerminalName, text);
-      updateInstallButton();
-    });
-
-    mPathBox = new QLineEdit(
-        settings->value(Setting::Id::TerminalPath).toString(), this);
-    connect(mPathBox, &QLineEdit::textChanged, [this](const QString &text) {
-      Settings::instance()->setValue(Setting::Id::TerminalPath, text);
-      updateInstallButton();
-    });
-
-    mInstallButton = new QPushButton(tr("Install"), this);
-    connect(mInstallButton, &QPushButton::clicked, [this] {
-      Installer installer(mNameBox->text(), mPathBox->text());
-      if (installer.isInstalled()) {
-        installer.uninstall();
-      } else if (!installer.exists()) {
-        installer.install();
-      }
-
-      updateInstallButton();
-    });
-
-    QFormLayout *layout = new QFormLayout(this);
-    layout->addRow(tr("Name:"), mNameBox);
-    layout->addRow(tr("Location:"), mPathBox);
-    layout->addRow(QString(), mInstallButton);
-
-    updateInstallButton();
-  }
-
-private:
-  void updateInstallButton() {
-    Installer installer(mNameBox->text(), mPathBox->text());
-    bool installed = installer.isInstalled();
-    mInstallButton->setText(!installed ? tr("Install") : tr("Uninstall"));
-    mInstallButton->setEnabled(installed || !installer.exists());
-  }
-
-  QLineEdit *mNameBox;
-  QLineEdit *mPathBox;
-  QPushButton *mInstallButton;
-};
-#endif
-
 } // namespace
 
 SettingsDialog::SettingsDialog(Index index, QWidget *parent)
@@ -1007,17 +1050,6 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
 
   stack->addWidget(new HotkeysPanel(this));
 
-#ifdef Q_OS_UNIX
-  // Add terminal panel.
-  QAction *terminal =
-      toolbar->addAction(QIcon(":/terminal.png"), tr("Terminal"));
-  terminal->setData(Terminal);
-  terminal->setActionGroup(actions);
-  terminal->setCheckable(true);
-
-  stack->addWidget(new TerminalPanel(this));
-#endif
-
   // Hook up edit button.
   connect(edit, &QPushButton::clicked, stack, [stack] {
     // Update on save.
@@ -1027,6 +1059,8 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
   });
 
   // Select the requested index.
+  if (index == Terminal)
+    index = General;
   actions->actions().at(index)->trigger();
 
   setMinimumWidth(toolbar->sizeHint().width());

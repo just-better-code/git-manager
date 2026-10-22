@@ -219,7 +219,7 @@ void DiffEditor::paintEvent(QPaintEvent *event) {
   for (const auto &border : mBorders) {
     painter.setPen(border.color);
     const qreal top = rowY(border.first);
-    const qreal bottom = top + border.count * rowHeight();
+    const qreal bottom = rowY(border.first + border.count);
     if (bottom < 0 || top > viewport()->height()) continue;
     painter.drawLine(QPointF(0, top), QPointF(viewport()->width(), top));
     if (border.count) painter.drawLine(QPointF(0, bottom), QPointF(viewport()->width(), bottom));

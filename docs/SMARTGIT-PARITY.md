@@ -10,7 +10,7 @@ Discover виключений за прямою вказівкою корист�
 | --- | --- | --- |
 | Основна перспектива | Файли, зміни, журнал вертикально; без смуги деталей історичного коміту; screenshot заповненого репозиторію перевірений | Візуальне схвалення користувачем, тонке налаштування пропорцій |
 | Історія | Граф і деталі поруч, diff унизу; автор/дата переносяться у вузькій панелі; історичний коміт перевірений тестом і screenshot | Ширини колонок, щільність графа |
-| Репозиторії/гілки | Іконки й акцент активного репозиторію; дерево гілок за `/` з іконками типів Flow, пошук у вкладених гілках, окрема група latest stash; верхні вкладки та provider Remote приховані | Групування репозиторіїв, пошук репозиторіїв, усі елементи stash у дереві |
+| Репозиторії/гілки | Іконки й акцент активного репозиторію; дерево гілок за `/` з іконками типів Flow, наскрізний пошук, усі stash newest-first з OID-based preview/Apply/Pop/Drop; верхні вкладки та provider Remote приховані, expander постійного дерева прибрано | Групування репозиторіїв, пошук репозиторіїв, вибірковий stash і rename stash |
 | Іконки | Єдині монохромні Lucide SVG для toolbar/menu commands, welcome actions та cloud/error; колір поточної палітри | Решта upstream dialog icons і логотипи провайдерів ще збережені; оцінка користувачем |
 | Файли | Статуси, список/дерево, фільтр шляху, index разом/окремо, unchanged/ignored/unversioned/assume-unchanged/skip-worktree, підкаталоги й index flags | Rename source, вміст підмодулів, продуктивність на великих репозиторіях |
 | Diff | Side-by-side: окремі номери рядків, native syntax styles, word highlights, Ignore WS, локальне розгортання контексту 0/3/10/whole file, пошук прихованого тексту, криві між блоками; untracked-текст; для binary/conflicts — автоматичний Unified | Overview-смуги, staging блоків у центрі, візуальна перевірка rename, налаштування Unified, продуктивність великих файлів |
@@ -21,13 +21,15 @@ Discover виключений за прямою вказівкою корист�
 | Flow recovery | Journal-based Continue/Abort для finish/update, detached HEAD, збережені finish options; Full/Light × merge/rebase × continue/abort; linked worktree; release-тег після конфлікту без push | Повторні конфлікти на послідовних етапах finish, зовнішні редактори та hooks |
 | Flow remote | Publish/track і вибраний custom remote перевірені на локальному bare repository | Реальні SSH/HTTPS credentials і помилки мережі |
 | Remote | Upstream fetch/pull/push і налаштування | Synchronize, Fetch More, Set Depth, subtree |
-| Local | Upstream discard/reset, ignore, conflicts, stash, LFS | Rename/move, line endings, assume-unchanged/skip-worktree, вибірковий stash |
+| Local | Окреме меню з selection-based Stage/Unstage, Index Editor, Ignore, index flags, native Discard/Remove та File Tools; Commit/Amend/Stash/Pop. Options перенесено в Edit, верхній Tools прибрано | Rename/move, fix line endings, розширений reset/Undo Last Commit, вибірковий stash та cleanup UX |
 | Branch | Upstream checkout/merge/rebase/cherry-pick/revert, branch/tag | Bisect, інтерактивне редагування/перестановка історії, tracking UX |
 | Панелі | Окрема геометрія двох перспектив; 7 команд фокусу; Maximize/Restore View; F11; Reset Perspective; Output зберігає всі секції | Hide View, окреме вікно Output, додаткові perspectives, ручне схвалення UX |
 | Toolbar | Два списки команд, drag reorder, розділювачі/spacers, текст під іконками, reset; одна кнопка перспективи, конфігурований Search; міграція й збереження після повторного відкриття | Огляд діалогу та зручності користувачем |
 | Документація | Власний README, походження, development notes | Оновлювати після фактичних перевірок |
 
 Це перелік незавершеної роботи, а не заява про досягнення повного паритету.
+
+**Alpha 1 revision 2 (`0.2.0~alpha.1-2`)**: усі stash, OID-based preview/mutations, Local, Options у Edit, Compact Mode, persistent branches без expander, активація Detected Diff/Merge, credentials без зайвого modal, однорядковий shortcut `gm` у General. Виправлено колір і native endpoint довгих offscreen diff spans. Цільові перевірки: renderer 29 pass, Workspace 8, SettingsDialog 7, ExternalToolsDialog 5; повний CTest не повторювався. Переглянуто Main/History, Local, General, External Tools та точний сценарій overlay. `.deb` пройшов справжній запуск і simulated apt upgrade revision 1→2. Докази й залишки — у [HANDOFF.md](HANDOFF.md), історія репортів — у [BACKLOG.md](BACKLOG.md).
 
 Черга прямих побажань: після реалізованого в `.15` Index Editor збільшити доступну ширину назви файла в diff (`Screenshot_20261022_170245.png`). Вирівнювання меж панелей користувач скасував: це місце номерів рядків. `Screenshot_20261022_165846.png` показує застарілі M після зовнішнього коміту; виправлено в `.15` через watcher Git metadata та збереження clean Working Tree row.
 

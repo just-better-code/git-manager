@@ -259,7 +259,7 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
           [this](const git::Reference &ref) {
             if (ref.isValid() && ref.isHead()) {
               mCommits->suppressResetWalker(true);
-              mRefs->select(ref, false);
+              if (!mRefs->currentStash().isValid()) mRefs->select(ref, false);
               mCommits->suppressResetWalker(false);
               // Invalidate submodule cache when the HEAD changes.
               mRepo.invalidateSubmoduleCache();
@@ -284,6 +284,10 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
           &CommitList::setReference);
   connect(mRefs, &ReferenceWidget::referenceSelected, mCommits,
           &CommitList::selectReference);
+  connect(mRefs, &ReferenceWidget::stashSelected, this, [this](const git::Commit &stash) {
+    mCommits->setReference(mRepo.stashRef());
+    mCommits->selectRange(stash.id().toString());
+  });
   connect(mCommits, &CommitList::statusChanged, this, &RepoView::statusChanged);
   connect(mCommits, &CommitList::loadingChanged, this,
           &RepoView::loadingChanged);
@@ -2331,49 +2335,59 @@ void RepoView::stash(const QString &message) {
 }
 
 void RepoView::applyStash(int index) {
-  QList<git::Commit> stashes = mRepo.stashes();
-  Q_ASSERT(index >= 0 && index < stashes.size());
-
-  git::Commit commit = stashes.at(index);
-  LogEntry *entry = addLogEntry(msg(commit), tr("Apply Stash"));
-  if (!mRepo.applyStash(index)) {
-    error(entry, tr("apply stash"), commit.link());
-    return;
-  }
-
-  refresh(false);
+  const auto stashes = mRepo.stashes();
+  if (index >= 0 && index < stashes.size()) runStashAction(stashes[index], ApplyStash);
 }
 
 void RepoView::dropStash(int index) {
-  QList<git::Commit> stashes = mRepo.stashes();
-  Q_ASSERT(index >= 0 && index < stashes.size());
-
-  git::Commit commit = stashes.at(index);
-  LogEntry *entry = addLogEntry(msg(commit), tr("Drop Stash"));
-  if (!mRepo.dropStash(index))
-    error(entry, tr("drop stash"), commit.link());
-
-  if (mRepo.stashes().size() == 0) {
-    // switch back to head when there are no stashes left
-    mCommits->setReference(mRepo.head());
-  } else {
-    mCommits->setReference(mRepo.stashRef());
-  }
+  const auto stashes = mRepo.stashes();
+  if (index >= 0 && index < stashes.size()) promptToDropStash(stashes[index]);
 }
 
 void RepoView::popStash(int index) {
-  QList<git::Commit> stashes = mRepo.stashes();
-  Q_ASSERT(index >= 0 && index < stashes.size());
+  const auto stashes = mRepo.stashes();
+  if (index >= 0 && index < stashes.size()) runStashAction(stashes[index], PopStash);
+}
 
-  git::Commit commit = stashes.at(index);
-  LogEntry *entry = addLogEntry(msg(commit), tr("Pop Stash"));
-  if (!mRepo.popStash(index)) {
-    error(entry, tr("pop stash"), commit.link());
-    return;
+void RepoView::promptToDropStash(const git::Commit &stash) {
+  if (!stash.isValid()) return;
+  auto dialog = new QMessageBox(QMessageBox::Warning, tr("Drop Stash"),
+      tr("Permanently remove this stash?\n\n%1\n%2")
+          .arg(stash.summary(), stash.shortId()),
+      QMessageBox::Discard | QMessageBox::Cancel, this);
+  dialog->setObjectName("DropStashConfirmation");
+  dialog->setAttribute(Qt::WA_DeleteOnClose);
+  dialog->setTextFormat(Qt::PlainText);
+  dialog->setDefaultButton(QMessageBox::Cancel);
+  connect(dialog, &QMessageBox::finished, this, [this, stash](int result) {
+    if (result == QMessageBox::Discard) runStashAction(stash, DropStash);
+  });
+  dialog->open();
+}
+
+bool RepoView::runStashAction(const git::Commit &stash, StashAction action) {
+  if (!stash.isValid()) return false;
+  const QString title = action == ApplyStash ? tr("Apply Stash")
+      : action == PopStash ? tr("Pop Stash") : tr("Drop Stash");
+  auto entry = addLogEntry(msg(stash), title);
+  const auto stashes = mRepo.stashes();
+  int index = -1;
+  for (int i = 0; i < stashes.size(); ++i)
+    if (stashes[i].id() == stash.id()) { index = i; break; }
+  if (index < 0) {
+    entry->addEntry(LogEntry::Error, tr("This stash no longer exists. Refresh the stash list."));
+    refresh(true);
+    return false;
   }
-  // switch back to head
-  selectReference(mRepo.head());
-  selectFirstCommit();
+  const bool success = action == ApplyStash ? mRepo.applyStash(index)
+      : action == PopStash ? mRepo.popStash(index) : mRepo.dropStash(index);
+  if (!success) error(entry, title, stash.link());
+  refresh(true);
+  if (success && action != DropStash) {
+    selectReference(mRepo.head());
+    selectFirstCommit();
+  }
+  return success;
 }
 
 void RepoView::promptToAddTag(const git::Commit &commit) {

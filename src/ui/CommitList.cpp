@@ -1325,15 +1325,6 @@ CommitList::CommitList(Index *index, QWidget *parent)
   setModel(mModel);
   setItemDelegate(new CommitDelegate(repo, this));
 
-  connect(mModel, &QAbstractItemModel::modelAboutToBeReset, this,
-          &CommitList::storeSelection);
-  connect(mModel, &QAbstractItemModel::modelReset, this,
-          &CommitList::restoreSelection);
-  connect(mList, &QAbstractItemModel::modelAboutToBeReset, this,
-          &CommitList::storeSelection);
-  connect(mList, &QAbstractItemModel::modelReset, this,
-          &CommitList::restoreSelection);
-
   CommitModel *model = static_cast<CommitModel *>(mModel);
   connect(model, &CommitModel::statusFinished, [this](bool visible) {
     mRestoreSelection = true; // Reset to default
@@ -1566,7 +1557,14 @@ void CommitList::suppressResetWalker(bool suppress) {
 }
 
 void CommitList::resetReference(const git::Reference &ref) {
-  static_cast<CommitModel *>(mModel)->resetReference(ref);
+  auto model = static_cast<CommitModel *>(mModel);
+  const bool stashes = model->reference().isValid() && model->reference().isStash();
+  model->resetReference(ref);
+  if (stashes) {
+    const auto repo = RepoView::parentView(this)->repo();
+    if (!repo.stashRef().isValid()) model->setReference(repo.head());
+    updateModel();
+  }
 }
 
 bool CommitList::isResetWalkerSuppressed() {
@@ -1582,6 +1580,10 @@ void CommitList::setModel(QAbstractItemModel *model) {
     return;
 
   storeSelection();
+  if (auto previous = this->model()) {
+    disconnect(previous, &QAbstractItemModel::modelAboutToBeReset, this, &CommitList::storeSelection);
+    disconnect(previous, &QAbstractItemModel::modelReset, this, &CommitList::restoreSelection);
+  }
 
   // Destroy the previous selection model.
   delete selectionModel();
@@ -1608,6 +1610,10 @@ void CommitList::setModel(QAbstractItemModel *model) {
       });
 
   setSelectionModel(selectionModel);
+
+  // Restore only the visible model, after Qt has reset its selection model.
+  connect(model, &QAbstractItemModel::modelAboutToBeReset, this, &CommitList::storeSelection);
+  connect(model, &QAbstractItemModel::modelReset, this, &CommitList::restoreSelection);
 
   restoreSelection();
 }
@@ -1667,11 +1673,11 @@ void CommitList::contextMenuEvent(QContextMenuEvent *event) {
   git::Reference ref = static_cast<CommitModel *>(mModel)->reference();
   if (ref.isValid() && ref.isStash()) {
     menu.addAction(tr("Apply"),
-                   [view, index] { view->applyStash(index.row()); });
+                   [view, commit] { view->runStashAction(commit, RepoView::ApplyStash); });
 
-    menu.addAction(tr("Pop"), [view, index] { view->popStash(index.row()); });
+    menu.addAction(tr("Pop"), [view, commit] { view->runStashAction(commit, RepoView::PopStash); });
 
-    menu.addAction(tr("Drop"), [view, index] { view->dropStash(index.row()); });
+    menu.addAction(tr("Drop…"), [view, commit] { view->promptToDropStash(commit); });
 
   } else {
     // multiple selection

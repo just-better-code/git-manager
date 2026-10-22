@@ -280,6 +280,9 @@ public:
   void applyStash(int index = 0);
   void dropStash(int index = 0);
   void popStash(int index = 0);
+  enum StashAction { ApplyStash, PopStash, DropStash };
+  bool runStashAction(const git::Commit &stash, StashAction action);
+  void promptToDropStash(const git::Commit &stash);
 
   // tag
   void promptToAddTag(const git::Commit &commit);

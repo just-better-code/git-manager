@@ -57,6 +57,8 @@ private:
   struct Node {
     QString text, path, icon, tooltip;
     git::Reference ref;
+    git::Commit stash;
+    int stashIndex = -1;
     Node *parent = nullptr;
     QList<QSharedPointer<Node>> children;
   };

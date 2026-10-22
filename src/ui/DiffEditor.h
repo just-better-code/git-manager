@@ -20,6 +20,7 @@ public:
   void setOuterEdge(Qt::Edge edge);
   void setContent(const QString &path, const QString &source,
                    const QStringList &text, const QList<Line> &lines);
+  // Qt can bound distant offscreen geometry: query each span endpoint separately.
   qreal rowY(int row) const;
   qreal rowHeight() const;
   int firstVisibleRow() const;
