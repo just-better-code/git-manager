@@ -13,6 +13,7 @@
 #include <QAction>
 #include <QToolBar>
 #include <QMap>
+#include "git/GitFlowContext.h"
 
 class History;
 class MainWindow;
@@ -20,12 +21,16 @@ class RepoView;
 class SearchField;
 class QButtonGroup;
 class QToolButton;
+class QMenu;
+class QMenu;
+class QTimer;
 
 class ToolBar : public QToolBar {
   Q_OBJECT
 
 public:
   ToolBar(MainWindow *parent);
+  ~ToolBar() override;
 
   SearchField *searchField() const { return mSearchField; }
   void updateRepository();
@@ -40,6 +45,9 @@ private:
   void updateStash();
   void updateView();
   void updateSearch();
+  void requestFlowContext();
+  void applyFlowContext(const git::GitFlowContext &context);
+  void openFlowPrimary();
 
   RepoView *currentView() const;
 
@@ -72,6 +80,13 @@ private:
 
   QAction *mRepoConfigAction;
   QAction *mFlowAction;
+  QMenu *mFlowMenu = nullptr;
+  QTimer *mFlowTimer = nullptr;
+  git::GitFlowContext mFlowContext;
+  QString mFlowWorkdir;
+  quint64 mFlowGeneration = 0;
+  bool mFlowReadRunning = false;
+  bool mFlowReadPending = false;
   QAction *mStageAction;
   QAction *mUnstageAction;
   QAction *mCommitAction;

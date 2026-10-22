@@ -11,6 +11,7 @@ add_library(
   Filter.cpp
   FilterList.cpp
   GitFlow.cpp
+  GitFlowContext.cpp
   Hunk.cpp
   Id.cpp
   Index.cpp

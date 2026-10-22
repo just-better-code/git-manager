@@ -342,10 +342,19 @@ void GitFlowDialog::reject() {
     QDialog::reject();
 }
 
-void GitFlowDialog::selectOperation(const QString &topic, const QString &operation) {
+void GitFlowDialog::selectOperation(const QString &topic, const QString &operation, const QString &name) {
   int type = mTopic->findData(topic);
   if (type >= 0) mTopic->setCurrentIndex(type);
   int action = mOperation->findData(operation);
   if (action >= 0) mOperation->setCurrentIndex(action);
+  if (!name.isEmpty() && operation != "start") mName->setCurrentText(name);
   mPages->setCurrentIndex(mTopic->count() ? 1 : 0);
+}
+
+void GitFlowDialog::selectConfiguration() {
+  mPages->setCurrentIndex(0);
+}
+
+void GitFlowDialog::selectRecovery(bool abort) {
+  (abort ? mAbort : mContinue)->setFocus();
 }
