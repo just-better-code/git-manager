@@ -39,6 +39,8 @@
 #include <QStyledItemDelegate>
 #include <QTextLayout>
 #include <QtConcurrent>
+#include <atomic>
+#include <memory>
 
 namespace {
 
@@ -81,6 +83,7 @@ private:
  */
 class CommitModel : public QAbstractListModel {
   Q_OBJECT
+  friend class PickerModel;
 
 public:
   CommitModel(const git::Repository &repo, QObject *parent = nullptr)
@@ -689,6 +692,134 @@ private:
   bool mGraphVisible = true;
 };
 
+class PickerModel : public QAbstractListModel {
+  Q_OBJECT
+public:
+  PickerModel(const git::Repository &repo, QObject *parent)
+      : QAbstractListModel(parent), mPath(repo.workdir().path()) {}
+  ~PickerModel() override {
+    if (mCanceled) *mCanceled = true;
+    for (auto watcher : findChildren<QFutureWatcherBase *>()) watcher->waitForFinished();
+  }
+  void configure(const QStringList &roots, const QString &filter, bool includeTracked) {
+    if (mCanceled) *mCanceled = true;
+    mCanceled = std::make_shared<std::atomic_bool>(false);
+    ++mGeneration;
+    mFilter = filter.trimmed();
+    beginResetModel();
+    mRows.clear();
+    mState = {};
+    endResetModel();
+    request(true, roots, includeTracked);
+  }
+  int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : mRows.size(); }
+  QVariant data(const QModelIndex &index, int role) const override {
+    if (!index.isValid() || index.row() >= mRows.size()) return {};
+    const auto &row = mRows[index.row()];
+    if (role == Qt::DisplayRole) return row.commit.summary();
+    if (role == Qt::ToolTipRole) return row.commit.id().toString() + "\n" + row.commit.summary();
+    if (role == CommitList::CommitRole) return QVariant::fromValue(row.commit);
+    if (role == CommitList::GraphRole || role == CommitList::GraphColorRole) {
+      QVariantList columns;
+      for (const auto &column : row.columns) {
+        QVariantList values;
+        for (const auto &segment : column)
+          values << (role == CommitList::GraphRole ? QVariant(segment.segment) : QVariant(segment.color));
+        columns << QVariant(values);
+      }
+      return columns;
+    }
+    return {};
+  }
+  bool canFetchMore(const QModelIndex &parent) const override {
+    return !parent.isValid() && !mLoading && mState.walker.isValid();
+  }
+  void fetchMore(const QModelIndex &parent) override { if (canFetchMore(parent)) request(false); }
+signals:
+  void loadingChanged(bool loading);
+private:
+  struct State { git::Repository repo; git::RevWalk walker; QList<CommitModel::Parent> parents; };
+  struct Result { State state; QList<CommitModel::Row> rows; };
+  void request(bool reset, QStringList roots = {}, bool includeTracked = false) {
+    mLoading = true;
+    setProperty("loading", true);
+    emit loadingChanged(true);
+    const auto generation = mGeneration;
+    const auto canceled = mCanceled;
+    const auto filter = mFilter;
+    const auto path = mPath;
+    auto state = mState;
+    if (reset) {
+      if (mReaders.isEmpty()) mReaders << git::Repository::open(path);
+      state.repo = mReaders.first();
+    }
+    auto watcher = new QFutureWatcher<Result>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation] {
+      auto result = watcher->result();
+      watcher->deleteLater();
+      if (generation != mGeneration) return;
+      mState = std::move(result.state);
+      if (!result.rows.isEmpty()) {
+        const int first = mRows.size();
+        beginInsertRows({}, first, first + result.rows.size() - 1);
+        mRows.append(result.rows);
+        endInsertRows();
+      }
+      mLoading = false;
+      setProperty("loading", false);
+      emit loadingChanged(false);
+      // A rare search must keep scanning beyond a page with no matches.
+      if (result.rows.isEmpty() && mState.walker.isValid())
+        QTimer::singleShot(0, this, [this] { if (!mLoading) fetchMore({}); });
+    });
+    watcher->setFuture(QtConcurrent::run([path, roots, filter, includeTracked, reset, state, canceled]() mutable {
+      Result result;
+      result.state = state;
+      if (reset) {
+        if (!result.state.repo.isValid()) return result;
+        QList<git::Commit> starts;
+        for (const auto &name : roots) {
+          if (*canceled) return result;
+          auto ref = result.state.repo.lookupRef(name);
+          auto commit = ref.isValid() ? ref.target() : result.state.repo.lookupCommit(name);
+          if (commit.isValid()) starts << commit;
+          if (includeTracked && ref.isValid() && ref.isLocalBranch()) {
+            auto upstream = git::Branch(ref).upstream();
+            if (upstream.isValid()) starts << upstream.target();
+          }
+        }
+        for (const auto &commit : starts) {
+          if (!result.state.walker.isValid()) result.state.walker = commit.walker(GIT_SORT_TOPOLOGICAL | GIT_SORT_TIME);
+          else result.state.walker.push(commit);
+        }
+      }
+      int scanned = 0;
+      while (result.state.walker.isValid() && !*canceled && scanned < 512 && result.rows.size() < 65) {
+        const auto page = CommitModel::fetchRows(result.state.walker, result.state.parents, {}, {},
+                                                true, CommitList::RefsFilter::SelectedRef);
+        scanned += page.rows.size();
+        for (const auto &row : page.rows) {
+          const auto author = row.commit.author();
+          if (filter.isEmpty() || row.commit.summary().contains(filter, Qt::CaseInsensitive) ||
+              row.commit.id().toString().contains(filter, Qt::CaseInsensitive) ||
+              author.name().contains(filter, Qt::CaseInsensitive) || author.email().contains(filter, Qt::CaseInsensitive))
+            result.rows << (filter.isEmpty() ? row : CommitModel::Row(row.commit,
+                {{CommitModel::Segment(Dot, QColor())}}));
+        }
+        if (page.exhausted) result.state.walker = {};
+      }
+      return result;
+    }));
+  }
+  QString mPath, mFilter;
+  quint64 mGeneration = 0;
+  bool mLoading = false;
+  State mState;
+  QList<CommitModel::Row> mRows;
+  QList<git::Repository> mReaders;
+  std::shared_ptr<std::atomic_bool> mCanceled;
+};
+
 /*!
  * \brief The ListModel class
  * Used to show a list of commits. This is used when a filter is used
@@ -749,17 +880,18 @@ public:
     QStyleOptionViewItem opt = option;
     initStyleOption(&opt, index);
 
-    bool compact = Settings::instance()
+    const bool picker = opt.widget && opt.widget->property("readOnlyCommitPicker").toBool();
+    bool compact = picker || Settings::instance()
                        ->value(Setting::Id::ShowCommitsInCompactMode)
                        .toBool();
-    bool showAuthor = Settings::instance()
+    bool showAuthor = picker || Settings::instance()
                           ->value(Setting::Id::ShowCommitsAuthor, true)
                           .toBool();
-    bool showDate = Settings::instance()
+    bool showDate = picker || Settings::instance()
                         ->value(Setting::Id::ShowCommitsDate, true)
                         .toBool();
     bool showId =
-        Settings::instance()->value(Setting::Id::ShowCommitsId, true).toBool();
+        picker || Settings::instance()->value(Setting::Id::ShowCommitsId, true).toBool();
     LayoutConstants constants = layoutConstants(compact);
 
     bool active = (opt.state & QStyle::State_Active);
@@ -1118,11 +1250,12 @@ public:
       }
 
       // Draw star.
-      bool starred = commit.isStarred();
+      bool starred = !picker && commit.isStarred();
       const QAbstractItemView *view =
           static_cast<const QAbstractItemView *>(opt.widget);
       QPoint pos = view->viewport()->mapFromGlobal(QCursor::pos());
-      if (starred || (view->underMouse() && view->indexAt(pos) == index)) {
+      if (!view->property("readOnlyCommitPicker").toBool() &&
+          (starred || (view->underMouse() && view->indexAt(pos) == index))) {
         painter->save();
 
         // Calculate outer radius and vertices.
@@ -1183,7 +1316,7 @@ public:
 
   QSize sizeHint(const QStyleOptionViewItem &option,
                  const QModelIndex &index) const override {
-    bool compact = Settings::instance()
+    bool compact = (option.widget && option.widget->property("readOnlyCommitPicker").toBool()) || Settings::instance()
                        ->value(Setting::Id::ShowCommitsInCompactMode)
                        .toBool();
     LayoutConstants constants = layoutConstants(compact);
@@ -2120,6 +2253,19 @@ bool CommitList::isStar(const QModelIndex &index, const QPoint &pos) {
   initViewItemOption(&options);
   options.rect = visualRect(index);
   return delegate->starRect(options, index).contains(pos);
+}
+
+QAbstractListModel *CommitList::createPickerModel(const git::Repository &repo, QObject *parent) {
+  return new PickerModel(repo, parent);
+}
+
+QAbstractItemDelegate *CommitList::createPickerDelegate(const git::Repository &repo, QObject *parent) {
+  return new CommitDelegate(repo, parent);
+}
+
+void CommitList::configurePicker(QAbstractListModel *model, const QStringList &roots,
+                                 const QString &filter, bool includeTracked) {
+  if (auto picker = qobject_cast<PickerModel *>(model)) picker->configure(roots, filter, includeTracked);
 }
 
 #include "CommitList.moc"

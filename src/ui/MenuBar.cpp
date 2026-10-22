@@ -776,7 +776,8 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     RepoView *view = this->view();
     MergeDialog *dialog = new MergeDialog(RepoView::Merge, view->repo(), view);
     connect(dialog, &QDialog::accepted, [view, dialog] {
-      view->merge(dialog->flags(), dialog->reference());
+      const auto ref = dialog->reference();
+      view->merge(dialog->flags(), ref, ref.isValid() ? git::AnnotatedCommit() : dialog->target().annotatedCommit());
     });
 
     dialog->open();
@@ -788,7 +789,8 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     RepoView *view = this->view();
     MergeDialog *dialog = new MergeDialog(RepoView::Rebase, view->repo(), view);
     connect(dialog, &QDialog::accepted, [view, dialog] {
-      view->merge(dialog->flags(), dialog->reference());
+      const auto ref = dialog->reference();
+      view->merge(dialog->flags(), ref, ref.isValid() ? git::AnnotatedCommit() : dialog->target().annotatedCommit());
     });
 
     dialog->open();
@@ -804,7 +806,8 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     RepoView *view = this->view();
     MergeDialog *dialog = new MergeDialog(RepoView::Squash, view->repo(), view);
     connect(dialog, &QDialog::accepted, [view, dialog] {
-      view->merge(dialog->flags(), dialog->reference());
+      const auto ref = dialog->reference();
+      view->merge(dialog->flags(), ref, ref.isValid() ? git::AnnotatedCommit() : dialog->target().annotatedCommit());
     });
 
     dialog->open();

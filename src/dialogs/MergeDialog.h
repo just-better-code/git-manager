@@ -14,9 +14,10 @@
 #include "ui/RepoView.h"
 #include <QDialog>
 
-class ReferenceList;
-class QComboBox;
+class CommitGraphPicker;
 class QPushButton;
+class QLabel;
+class QAction;
 
 namespace git {
 class Reference;
@@ -28,6 +29,7 @@ class MergeDialog : public QDialog {
 public:
   MergeDialog(RepoView::MergeFlags flags, const git::Repository &repo,
               QWidget *parent = nullptr);
+  ~MergeDialog() override;
 
   git::Commit target() const;
   git::Reference reference() const;
@@ -38,13 +40,16 @@ public:
 
 private:
   void update();
-  QString labelText() const;
-  QString buttonText() const;
+  void choose(RepoView::MergeFlags flags);
 
   git::Repository mRepo;
-  QPushButton *mAccept;
-  ReferenceList *mRefs;
-  QComboBox *mAction;
+  CommitGraphPicker *mPicker;
+  QLabel *mSelection;
+  QList<QPushButton *> mAcceptButtons;
+  QList<QAction *> mMoreActions;
+  RepoView::MergeFlags mFlags;
+  QString mHeadName;
+  QString mHeadId;
 };
 
 #endif
