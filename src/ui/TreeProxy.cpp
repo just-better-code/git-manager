@@ -40,11 +40,35 @@ bool TreeProxy::setData(const QModelIndex &index, const QVariant &value,
       ->setData(sourceIndex, value, role, ignoreIndexChanges);
 }
 
+void TreeProxy::setFileFilters(bool unchanged, bool unversioned, bool ignored,
+                                bool assumed, bool skipped, bool recursive) {
+  mUnchanged = unchanged; mUnversioned = unversioned; mIgnored = ignored;
+  mAssumed = assumed; mSkipped = skipped; mRecursive = recursive;
+  invalidate();
+}
+
 bool TreeProxy::filterAcceptsRow(int source_row,
                                  const QModelIndex &source_parent) const {
   QModelIndex index = sourceModel()->index(source_row, 0, source_parent);
   if (!index.isValid())
     return false;
+
+  if (!QSortFilterProxyModel::filterAcceptsRow(source_row, source_parent))
+    return false;
+
+  auto model = static_cast<DiffTreeModel *>(sourceModel());
+  if (model->hasChildren(index)) return false; // ancestors are accepted recursively
+  if (model->isWorkingTree()) {
+    const auto path = index.data(Qt::EditRole).toString();
+    if (!mRecursive && path.contains('/')) return false;
+    const int category = index.data(DiffTreeModel::CategoryRole).toInt();
+    if (category == DiffTreeModel::Unversioned && !mUnversioned) return false;
+    if (category == DiffTreeModel::Unchanged && !mUnchanged) return false;
+    if (category == DiffTreeModel::Ignored && !mIgnored) return false;
+    if (category == DiffTreeModel::IndexFlagged &&
+        !(mAssumed && index.data(DiffTreeModel::AssumeUnchangedRole).toBool()) &&
+        !(mSkipped && index.data(DiffTreeModel::SkipWorktreeRole).toBool())) return false;
+  }
 
   if (!mFilter)
     return true;

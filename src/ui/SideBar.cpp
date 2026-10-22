@@ -8,6 +8,7 @@
 //
 
 #include "SideBar.h"
+#include "Icons.h"
 #include "Footer.h"
 #include "MainWindow.h"
 #include "ProgressIndicator.h"
@@ -97,8 +98,8 @@ public:
   enum RootRow { Repo, Recent, Remote };
 
   RepoModel(TabWidget *tabs, QObject *parent = nullptr)
-      : QAbstractItemModel(parent), mTabs(tabs), mCloudIcon(":/cloud.png"),
-        mErrorIcon(tabs->style()->standardIcon(QStyle::SP_MessageBoxCritical)) {
+      : QAbstractItemModel(parent), mTabs(tabs), mCloudIcon(Icons::get("cloud")),
+        mErrorIcon(Icons::get("circle-alert")) {
     connect(tabs, &TabWidget::tabAboutToBeInserted, this,
             &RepoModel::beginResetModel);
     connect(tabs, &TabWidget::tabAboutToBeRemoved, this,
@@ -110,6 +111,11 @@ public:
     connect(tabs->tabBar(), &QTabBar::tabMoved, [this] {
       beginResetModel();
       endResetModel();
+    });
+    connect(tabs, &QTabWidget::currentChanged, this, [this] {
+      const auto root = index(Repo, 0);
+      if (rowCount(root)) emit dataChanged(index(0, 0, root),
+          index(rowCount(root) - 1, 0, root), {Qt::DecorationRole, Qt::FontRole});
     });
 
     RecentRepositories *repos = RecentRepositories::instance();
@@ -385,6 +391,12 @@ public:
           return QVariant();
 
         switch (parent.row()) {
+          case Repo:
+            if (mTabs->count()) return Icons::get("folder-git-2",
+                row == mTabs->currentIndex() ? QPalette::Highlight : QPalette::WindowText);
+            return QVariant();
+          case Recent:
+            return repos->count() ? QVariant::fromValue(Icons::get("folder-git-2")) : QVariant();
           case Remote: {
             Accounts *accounts = Accounts::instance();
             if (accounts->count())
@@ -398,6 +410,11 @@ public:
       }
 
       case Qt::FontRole: {
+        if (parent.isValid() && parent.row() == Repo && row == mTabs->currentIndex()) {
+          QFont font;
+          font.setBold(true);
+          return font;
+        }
         if (!parent.isValid()) {
           QFont font;
           font.setCapitalization(QFont::SmallCaps);
@@ -580,6 +597,9 @@ void storeExpansionState(QTreeView *view) {
 
 void restoreExpansionState(QTreeView *view) {
   QAbstractItemModel *model = view->model();
+  // The workspace lists local repositories. Provider discovery is not part
+  // of this fork's repository navigation.
+  view->setRowHidden(RepoModel::Remote, QModelIndex(), true);
   for (int i = 0; i < model->rowCount(); ++i)
     view->expand(model->index(i, 0));
 
@@ -598,14 +618,15 @@ void restoreExpansionState(QTreeView *view) {
 
 } // namespace
 
-SideBar::SideBar(TabWidget *tabs, MainWindow *mainWindow, QWidget *parent)
+SideBar::SideBar(TabWidget *tabs, MainWindow *, QWidget *parent)
     : QWidget(parent) {
   setStyleSheet(kStyleSheet);
 
   QTreeView *view = new QTreeView(this);
   view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   view->setContextMenuPolicy(Qt::CustomContextMenu);
-  view->setFocusPolicy(Qt::NoFocus);
+  view->setFocusPolicy(Qt::StrongFocus);
+  view->setObjectName("RepositoriesTree");
   view->setIconSize(QSize(20, 20));
   view->setRootIsDecorated(false);
   view->setHeaderHidden(true);
@@ -614,6 +635,7 @@ SideBar::SideBar(TabWidget *tabs, MainWindow *mainWindow, QWidget *parent)
 
   RepoModel *model = new RepoModel(tabs, view);
   view->setModel(model);
+  view->setRowHidden(RepoModel::Remote, QModelIndex(), true);
 
   // Restore selection and expansion state after model reset.
   connect(model, &RepoModel::modelReset, view, [view, model] {
@@ -641,14 +663,9 @@ SideBar::SideBar(TabWidget *tabs, MainWindow *mainWindow, QWidget *parent)
 
   connect(
       view, &QTreeView::doubleClicked,
-      [tabs, this, mainWindow](const QModelIndex &index) {
+      [tabs, this](const QModelIndex &index) {
         if (isRepoIndex(index)) {
           tabs->setCurrentIndex(index.row());
-          if (Settings::instance()
-                  ->value(Setting::Id::AutoHideRepoSiderbar, true)
-                  .toBool()) {
-            mainWindow->setSideBarVisible(false);
-          }
           return;
         }
 
@@ -656,11 +673,6 @@ SideBar::SideBar(TabWidget *tabs, MainWindow *mainWindow, QWidget *parent)
         QString path = index.data(PathRole).toString();
         if (!path.isEmpty()) {
           MainWindow::open(path);
-          if (Settings::instance()
-                  ->value(Setting::Id::AutoHideRepoSiderbar, true)
-                  .toBool()) {
-            mainWindow->setSideBarVisible(false);
-          }
           return;
         }
 
@@ -679,17 +691,12 @@ SideBar::SideBar(TabWidget *tabs, MainWindow *mainWindow, QWidget *parent)
         if (repoVariant.isValid()) {
           Repository *repo = repoVariant.value<Repository *>();
           CloneDialog *dialog = new CloneDialog(CloneDialog::Clone, this, repo);
-          connect(dialog, &CloneDialog::accepted, [repo, dialog, mainWindow] {
+          connect(dialog, &CloneDialog::accepted, [repo, dialog] {
             // Set local path.
             Account *account = repo->account();
             account->setRepositoryPath(account->indexOf(repo), dialog->path());
 
             // Open the repo.
-            if (Settings::instance()
-                    ->value(Setting::Id::AutoHideRepoSiderbar, true)
-                    .toBool()) {
-              mainWindow->setSideBarVisible(false);
-            }
             MainWindow::open(dialog->path());
           });
 

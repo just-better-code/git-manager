@@ -1,208 +1,121 @@
-[![Gittyup Status](https://github.com/Murmele/Gittyup/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/Murmele/Gittyup/actions/workflows/build.yml)
-[![Matrix](https://img.shields.io/matrix/Gittyup:matrix.org?label=Matrix%20Chat)](https://matrix.to/#/#Gittyup:matrix.org)
-[![Donate Liberapay](https://liberapay.com/assets/widgets/donate.svg)](https://liberapay.com/Gittyup/donate)
+# Git Manager
 
-<a href="https://flathub.org/apps/details/com.github.Murmele.Gittyup">
-<img
-    src="https://flathub.org/assets/badges/flathub-badge-i-en.png"
-    alt="Download Gittyup on Flathub"
-    width="240px"/>
-</a>
+Персональний Git-клієнт для Linux на C++17 і Qt 6. Розвиваємо його під сценарії SmartGit: кілька репозиторіїв, постійне дерево гілок, файли, граф комітів, порівняння змін і Git Flow в одному робочому просторі.
 
-Gittyup
-==================================
+Основа — [Gittyup](https://github.com/Murmele/Gittyup), коміт `0115d943a8692fee20642060659ddc668904bcd9`, який продовжує GitAhead. Авторство й ліцензія MIT збережені в [LICENSE.md](LICENSE.md). Це власна доробка для особистого використання. Продуктовий референс — SmartGit; його код і ресурси не використовуються.
 
-Gittyup is a graphical Git client designed to help you understand and manage your source code history. The [latest stable release](https://github.com/Murmele/Gittyup/releases/latest)
-is available either as pre-built flatpak for Linux, 32 / 64 binary for Windows, macOS,
-or can be built from source by following the directions [below](https://github.com/Murmele/Gittyup#how-to-build).
+## Можливості
 
-The [latest development version](https://github.com/Murmele/Gittyup/releases/tag/development) is available pre-built as well.
+- Перемикання відкритих і нещодавніх репозиторіїв у лівій панелі з іконкою й акцентом активного репозиторію; постійне дерево гілок із вкладеністю за `/`, тегами й окремою групою stash.
+- Основна перспектива з файлами, змінами та журналом; перспектива історії з графом і деталями поруч та змінами внизу.
+- Пропорції панелей зберігаються окремо для двох перспектив. Меню Window: фокус панелей, Maximize/Restore View, Full Screen і Reset Perspective.
+- Unified і side-by-side diff, вибір порівняння `HEAD → Index`, `Index → Working Tree`, `HEAD → Working Tree`, пошук у двох сторонах та переходи між змінами.
+- Side-by-side: контекст 0/3/10 рядків або весь файл, Ignore WS і підсвічування змінених слів. Налаштування зберігаються; Ignore WS стосується перегляду й не змінює staging.
+- Untracked-текст показується як новий вміст; конфлікти, бінарні/графічні файли та кілька вибраних файлів автоматично відкриваються в Unified. Після вибору звичайного текстового файла side-by-side відновлюється.
+- Фільтр файлів за шляхом, stage/unstage, частковий staging у Unified, окремий діалог Commit із amend і Commit & Push.
+- Fetch/pull/push, merge/rebase, cherry-pick/revert, stash і blame — на основі Gittyup.
+- Git Flow через [git-flow-next](https://git-flow.sh/): Full і Light, власні префікси, вибір remote, start/finish/update/publish/track, продовження або скасування після конфлікту.
+- Налаштування toolbar: склад команд, порядок перетягуванням, розділювачі, текст під іконками та відновлення стандартного набору.
 
-Gittyup is a continuation of the [GitAhead](https://github.com/gitahead/gitahead) client.
+Відповідність SmartGit ще розвивається. Прогалини й перевірки описані в [docs/SMARTGIT-PARITY.md](docs/SMARTGIT-PARITY.md). Discover виключений за вимогою користувача.
 
-![Gittyup](https://raw.githubusercontent.com/Murmele/Gittyup/master/rsrc/screenshots/main_dark_orig.png)
+Іконки основної панелі команд — монохромні, з кольором поточної теми. Іконка застосунку — Lucide `git-fork`.
 
-Table of contents
-=================
-<!--ts-->
-   * [Features](#features)
-   * [How to Get Help](#how-to-get-help)
-   * [Build Environment](#build-environment)
-   * [Dependencies](#dependencies)
-   * [How to Build](#how-to-build)
-   * [How to Install](#how-to-install)
-      * [Flatpak from terminal](#flatpak-from-terminal)
-   * [How to Contribute](#how-to-contribute)
-   * [License](#license)
-<!--te-->
+## Подяки
 
-Features
----------------
-To get an overview of the current features please have a look at the [GitHub Page](https://murmele.github.io/Gittyup/)
+Дякуємо спільноті [Lucide](https://lucide.dev/) за набір іконок, який використовує Git Manager, та Cole Bemis і авторам [Feather](https://feathericons.com/), на якому він базується. Ліцензії ISC і Feather MIT збережені в [rsrc/lucide/LICENSE](rsrc/lucide/LICENSE) та Ubuntu-пакеті.
 
-How to Get Help
----------------
+## Пакет для Ubuntu
 
-Ask questions about building or using Gittyup on
-[Stack Overflow](http://stackoverflow.com/questions/tagged/gittyup) by
-including the `gittyup` tag. Remember to search for existing questions
-before creating a new one.
+Preview-пакет `.deb` розташований у `build/packages/`. Поточна збірка призначена для **Ubuntu 26.04, amd64**. Відкрийте пакет у системному встановлювачі, після встановлення запустіть **Git Manager** із меню програм. Залежності Qt встановлюються пакетним менеджером; git-flow-next уже включений у пакет. Сумісність цього бінарника зі старішими Ubuntu не заявляється.
 
-Report bugs in Gittyup by opening an issue in the
-[issue tracker](https://github.com/Murmele/gittyup/issues).
-Remember to search for existing issues before creating a new one.
+Для формування пакета після збирання: `bash scripts/dev.sh package`. Скрипт використовує `dpkg-shlibdeps`, перевіряє ABI-залежності й додає desktop launcher, іконки та ліцензії. Це версія для особистого огляду; повний паритет зі SmartGit і схвалення користувачем ще очікуються.
 
-If you still need help, check out our Matrix channel
-[Gittyup:matrix.org](https://matrix.to/#/#Gittyup:matrix.org).
+Перевірка готового пакета без встановлення: `bash scripts/dev.sh verify-package build/packages/<package>.deb`. Вона перевіряє вміст, залежності, ярлик та ізольований запуск, потім виконує симуляцію apt.
 
-Build Environment
------------------
+## Збирання під Linux
 
-* C++11 compiler
-  * Windows - MSVC >= 2017 recommended
-  * Linux - GCC >= 6.2 recommended
-  * macOS - Xcode >= 10.1 recommended
-* CMake >= 3.19
-* Ninja (optional)
+Потрібні Git, CMake >= 3.19, компілятор C++17, Python 3 і Qt >= 6.4. Для Debian/Ubuntu:
 
-Dependencies
-------------
-
-External dependencies can be satisfied by system libraries or installed
-separately. Included dependencies are submodules of this repository. Some
-submodules are optional or may also be satisfied by system libraries.
-
-**External Dependencies**
-
-* Qt (required >= 6.4)
-
-**Included Dependencies**
-
-* libgit2 (required)
-* cmark (required)
-* git (only needed for the credential helpers)
-* libssh2 (needed by `libgit2` for SSH support)
-* openssl (needed by `libssh2` and `libgit2` on some platforms)
-
-Note that building `OpenSSL` on Windows requires `Perl` and `NASM`.
-
-How to Build
-------------
-
-**Initialize Submodules**
-
-    git submodule init
-    git submodule update --depth 1
-
-**Build OpenSSL**
-
-    # Start from root of gittyup repo.
-    cd dep/openssl/openssl
-
-Windows:
-
-    perl Configure VC-WIN64A
-    nmake
-
-macOS (Intel):
-
-    ./Configure darwin64-x86_64-cc no-shared
-    make
-    
-macOS (Apple Silicon)
-
-    ./Configure darwin64-arm64-cc no-shared
-    make
-    
-Linux:
-
-    ./config -fPIC
-    make
-
-**Configure Build**
-
-    # Start from root of gittyup repo.
-    mkdir -p build/release
-    cd build/release
-    cmake -G Ninja -DCMAKE_BUILD_TYPE=Release ../..
-
-If you have Qt installed in a non-standard location, you may have to
-specify the path to Qt by passing `-DCMAKE_PREFIX_PATH=<path-to-qt>`
-where `<path-to-qt>` points to the Qt install directory that contains
-`bin`, `lib`, etc.
-
-**Build**
-```
-    ninja
-```
-    
-### A Convenient Shell Script for Ubuntu is available [here](https://raw.githubusercontent.com/Murmele/Gittyup/master/pack/buildUbuntu.sh), and will install all the necessary prerequisites, and build a release version for immediate use.
-
-How to Install
------------------
-### Linux
-
-The easiest way to install Gittyup is by using [Flatpak](https://flathub.org/apps/details/com.github.Murmele.Gittyup).
-
-**Arch Linux**
-
-Install the `gittyup` package from the Arch User Repository.
-
-	git clone https://aur.archlinux.org/gittyup.git
-	cd gittyup
-	makepkg -si
-
-Or use an AUR helper.
-Install `gittyup-git` for the VCS build.
-
-### Mac OS
-
-**Homebrew**
-
-Install the `gittyup` cask from [Homebrew](https://formulae.brew.sh/cask/gittyup).
-
-    brew install gittyup
-
-### Flatpak from terminal
-
-If you want a more pure console use, this script run flatpak version disowning the process and silence the output pushing it to /dev/null.
-Just save the script somewhere in your path, for example `/usr/bin` (or `~/.local/bin` if you have exported it), give execution permissions `chmod +x`, and run `gittyup` from your terminal.
-
-```bash
-#!/bin/bash
-DIR=$(dirname "${BASH_SOURCE[0]}")
-function run_disown() {
-    "$@" & disown
-}
-function run_disown_silence(){
-    run_disown "$@" 1>/dev/null 2>/dev/null
-}
-run_disown_silence flatpak run com.github.Murmele.Gittyup
+```sh
+sudo apt install build-essential cmake ninja-build pkg-config python3 \
+  qt6-base-dev qt6-5compat-dev qt6-svg-dev qt6-tools-dev qt6-tools-dev-tools \
+  libssl-dev libssh2-1-dev zlib1g-dev
+git submodule update --init --depth 1
+bash scripts/setup-git-flow.sh
+bash scripts/dev.sh configure
+bash scripts/dev.sh build
+bash scripts/dev.sh run /path/to/repository
 ```
 
-How to Contribute
------------------
+`setup-git-flow.sh` встановлює git-flow-next 2.1.0 в `build/tools/`, перевіряє SHA-256 за checksum-файлом релізу й зберігає ліцензію. Системні каталоги не змінює. Для іншого розташування engine задайте `GIT_MANAGER_GIT_FLOW=/absolute/path/to/git-flow` або встановіть git-flow-next у `PATH`.
 
-We welcome contributions of all kinds, including bug fixes, new features,
-documentation and translations. By contributing, you agree to release
-your contributions under the terms of the license.
+Стандартні CMake-команди:
 
-Contribute by following the typical
-[GitHub workflow](https://docs.github.com/en/get-started/quickstart/github-flow)
-for pull requests. Fork the repository and make changes on a new named
-branch. Create pull requests against the `master` branch. Follow the
-[seven guidelines](https://chris.beams.io/posts/git-commit/) to writing a
-great commit message.
+```sh
+cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release -DUSE_SYSTEM_GIT=ON
+cmake --build build/release --parallel 2
+build/release/git-manager /path/to/repository
+```
 
-Prior to committing a change, please use `cl-fmt.sh` to ensure your code
-adheres to the formatting conventions for this project. You can also use the
-`setup-env.sh` script to install a pre-commit hook which will automatically
-run `clang-format` against all modified files.
+Використовується форк libgit2 з upstream-підмодуля: довільна системна версія може не мати потрібного API. Ресурси Scintilla завантажуються CMake під час першої конфігурації.
 
-Prior to pushing a change, please ensure you run the unit tests to avoid any
-regressions. These are run using `ctest` in `<build-dir>`.
+## Git Flow
 
-License
--------
+Відкрийте **Branch → Git Flow → Manage Workflow** або кнопку **Git Flow**.
 
-Gittyup and its predecessor GitAhead are licensed under the MIT license. See LICENSE.md for details.
+1. На вкладці **Configuration** виберіть Full або Simplified (Light). Light має одну основну гілку та feature; Full також має develop, release, hotfix і support. Задайте назви гілок, префікси й remote: вони зберігаються локально для репозиторію.
+2. На вкладці **Branch operations** створіть гілку через `start`. Поле **Start from** дозволяє вибрати локальну гілку, тег або ввести коміт; порожнє поле використовує базу з конфігурації. Support можна почати від старого release-тега, незалежно від новіших комітів у main.
+3. Зробіть коміти й завершіть feature/release/hotfix через `finish`. Доступні повідомлення тега, squash/rebase та збереження локальної гілки. У новому діалозі Finish підставляє поточну гілку; підтвердження називає конкретну гілку. Support лишається окремою maintenance-гілкою — без Finish, як у меню референсу.
+4. **Integrate parent branch** додає зміни базової гілки до topic. Позначка **Force rebase** примусово вибирає rebase; без неї діє стратегія репозиторію.
+5. При конфлікті закрийте діалог, розв'яжіть і stage файли, потім знову відкрийте Git Flow. Блок **Pending Git Flow operation** визначає операцію та гілку з журналу й пропонує **Continue** / **Abort**, зокрема після detached HEAD під час rebase. До її завершення інші Flow-операції та зміна конфігурації недоступні.
+
+Finish і його Continue працюють локально без автоматичного push чи видалення віддаленої гілки. Повідомлення тега та вибір збереження локальної гілки відновлюються після закриття діалогу або застосунку. Для операції, початої поза Git Manager, без збережених параметрів гілка після Continue лишається локально. Публікація — окрема команда `publish`. Вивід engine доступний у діалозі; після операції репозиторій оновлюється.
+
+## Клавіатура
+
+| Команда | Клавіші |
+| --- | --- |
+| Основна перспектива | `Ctrl+Alt+1` |
+| Історія | `Ctrl+Alt+2` |
+| Git Flow | `Ctrl+Shift+G` |
+| Репозиторії / гілки / файли / зміни | `Ctrl+Shift+1` / `2` / `3` / `4` |
+| Журнал / commit / output | `Ctrl+Shift+5` / `6` / `7` |
+| Розгорнути / відновити активну панель | `Shift+F11` або `Ctrl+M` |
+| Повний екран | `F11` |
+| Наступна / попередня зміна | `F6` / `Shift+F6` |
+| Пошук | `Ctrl+F` |
+
+Інші комбінації доступні в меню й налаштуваннях.
+
+## Перевірки
+
+```sh
+bash scripts/dev.sh test
+# Вибрані перевірки після збирання test targets:
+ctest --test-dir build/release --output-on-failure -R 'GitFlow|SideBySideDiff|Workspace'
+```
+
+Git-сценарії виконуються на тимчасових репозиторіях, Qt UI — через offscreen. Без git-flow-next integration-тести Git Flow пропускаються і не доводять працездатність інтеграції.
+
+Структура коду та перевірки: [AGENTS.md](AGENTS.md), [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## Коміт і фільтри файлів
+
+Кнопка **Commit** (або `Ctrl+Shift+6`) відкриває окремий діалог із повідомленням, списком файлів, шаблонами й перевіркою правопису. Вбудованого редактора повідомлення у головному вікні немає. Прапорці файлів та Stage All / Unstage All змінюють індекс; Cancel зберігає чернетку і вже виконані операції staging. Коміт використовує підготовлений вміст, включно з частково підготовленими файлами.
+
+**Amend last commit** підставляє повідомлення поточного коміту й зберігає його автора та батьків. Зняття прапорця повертає звичайну чернетку; можна змінити лише повідомлення чистого репозиторію. Якщо HEAD змінився, повторно ввімкніть amend для нового коміту. **Commit & Push** спочатку створює коміт, потім виконує звичайний push; перша публікація налаштовує tracking. Відхилений push залишає локальний коміт і показує помилку. Автоматичний force push не виконується.
+
+Меню **View**: `Ctrl+0` — підкаталоги, `Ctrl+1` — unchanged, `Ctrl+2` — unversioned, `Ctrl+3` — ignored, `Ctrl+4` — assume-unchanged, `Ctrl+5` — skip-worktree. Фільтри впливають на список; Stage All охоплює реальні зміни, навіть коли їх приховано. Unchanged та ignored не мають staging-прапорців. **Index Flags** у контекстному меню tracked-файла дозволяє змінити прапорці Git; після їх зняття зміни знову виявляються.
+
+У конфігурації toolbar додайте **↔ Flexible Spacer** між групами команд: він займає вільну ширину й притискає наступні команди вправо. Відступ можна перетягувати та зберігати разом із конфігурацією.
+
+Фільтр імені/шляху розміщений у заголовку списку файлів поряд із керуванням згортанням. Деталі історичного коміту показуються в правій панелі перспективи History; у Main окремої смуги з автором, датою й повідомленням немає.
+
+Керування diff та заголовок із фільтрами журналу займають по одному горизонтальному рядку; вузька панель використовує меню переповнення. Автор і дата в History переносяться за шириною панелі. Подальше оновлення тіла side-by-side diff за новими референсами ще в роботі.
+
+Ліва колонка репозиторіїв і гілок доступна в обох перспективах і не ховається при відкритті репозиторію. **View → Repository and Branch Sidebar** (`Ctrl+Alt+0`) перемикає її видимість; **Window → Repositories** (`Ctrl+Shift+1`) також повертає колонку й фокус. Старий стан із нульовою шириною від автоприховування відновлюється при оновленні.
+
+## Мови
+
+У реєстрі доступні українська й англійська, а також автоматичний вибір за системною локаллю. Непідтримувана локаль використовує англійську. Український каталог частковий; наповнення перекладів відкладене й не входить у поточну ціль. Перелік мов задається в `l10n/CMakeLists.txt`, кожна мова має окремий Qt TS-каталог; нові мови можна додавати без зміни логіки перемикача.

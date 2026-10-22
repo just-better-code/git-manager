@@ -15,6 +15,10 @@
 #include "dialogs/SettingsDialog.h"
 #include "git/Diff.h"
 #include "git/Index.h"
+#include "git/WorkingTreeFiles.h"
+#include <QFutureWatcher>
+#include <QtConcurrent>
+#include <algorithm>
 #include "git/Tree.h"
 #include "host/Repository.h"
 #include "tools/EditTool.h"
@@ -93,8 +97,26 @@ FileContextMenu::FileContextMenu(RepoView *view, const QStringList &files,
   git::Diff diff = view->diff();
   git::Repository repo = view->repo();
 
-  if (!diff.isValid())
+  if (view->commits().isEmpty()) addIndexFlagsActions(files);
+  const bool supplemental = std::any_of(files.begin(), files.end(), [&diff](const auto &file) {
+    if (!diff.isValid()) return true;
+    if (diff.indexOf(file) >= 0) return false;
+    for (int i = 0; i < diff.count(); ++i)
+      if (diff.name(i).startsWith(file + "/")) return false;
+    return true;
+  });
+  if (supplemental) {
+    if (files.size() == 1) {
+      const QString path = repo.workdir().filePath(files.first());
+      mDoubleClickAction = addAction(tr("Open File"), this, [path] {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+      });
+      mDoubleClickAction->setEnabled(QFileInfo::exists(path));
+      addAction(tr("Copy Relative Path"), this, [files] { QApplication::clipboard()->setText(files.first()); });
+    }
     return;
+  }
+  if (!diff.isValid()) return;
 
   // Create external tools.
   QList<ExternalTool *> showTools;
@@ -570,4 +592,42 @@ FileContextMenu::addExternalToolsAction(const QList<ExternalTool *> &tools) {
     }
   }
   return action->isEnabled() ? action : nullptr;
+}
+
+void FileContextMenu::addIndexFlagsActions(const QStringList &files) {
+  auto repo = mView->repo();
+  bool tracked = !files.isEmpty(), assumed = true, skipped = true;
+  for (const auto &file : files) {
+    tracked &= repo.index().isTracked(file);
+    assumed &= repo.index().assumeUnchanged(file);
+    skipped &= repo.index().skipWorktree(file);
+  }
+  auto menu = addMenu(tr("Index Flags"));
+  const auto addFlag = [this, menu, files, tracked](const QString &text, const QString &id,
+                                                  git::WorkingTreeFiles::Flag flag, bool checked) {
+    auto action = menu->addAction(text);
+    action->setObjectName(id);
+    action->setCheckable(true);
+    action->setChecked(checked);
+    action->setEnabled(tracked);
+    auto view = mView;
+    connect(action, &QAction::triggered, view, [view, files, flag](bool enabled) {
+      const auto workdir = view->repo().workdir().path();
+      auto watcher = new QFutureWatcher<QString>(view);
+      connect(watcher, &QFutureWatcherBase::finished, view, [view, watcher] {
+        const auto error = watcher->result();
+        watcher->deleteLater();
+        view->refresh();
+        if (!error.isEmpty()) QMessageBox::warning(view, tr("Unable to Change Index Flags"), error);
+      });
+      watcher->setFuture(QtConcurrent::run([workdir, files, flag, enabled] {
+        return git::WorkingTreeFiles::setFlag(workdir, files, flag, enabled);
+      }));
+    });
+    return action;
+  };
+  addFlag(tr("Assume Unchanged"), "file.assumeUnchanged", git::WorkingTreeFiles::AssumeUnchanged, assumed)
+      ->setToolTip(tr("Tell Git to assume the tracked working file matches the index. Clear this flag to detect edits again."));
+  addFlag(tr("Skip Worktree"), "file.skipWorktree", git::WorkingTreeFiles::SkipWorktree, skipped)
+      ->setToolTip(tr("Set Git's skip-worktree index bit. The file may be absent from the working tree; this does not change its staged content."));
 }

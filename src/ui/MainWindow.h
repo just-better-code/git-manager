@@ -12,11 +12,14 @@
 
 #include "git/Repository.h"
 #include <QMainWindow>
+#include <QPointer>
 
 class RepoView;
 class TabWidget;
 class ToolBar;
 class MenuBar;
+class QStackedWidget;
+class QSplitter;
 
 namespace git {
 class Submodule;
@@ -33,6 +36,11 @@ public:
 
   bool isSideBarVisible() const;
   void setSideBarVisible(bool visible);
+  void focusRepositories();
+  void revealPanel(QWidget *panel);
+  void setPanelMaximized(bool maximized);
+  bool isPanelMaximized() const { return !mMaximizedPanel.isNull(); }
+  void resetPerspective();
 
   TabWidget *tabWidget() const;
   RepoView *addTab(const QString &path);
@@ -67,6 +75,9 @@ private:
   void updateTabNames();
   void updateInterface();
   void updateWindowTitle(int ahead = -1, int behind = -1);
+  QWidget *focusedPanel() const;
+  void saveNavigationState(int layout) const;
+  void restoreNavigationState(int layout);
 
   static void warnInvalidRepo(const QString &path);
 
@@ -75,6 +86,14 @@ private:
 
   ToolBar *mToolBar;
   MenuBar *mMenuBar;
+  QStackedWidget *mNavigationStack;
+  QPointer<RepoView> mNavigationOwner;
+  QPointer<QWidget> mLastFocusedPanel;
+  QPointer<QWidget> mMaximizedPanel;
+  QPointer<QWidget> mRestoreFocus;
+  QList<QPointer<QWidget>> mHiddenPanels;
+  QList<QPair<QPointer<QSplitter>, QByteArray>> mPanelSplitterStates;
+  int mNavigationWidth = 260;
 
   bool mFullPath = false;
   bool mIsSideBarVisible = true;

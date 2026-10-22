@@ -23,7 +23,9 @@ add_library(
   FileContextMenu.cpp
   FindWidget.cpp
   Footer.cpp
+  GitFlowDialog.cpp
   History.cpp
+  Icons.cpp
   IgnoreDialog.cpp
   HotkeyManager.cpp
   IndexCompleter.cpp
@@ -40,6 +42,7 @@ add_library(
   RemoteCallbacks.cpp
   SearchField.cpp
   SideBar.cpp
+  SideBySideDiff.cpp
   StateAction.cpp
   StatePushButton.cpp
   SpellChecker.cpp
@@ -58,7 +61,7 @@ add_library(
 
 target_compile_definitions(ui PRIVATE BUILD_DESCRIPTION="${BUILD_DESCRIPTION}")
 
-target_include_directories(ui PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(ui PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${LIBSSH2_INCLUDE_DIRS})
 
 target_link_libraries(
   ui
@@ -79,6 +82,7 @@ target_link_libraries(
   Qt6::Concurrent
   Qt6::Core5Compat
   Qt6::Network
+  Qt6::Svg
   Qt6::Widgets)
 
 set_target_properties(ui PROPERTIES AUTOMOC ON)

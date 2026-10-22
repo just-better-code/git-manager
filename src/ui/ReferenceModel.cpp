@@ -4,8 +4,11 @@
 #include "git/Tag.h"
 #include "git/Branch.h"
 #include "git/TagRef.h"
+#include "git/Config.h"
+#include "Icons.h"
 
 #include <QDateTime>
+#include <functional>
 
 namespace {
 const QString kNowrapFmt = "<span style='white-space: nowrap'>%1</span>";
@@ -67,8 +70,85 @@ void ReferenceModel::setCommit(const git::Commit &commit) {
   update();
 }
 
+void ReferenceModel::setHierarchical(bool enabled) {
+  if (mWantHierarchy == enabled) return;
+  mWantHierarchy = enabled;
+  update();
+}
+
+QModelIndex ReferenceModel::nodeIndex(Node *node) const {
+  if (!node || !node->parent) return {};
+  for (int row = 0; row < node->parent->children.size(); ++row)
+    if (node->parent->children[row].data() == node) return createIndex(row, 0, node);
+  return {};
+}
+
+void ReferenceModel::buildHierarchy() {
+  mRoot.reset(new Node);
+  const auto config = mRepo.gitConfig();
+  auto folderIcon = [&config](const QString &path) {
+    const QList<QPair<QString, QString>> types{{"feature", "folder-git-2"},
+        {"release", "folder-check"}, {"hotfix", "folder-cog"}, {"support", "folder-heart"}};
+    for (const auto &type : types) {
+      const auto prefix = config.value<QString>("gitflow.branch." + type.first + ".prefix",
+          config.value<QString>("gitflow.prefix." + type.first, type.first + "/"));
+      if (!prefix.isEmpty() && (path.startsWith(prefix) || prefix.startsWith(path))) return type.second;
+    }
+    return path.startsWith("bugfix/") || path.startsWith("bug/")
+        ? QString("folder-cog") : QString("folder-open");
+  };
+  auto append = [](Node *parent, const QString &text, const QString &path,
+                   const QString &icon, const git::Reference &ref = git::Reference()) {
+    auto node = QSharedPointer<Node>::create();
+    node->parent = parent;
+    node->text = text;
+    node->path = path;
+    node->icon = icon;
+    node->ref = ref;
+    parent->children << node;
+    return node.data();
+  };
+  for (const auto &list : mRefs) {
+    auto root = append(mRoot.data(), list.name, ":" + list.name, QString());
+    Node *stashes = nullptr;
+    for (const auto &ref : list.refs) {
+      if (!ref.isValid()) continue;
+      if (ref.isStash()) {
+        if (!stashes) stashes = append(root, tr("Stashes"), ":" + list.name + "/@stashes/", "archive");
+        append(stashes, tr("Latest stash"), ref.name(), "archive-restore", ref);
+        continue;
+      }
+      auto parent = root;
+      auto parts = ref.name().split('/');
+      QString path;
+      for (int i = 0; i + 1 < parts.size(); ++i) {
+        path += parts[i] + "/";
+        Node *folder = nullptr;
+        for (const auto &child : parent->children)
+          if (!child->ref.isValid() && child->text == parts[i]) { folder = child.data(); break; }
+        if (!folder) folder = append(parent, parts[i], ":" + list.name + "/" + path,
+            list.type == Remotes && i == 0 ? "cloud" : folderIcon(path));
+        parent = folder;
+      }
+      append(parent, parts.last(), ref.name(), ref.isTag() ? "tag" :
+          ref.isDetachedHead() ? "git-commit-horizontal" : "git-branch", ref);
+    }
+    std::function<void(Node *)> sort = [&sort, stashes](Node *node) {
+      std::stable_sort(node->children.begin(), node->children.end(), [stashes](const auto &a, const auto &b) {
+        if (a.data() == stashes) return false;
+        if (b.data() == stashes) return true;
+        if (a->children.isEmpty() != b->children.isEmpty()) return !a->children.isEmpty();
+        return a->text.localeAwareCompare(b->text) < 0;
+      });
+      for (const auto &child : node->children) sort(child.data());
+    };
+    sort(root);
+  }
+}
+
 void ReferenceModel::update() {
   beginResetModel();
+  mHierarchical = mWantHierarchy;
 
   mRefs.clear();
 
@@ -152,10 +232,12 @@ void ReferenceModel::update() {
         {tr("Tags"), tags, ReferenceType::Tags}); // Third element in mRefs
   }
 
+  if (mHierarchical) buildHierarchy();
   endResetModel();
 }
 
 QModelIndex ReferenceModel::firstRemote() {
+  if (mHierarchical) return firstHierarchicalReference(Remotes);
   // Return first remote if available, otherwise an invalid modelIndex
   for (auto &ref : mRefs) {
     if (ref.type == ReferenceType::Remotes && ref.refs.count() > 0) {
@@ -173,6 +255,7 @@ QModelIndex ReferenceModel::firstRemote() {
 }
 
 QModelIndex ReferenceModel::firstBranch() {
+  if (mHierarchical) return firstHierarchicalReference(Branches);
   // Return first branch if available, otherwise an invalid modelIndex
   // Ignore stash
   for (auto &ref : mRefs) {
@@ -194,6 +277,7 @@ QModelIndex ReferenceModel::firstBranch() {
 }
 
 QModelIndex ReferenceModel::firstTag() {
+  if (mHierarchical) return firstHierarchicalReference(Tags);
   // Return first tag if available, otherwise an invalid modelIndex
 
   for (auto &ref : mRefs) {
@@ -203,10 +287,28 @@ QModelIndex ReferenceModel::firstTag() {
   return QModelIndex();
 }
 
+QModelIndex ReferenceModel::firstHierarchicalReference(ReferenceType type) const {
+  const int row = referenceTypeToIndex(type);
+  if (!mRoot || row < 0 || row >= mRoot->children.size()) return {};
+  std::function<QModelIndex(Node *)> first = [this, &first](Node *node) -> QModelIndex {
+    if (node->ref.isValid() && !node->ref.isStash()) return nodeIndex(node);
+    for (const auto &child : node->children) {
+      const auto result = first(child.data());
+      if (result.isValid()) return result;
+    }
+    return {};
+  };
+  return first(mRoot->children[row].data());
+}
+
 QModelIndex ReferenceModel::index(int row, int column,
                                   const QModelIndex &parent) const {
   if (!hasIndex(row, column, parent))
     return QModelIndex();
+  if (mHierarchical) {
+    auto node = parent.isValid() ? static_cast<Node *>(parent.internalPointer()) : mRoot.data();
+    return createIndex(row, column, node->children[row].data());
+  }
 
   // headers do not have a parent
   bool header = !parent.isValid();
@@ -217,6 +319,7 @@ QModelIndex ReferenceModel::index(int row, int column,
 QModelIndex ReferenceModel::parent(const QModelIndex &index) const {
   if (!index.isValid())
     return QModelIndex();
+  if (mHierarchical) return nodeIndex(static_cast<Node *>(index.internalPointer())->parent);
 
   // The header sections (Branches, Remotes, Tags) (Elements of mRefs)
   // do not have any parents, only the refs in each mRefs element
@@ -228,6 +331,11 @@ QModelIndex ReferenceModel::parent(const QModelIndex &index) const {
 }
 
 int ReferenceModel::rowCount(const QModelIndex &parent) const {
+  if (mHierarchical) {
+    if (parent.column() > 0) return 0;
+    auto node = parent.isValid() ? static_cast<Node *>(parent.internalPointer()) : mRoot.data();
+    return node ? node->children.size() : 0;
+  }
   if (!parent.isValid())
     return mRefs.size();
 
@@ -240,6 +348,24 @@ int ReferenceModel::rowCount(const QModelIndex &parent) const {
 int ReferenceModel::columnCount(const QModelIndex &parent) const { return 1; }
 
 QVariant ReferenceModel::data(const QModelIndex &index, int role) const {
+  if (!index.isValid()) return {};
+  if (mHierarchical) {
+    const auto node = static_cast<Node *>(index.internalPointer());
+    switch (role) {
+      case Qt::DisplayRole: return node->text;
+      case Qt::EditRole: return node->path;
+      case Qt::ToolTipRole: return node->ref.isValid() ? node->ref.name() : node->path;
+      case Qt::DecorationRole: return node->icon.isEmpty() ? QVariant() : QVariant::fromValue(Icons::get(node->icon));
+      case Qt::UserRole: return node->ref.isValid() ? QVariant::fromValue(node->ref) : QVariant();
+      case ReferenceView::QualifiedNameRole: return node->ref.isValid() ? QVariant(node->ref.qualifiedName()) : QVariant();
+      case Qt::FontRole: {
+        QFont font;
+        font.setBold(node->ref.isValid() && node->ref.isHead());
+        return font;
+      }
+      default: return {};
+    }
+  }
   // kinds
   int row = index.row();
   quintptr id = index.internalId();
@@ -252,6 +378,7 @@ QVariant ReferenceModel::data(const QModelIndex &index, int role) const {
   git::Reference ref = mRefs.at(referenceTypeToIndex(refType)).refs.at(row);
   switch (role) {
     case Qt::DisplayRole:
+    case Qt::EditRole:
       return ref.isValid() ? ref.name() : QString();
 
     case Qt::ToolTipRole: {
@@ -288,10 +415,18 @@ QVariant ReferenceModel::data(const QModelIndex &index, int role) const {
 
     case Qt::UserRole:
       return QVariant::fromValue(ref);
+    case ReferenceView::QualifiedNameRole:
+      return ref.isValid() ? QVariant(ref.qualifiedName()) : QVariant();
 
     default:
       return QVariant();
   }
+}
+
+Qt::ItemFlags ReferenceModel::flags(const QModelIndex &index) const {
+  if (mHierarchical && index.isValid() &&
+      !static_cast<Node *>(index.internalPointer())->ref.isValid()) return Qt::ItemIsEnabled;
+  return QAbstractItemModel::flags(index);
 }
 
 QVariant ReferenceModel::headerData(int section, Qt::Orientation orientation,

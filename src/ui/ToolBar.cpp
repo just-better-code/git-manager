@@ -12,6 +12,9 @@
 #include "MainWindow.h"
 #include "qtsupport.h"
 #include "RepoView.h"
+#include "GitFlowDialog.h"
+#include "MenuBar.h"
+#include "Icons.h"
 #include "SearchField.h"
 #include "app/Application.h"
 #include "dialogs/PullRequestDialog.h"
@@ -30,6 +33,14 @@
 #include <QWindow>
 #include <QtMath>
 #include <QRegularExpression>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QListWidget>
+#include <QCheckBox>
+#include <QPushButton>
+#include <QSettings>
+#include <QLabel>
+#include <QVBoxLayout>
 
 namespace {
 
@@ -729,7 +740,13 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   setStyleSheet(kStyleSheet);
 
   // Disable the built-in context menu.
-  setContextMenuPolicy(Qt::PreventContextMenu);
+  setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(this, &QWidget::customContextMenuRequested, this, [this](const QPoint &point) {
+    QMenu menu(this);
+    auto configure = menu.addAction(tr("Configure Toolbar..."));
+    connect(configure, &QAction::triggered, this, &ToolBar::configureCommands);
+    menu.exec(mapToGlobal(point));
+  });
 
   addWidget(new Spacer(4, this));
 
@@ -843,6 +860,33 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
     });
   }
 
+  addSeparator();
+  mStageAction = addAction(tr("Stage"));
+  mStageAction->setToolTip(tr("Stage selected files"));
+  connect(mStageAction, &QAction::triggered, this, [this] { if (currentView()) currentView()->stageSelection(true); });
+  mUnstageAction = addAction(tr("Unstage"));
+  connect(mUnstageAction, &QAction::triggered, this, [this] { if (currentView()) currentView()->stageSelection(false); });
+  mCommitAction = addAction(tr("Commit"));
+  connect(mCommitAction, &QAction::triggered, this, [this] { if (currentView()) currentView()->commit(); });
+  mFlowAction = addAction(tr("Git Flow"));
+  connect(mFlowAction, &QAction::triggered, this, [this] {
+    if (currentView()) (new GitFlowDialog(currentView()))->open();
+  });
+  auto perspectives = new QToolButton(this);
+  perspectives->setText(tr("Perspective"));
+  perspectives->setPopupMode(QToolButton::InstantPopup);
+  auto layouts = new QMenu(perspectives);
+  auto mainPerspective = layouts->addAction(tr("Main Perspective"));
+  auto historyPerspective = layouts->addAction(tr("History Perspective"));
+  connect(mainPerspective, &QAction::triggered, this, [this] {
+    if (currentView()) currentView()->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+  });
+  connect(historyPerspective, &QAction::triggered, this, [this] {
+    if (currentView()) currentView()->setWorkspaceLayout(RepoView::HistoryLayout);
+  });
+  perspectives->setMenu(layouts);
+  addWidget(perspectives);
+
   addWidget(new Spacer(-1, this));
 
   mTerminalButton = new TerminalButton(this);
@@ -931,7 +975,7 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   addWidget(new Spacer(4, this));
 
   mSearchField = new SearchField(this);
-  addWidget(mSearchField);
+  mSearchAction = addWidget(mSearchField);
 
 #if 0
   SidebarButton *searchButton = new SidebarButton(SidebarButton::Right, this);
@@ -962,6 +1006,143 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
     QStringList terms = mSearchField->text().split(QRegularExpression("\\s+"));
     mStarButton->setChecked(terms.contains(kStarredQuery));
   });
+
+  for (const auto &command : MenuBar::instance(parent)->toolbarCommands())
+    if (command.second) mCommands.insert(command.first, command.second);
+  mCommands.insert("gitFlow", mFlowAction);
+  mCommands.insert("stage", mStageAction);
+  mCommands.insert("unstage", mUnstageAction);
+  mCommands.insert("commit", mCommitAction);
+  const QMap<QString, QString> icons{
+      {"fetch", "cloud-download"}, {"fetchAll", "cloud-download"},
+      {"pull", "arrow-down-to-line"}, {"push", "cloud-upload"},
+      {"commit", "git-commit-horizontal"}, {"amend", "git-commit-vertical"},
+      {"stage", "plus"}, {"stageAll", "plus"},
+      {"unstage", "minus"}, {"unstageAll", "minus"},
+      {"stash", "archive"}, {"applyStash", "archive-restore"},
+      {"refresh", "refresh-cw"}, {"merge", "git-merge"},
+      {"rebase", "git-compare-arrows"}, {"gitFlow", "git-branch"},
+      {"checkout", "git-pull-request-arrow"}, {"newBranch", "git-branch"},
+      {"history", "git-commit-vertical"}, {"main", "panels-top-left"},
+      {"tree", "list-tree"}, {"output", "terminal"}};
+  for (auto it = mCommands.cbegin(); it != mCommands.cend(); ++it) {
+    it.value()->setProperty("toolbarCommandId", it.key());
+    if (it.value()->objectName().isEmpty()) it.value()->setObjectName("toolbar." + it.key());
+    // Do not delegate to the desktop icon theme: it can mix colors and styles.
+    it.value()->setIcon(Icons::get(icons.value(it.key())));
+  }
+  const QStringList defaults{"pull", "fetch", "push", "separator", "commit",
+      "separator", "stage", "unstage", "separator", "stash", "applyStash",
+      "separator", "history", "main", "gitFlow", "merge", "rebase"};
+  applyCommands(QSettings().value("toolbar/commands", defaults).toStringList(),
+                 QSettings().value("toolbar/textBelowIcons", true).toBool());
+}
+
+void ToolBar::applyCommands(const QStringList &ids, bool textBelowIcons) {
+  for (auto action : actions()) removeAction(action);
+  qDeleteAll(mGeneratedActions);
+  mGeneratedActions.clear();
+  mCommandIds.clear();
+  setToolButtonStyle(textBelowIcons ? Qt::ToolButtonTextUnderIcon : Qt::ToolButtonIconOnly);
+  setIconSize(QSize(22, 22));
+  for (const auto &id : ids) {
+    if (id == "separator") {
+      mGeneratedActions << addSeparator();
+      mCommandIds << id;
+    } else if (id == "spacer") {
+      auto space = new QWidget(this);
+      space->setObjectName("ToolbarFlexibleSpacer");
+      space->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+      mGeneratedActions << addWidget(space);
+      mCommandIds << id;
+    } else if (mCommands.contains(id) && !mCommandIds.contains(id)) {
+      addAction(mCommands.value(id));
+      mCommandIds << id;
+    }
+  }
+  if (!mCommandIds.contains("spacer")) {
+    auto space = new QWidget(this);
+    space->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    mGeneratedActions << addWidget(space);
+  }
+  addAction(mSearchAction);
+  QSettings().setValue("toolbar/commands", mCommandIds);
+  QSettings().setValue("toolbar/textBelowIcons", textBelowIcons);
+}
+
+void ToolBar::configureCommands() {
+  QDialog dialog(this);
+  dialog.setObjectName("ConfigureToolbar");
+  dialog.setWindowTitle(tr("Configure Toolbar"));
+  dialog.resize(660, 620);
+  auto layout = new QVBoxLayout(&dialog);
+  auto columns = new QHBoxLayout;
+  auto available = new QListWidget(&dialog);
+  available->setObjectName("AvailableCommands");
+  auto selected = new QListWidget(&dialog);
+  selected->setObjectName("SelectedCommands");
+  selected->setDragDropMode(QAbstractItemView::InternalMove);
+  auto item = [this](const QString &id, QListWidget *list) {
+    auto action = mCommands.value(id);
+    auto entry = new QListWidgetItem(action ? action->icon() : QIcon(),
+                                     action ? action->text() : id == "spacer" ? tr("↔ Flexible Spacer") : tr("────────"), list);
+    entry->setData(Qt::UserRole, id);
+  };
+  for (auto it = mCommands.cbegin(); it != mCommands.cend(); ++it) item(it.key(), available);
+  item("separator", available);
+  item("spacer", available);
+  for (const auto &id : mCommandIds) item(id, selected);
+  auto availableColumn = new QVBoxLayout;
+  availableColumn->addWidget(new QLabel(tr("Available"), &dialog));
+  availableColumn->addWidget(available);
+  auto selectedColumn = new QVBoxLayout;
+  selectedColumn->addWidget(new QLabel(tr("Selected — drag to reorder"), &dialog));
+  selectedColumn->addWidget(selected);
+  auto controls = new QVBoxLayout;
+  controls->addStretch();
+  auto add = new QPushButton(tr("Add →"), &dialog);
+  auto remove = new QPushButton(tr("← Remove"), &dialog);
+  controls->addWidget(add);
+  controls->addWidget(remove);
+  controls->addStretch();
+  auto addSelected = [available, selected, item] {
+    if (!available->currentItem()) return;
+    QString id = available->currentItem()->data(Qt::UserRole).toString();
+    if (id != "separator" && id != "spacer") {
+      for (int i = 0; i < selected->count(); ++i)
+        if (selected->item(i)->data(Qt::UserRole).toString() == id) return;
+    }
+    item(id, selected);
+  };
+  connect(add, &QPushButton::clicked, &dialog, addSelected);
+  connect(available, &QListWidget::itemDoubleClicked, &dialog, addSelected);
+  connect(remove, &QPushButton::clicked, &dialog, [selected] {
+    delete selected->takeItem(selected->currentRow());
+  });
+  columns->addLayout(availableColumn);
+  columns->addLayout(controls);
+  columns->addLayout(selectedColumn);
+  layout->addLayout(columns, 1);
+  auto textBelow = new QCheckBox(tr("Show text below icons"), &dialog);
+  textBelow->setChecked(toolButtonStyle() == Qt::ToolButtonTextUnderIcon);
+  layout->addWidget(textBelow);
+  auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel |
+                                       QDialogButtonBox::RestoreDefaults, &dialog);
+  connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, &dialog,
+          [selected, item, textBelow] {
+    selected->clear();
+    for (const auto &id : {"pull", "fetch", "push", "separator", "commit", "separator",
+          "stage", "unstage", "separator", "stash", "applyStash", "separator",
+          "history", "main", "gitFlow", "merge", "rebase"}) item(id, selected);
+    textBelow->setChecked(true);
+  });
+  layout->addWidget(buttons);
+  if (dialog.exec() != QDialog::Accepted) return;
+  QStringList ids;
+  for (int i = 0; i < selected->count(); ++i) ids << selected->item(i)->data(Qt::UserRole).toString();
+  applyCommands(ids, textBelow->isChecked());
 }
 
 void ToolBar::updateButtons(int ahead, int behind) {
@@ -973,9 +1154,18 @@ void ToolBar::updateButtons(int ahead, int behind) {
 
   RepoView *view = currentView();
   mRefreshButton->setEnabled(view);
+  updateRepository();
   if (mPullRequestButton)
     mPullRequestButton->setEnabled(view);
   mCheckoutButton->setEnabled(view && !view->repo().isBare());
+}
+
+void ToolBar::updateRepository() {
+  RepoView *view = currentView();
+  mFlowAction->setEnabled(view && !view->repo().isBare());
+  mStageAction->setEnabled(view && view->isStageEnabled());
+  mUnstageAction->setEnabled(view && view->isUnstageEnabled());
+  mCommitAction->setEnabled(view && view->isCommitEnabled());
 }
 
 void ToolBar::updateRemote(int ahead, int behind) {

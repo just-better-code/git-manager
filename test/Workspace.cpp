@@ -1,0 +1,1111 @@
+// Copyright (c) 2026 Git Manager contributors. MIT License.
+#include "Test.h"
+#include "ui/MainWindow.h"
+#include "ui/RepoView.h"
+#include "ui/DoubleTreeWidget.h"
+#include "ui/DetailView.h"
+#include "ui/SideBySideDiff.h"
+#include "ui/GitFlowDialog.h"
+#include "ui/FileContextMenu.h"
+#include "ui/TabWidget.h"
+#include "git/WorkingTreeFiles.h"
+#include <QDialog>
+#include <QTabBar>
+#include "ui/TreeView.h"
+#include "ui/TreeProxy.h"
+#include "ui/ReferenceView.h"
+#include <QAbstractItemModelTester>
+#include "ui/ToolBar.h"
+#include "ui/Icons.h"
+#include "git/Commit.h"
+#include <QFile>
+#include <QProcess>
+#include <QPlainTextEdit>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QPointer>
+#include <QCheckBox>
+#include <QImage>
+#include <QPainter>
+#include <QStackedWidget>
+#include <QToolButton>
+#include <QApplication>
+#include <QAbstractItemView>
+#include <QSignalSpy>
+#include <QPushButton>
+#include <QLabel>
+#include <QScopeGuard>
+#include <QStandardItemModel>
+#include "ui/MenuBar.h"
+#include "ui/DiffView/DiffView.h"
+
+class TestWorkspace : public QObject {
+  Q_OBJECT
+  static bool runFlow(git::GitFlow &flow, const QStringList &args) {
+    QSignalSpy finished(&flow, &git::GitFlow::finished);
+    return flow.run(args) && finished.wait(30000) && finished.first().first().toBool();
+  }
+  static void prepare(Test::ScratchRepository &repo) {
+    QString path = repo->workdir().path();
+    auto git = [&path](const QStringList &args) {
+      QStringList command{"-C", path};
+      command << args;
+      if (QProcess::execute("git", command)) qFatal("Fixture git command failed");
+    };
+    auto write = [&path](const QByteArray &text) {
+      QFile file(QDir(path).filePath("sample.cpp"));
+      if (!file.open(QIODevice::WriteOnly)) qFatal("Fixture write failed");
+      file.write(text);
+    };
+    git({"config", "commit.gpgsign", "false"});
+    write("int main() {\n  return 0;\n}\n");
+    git({"add", "."});
+    git({"commit", "-m", "Initial workspace"});
+    git({"branch", "-M", "main"});
+    git({"checkout", "-b", "feature/workspace"});
+    write("// Workspace\nint main() {\n  return 0;\n}\n");
+    git({"add", "."});
+    git({"commit", "-m", "Add workspace example"});
+    git({"checkout", "main"});
+    git({"merge", "--no-ff", "feature/workspace", "-m", "Merge workspace feature"});
+    git({"branch", "develop"});
+    write("// Workspace\nint main() {\n  return 1;\n}\n");
+    git({"add", "sample.cpp"});
+    write("// Workspace\nint main() {\n  return 2;\n}\n");
+  }
+private slots:
+  void historyMetadataFitsNarrowPanel() {
+    const auto previousLocale = QLocale();
+    const auto restoreLocale = qScopeGuard([previousLocale] { QLocale::setDefault(previousLocale); });
+    QLocale::setDefault(QLocale(QLocale::Ukrainian, QLocale::Ukraine));
+    Test::ScratchRepository repo;
+    prepare(repo);
+    const QString path = repo->workdir().path();
+    QCOMPARE(QProcess::execute("git", {"-C", path, "-c", "user.name=Workspace Example Contributor",
+        "-c", "user.email=contributor@example.test", "commit", "-m", "History panel wrapping"}), 0);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1440, 900);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    view->setWorkspaceLayout(RepoView::HistoryLayout);
+    window->resetPerspective();
+    view->selectCommit(repo->head().target(), "sample.cpp");
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
+    auto horizontal = view->findChild<QSplitter *>("WorkspaceDetailsSplitter");
+    horizontal->setSizes({850, 420});
+    auto metadata = view->findChild<QWidget *>("HistoricalCommitDetails");
+    QVERIFY(metadata && metadata->isVisible());
+    auto identitiesFit = [metadata] {
+      for (auto label : metadata->findChildren<QLabel *>()) {
+        if (!label->isVisible() || label->text().isEmpty()) continue;
+        const auto bounds = QRect(label->mapTo(metadata, QPoint()), label->size());
+        if (!metadata->rect().contains(bounds)) return false;
+        if (!label->parentWidget()->rect().contains(label->geometry())) return false;
+      }
+      return true;
+    };
+    QTRY_VERIFY(identitiesFit());
+    QTRY_VERIFY(metadata->width() < horizontal->width() * 0.43);
+    for (const auto width : {360, 540, 420}) {
+      horizontal->setSizes({850, width});
+      QTRY_VERIFY(identitiesFit());
+      view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+      QVERIFY(metadata->isHidden());
+      view->setWorkspaceLayout(RepoView::HistoryLayout);
+      QTRY_VERIFY(identitiesFit());
+    }
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) QVERIFY(window->grab().save(QDir(shots).filePath("history-narrow.png")));
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void panelsFocusAndMaximize_data() {
+    QTest::addColumn<QString>("command");
+    QTest::addColumn<int>("panel");
+    QTest::addColumn<int>("perspective");
+    const QStringList names{"Repositories", "Branches", "Files", "Changes", "Journal", "Commit", "Output"};
+    for (int layout = 0; layout < 2; ++layout)
+      for (int i = 0; i < names.size(); ++i)
+        QTest::newRow(qPrintable(QString("%1-%2").arg(layout).arg(names[i]))) << names[i] << i - 1 << layout;
+  }
+  void panelsFocusAndMaximize() {
+    QFETCH(QString, command);
+    QFETCH(int, panel);
+    QFETCH(int, perspective);
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    view->setWorkspaceLayout(static_cast<RepoView::WorkspaceLayout>(perspective));
+    window->resetPerspective();
+    auto action = window->findChild<QAction *>("command.focus" + command);
+    QVERIFY(action && action->isEnabled());
+    if (panel <= 0) {
+      auto navigation = window->findChild<QSplitter *>("RepositoryNavigation");
+      navigation->setSizes(panel < 0 ? QList<int>{0, 800} : QList<int>{800, 0});
+      window->setSideBarVisible(false);
+    }
+    QTest::keySequence(window, action->shortcut());
+    auto root = panel < 0 ? window->findChild<QWidget *>("RepositoriesPanel")
+                         : view->panelWidget(static_cast<RepoView::WorkspacePanel>(panel));
+    QVERIFY(root);
+    auto focused = [root] {
+      auto focus = QApplication::focusWidget();
+      return focus && (focus == root || root->isAncestorOf(focus));
+    };
+    QTRY_VERIFY(focused());
+    if (panel == RepoView::CommitPanel) {
+      auto dialog = view->findChild<QDialog *>("WorkspaceCommitDialog");
+      QVERIFY(dialog && dialog->isVisible());
+      QVERIFY(root->window() == dialog);
+      QVERIFY(!window->isPanelMaximized());
+      dialog->reject();
+      QVERIFY(!root->isVisible());
+      window->close();
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+      return;
+    }
+    // Complete asynchronous selection changes before recording geometry.
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
+    QCoreApplication::processEvents();
+    auto normal = view->sizes();
+    auto detail = view->findChild<QSplitter *>("WorkspaceDetailsSplitter")->sizes();
+    auto outer = qobject_cast<QSplitter *>(window->centralWidget());
+    auto outside = outer->sizes();
+    auto maximize = window->findChild<QAction *>("command.maximizePanel");
+    QVERIFY(maximize);
+    QTest::keySequence(window, maximize->shortcut());
+    QVERIFY(window->isPanelMaximized());
+    QVERIFY(maximize->isChecked());
+    QVERIFY(root->isVisible());
+    QTRY_VERIFY(root->width() >= window->centralWidget()->width() * 0.9);
+    QTRY_VERIFY(root->height() >= window->centralWidget()->height() * 0.9);
+    for (auto other : {RepoView::BranchesPanel, RepoView::FilesPanel, RepoView::ChangesPanel,
+                        RepoView::JournalPanel, RepoView::CommitPanel, RepoView::OutputPanel}) {
+      auto widget = view->panelWidget(other);
+      if (widget != root) QVERIFY2(!widget->isVisible(), qPrintable(command + " left another panel visible"));
+    }
+    QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty() && command == "Changes" && perspective == 0)
+      QVERIFY(window->grab().save(QDir(shots).filePath("maximized-changes.png")));
+    QTest::keySequence(window, maximize->shortcut());
+    QVERIFY(!window->isPanelMaximized());
+    QVERIFY(!maximize->isChecked());
+    QTRY_COMPARE(view->sizes(), normal);
+    QCOMPARE(view->findChild<QSplitter *>("WorkspaceDetailsSplitter")->sizes(), detail);
+    QCOMPARE(outer->sizes(), outside);
+    QTRY_VERIFY(focused());
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void perspectiveGeometryAndReset() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+    window->resetPerspective();
+    auto defaults = view->sizes();
+    auto outer = qobject_cast<QSplitter *>(window->centralWidget());
+    auto navigation = window->findChild<QSplitter *>("RepositoryNavigation");
+    view->setSizes({260, 410, 180, 0});
+    outer->setSizes({310, 1200});
+    navigation->setSizes({230, 600});
+    const auto mainParts = view->sizes(), mainOuter = outer->sizes(), mainNav = navigation->sizes();
+    view->setWorkspaceLayout(RepoView::HistoryLayout);
+    window->resetPerspective();
+    view->setSizes({400, 420, 0});
+    auto horizontal = view->findChild<QSplitter *>("WorkspaceDetailsSplitter");
+    horizontal->setSizes({620, 380});
+    const auto historyParts = view->sizes(), historyDetail = horizontal->sizes();
+    view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+    QCOMPARE(view->sizes(), mainParts);
+    QCOMPARE(outer->sizes(), mainOuter);
+    QCOMPARE(navigation->sizes(), mainNav);
+    window->resetPerspective();
+    QCOMPARE(view->sizes(), defaults);
+    view->focusPanel(RepoView::ChangesPanel);
+    window->setPanelMaximized(true);
+    window->resetPerspective();
+    QVERIFY(!window->isPanelMaximized());
+    QCOMPARE(view->sizes(), defaults);
+    view->setWorkspaceLayout(RepoView::HistoryLayout);
+    QCOMPARE(view->sizes(), historyParts);
+    QCOMPARE(horizontal->sizes(), historyDetail);
+    QVERIFY(window->findChild<QAction *>("command.history")->isChecked());
+    QVERIFY(!window->findChild<QAction *>("command.main")->isChecked());
+
+    view->focusPanel(RepoView::ChangesPanel);
+    window->setPanelMaximized(true);
+    QVERIFY(window->isPanelMaximized());
+    Test::ScratchRepository second;
+    auto newView = window->addTab(second);
+    QVERIFY(!window->isPanelMaximized());
+    QCOMPARE(window->currentView(), newView);
+    QVERIFY(newView->navigationWidget()->isVisible());
+    window->addTab(repo);
+    // A second tab adds a tab bar and changes the available height. Preserve
+    // the user's proportions rather than asserting identical pixel heights.
+    auto sameProportions = [](const QList<int> &actual, const QList<int> &expected) {
+      if (actual.size() != expected.size()) return false;
+      int aTotal = 0, eTotal = 0;
+      for (int value : actual) aTotal += value;
+      for (int value : expected) eTotal += value;
+      for (int i = 0; i < actual.size(); ++i)
+        if (qAbs(actual[i] * eTotal - expected[i] * aTotal) > 2 * eTotal) return false;
+      return true;
+    };
+    QTRY_VERIFY(sameProportions(view->sizes(), historyParts));
+    auto fullscreen = window->findChild<QAction *>("command.fullScreen");
+    fullscreen->trigger();
+    QVERIFY(window->isFullScreen());
+    fullscreen->trigger();
+    QVERIFY(!window->isFullScreen());
+    view->focusPanel(RepoView::ChangesPanel);
+    window->setPanelMaximized(true);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    QVERIFY(!window->isPanelMaximized());
+    QCOMPARE(window->currentView()->workspaceLayout(), RepoView::HistoryLayout);
+    QCOMPARE(window->currentView()->sizes(), historyParts);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void outputPreservesWorkspacePanels() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    for (auto layout : {RepoView::WorkingTreeLayout, RepoView::HistoryLayout}) {
+      view->setWorkspaceLayout(layout);
+      window->resetPerspective();
+      view->setLogVisible(true);
+      QVERIFY(view->isLogVisible());
+      QVERIFY(view->sizes().last() > 0);
+      for (auto panel : {RepoView::FilesPanel, RepoView::ChangesPanel, RepoView::JournalPanel}) {
+        QVERIFY(view->panelWidget(panel)->isVisible());
+        QVERIFY(view->panelWidget(panel)->height() > 80);
+      }
+      view->setLogVisible(false);
+      QCOMPARE(view->sizes().last(), 0);
+      QVERIFY(!view->isLogVisible());
+    }
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void resizedWindowPreservesPanelProportions() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto proportional = [](const QList<int> &actual, const QList<int> &before) {
+      if (actual.size() != before.size()) return false;
+      int total = 0, oldTotal = 0;
+      for (int size : actual) total += size;
+      for (int size : before) oldTotal += size;
+      for (int i = 0; i < actual.size(); ++i)
+        if (qAbs(actual[i] * oldTotal - before[i] * total) > 3 * oldTotal) return false;
+      return true;
+    };
+    for (auto layout : {RepoView::WorkingTreeLayout, RepoView::HistoryLayout}) {
+      window->resize(1600, 1000);
+      view->setWorkspaceLayout(layout);
+      window->resetPerspective();
+      QCoreApplication::processEvents();
+      auto before = view->sizes();
+      auto horizontal = view->findChild<QSplitter *>("WorkspaceDetailsSplitter");
+      auto horizontalBefore = horizontal->sizes();
+      window->resize(1800, 1200);
+      QTRY_VERIFY(view->height() > 1000);
+      QTRY_VERIFY(proportional(view->sizes(), before));
+      QTRY_VERIFY(proportional(horizontal->sizes(), horizontalBefore));
+    }
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void perspectivesKeepFilesGraphAndChangesVisible() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
+    Test::refresh(view, true);
+    auto files = view->findChild<QWidget *>("FilesAndCommitPanel");
+    auto changes = view->findChild<QWidget *>("ChangesPanel");
+    auto sideBySide = view->findChild<SideBySideDiff *>();
+    QVERIFY(files);
+    QVERIFY(changes);
+    QVERIFY(sideBySide);
+    auto metadata = view->findChild<QWidget *>("HistoricalCommitDetails");
+    QVERIFY(metadata);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    QVERIFY(tree);
+    auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+                                        "sample.cpp", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+    QVERIFY(!matches.isEmpty());
+    tree->setCurrentIndex(matches.first());
+    QTRY_VERIFY(sideBySide->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("return 2"));
+    QVERIFY(sideBySide->findChild<QPlainTextEdit *>("DiffOld")->toPlainText().contains("return 1"));
+    view->findChild<QAction *>("comparison.2")->trigger();
+    QTRY_VERIFY(sideBySide->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("return 1"));
+    QVERIFY(sideBySide->findChild<QPlainTextEdit *>("DiffOld")->toPlainText().contains("return 0"));
+    view->findChild<QAction *>("comparison.1")->trigger();
+    QVERIFY(view->navigationWidget()->isVisible());
+    QCOMPARE(RepoView::parentView(view->navigationWidget()), view);
+    QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) QDir().mkpath(shots);
+    for (auto layout : {RepoView::WorkingTreeLayout, RepoView::HistoryLayout}) {
+      view->setWorkspaceLayout(layout);
+      if (layout == RepoView::HistoryLayout) {
+        view->selectCommit(repo->head().target().parents().last(), "sample.cpp");
+        QTRY_VERIFY_WITH_TIMEOUT(sideBySide->findChild<QPlainTextEdit *>("DiffNew")
+                                    ->toPlainText().contains("Workspace"), 15000);
+      }
+      QCoreApplication::processEvents();
+      QVERIFY(files->isVisible());
+      QVERIFY(changes->isVisible());
+      QVERIFY(changes->height() > 100);
+      QVERIFY(files->height() > 100);
+      QCOMPARE(view->workspaceLayout(), layout);
+      QCOMPARE(metadata->isVisible(), layout == RepoView::HistoryLayout);
+      auto filter = view->findChild<QLineEdit *>("FileFilter");
+      auto title = view->findChild<QLabel *>("FileListTitle");
+      QVERIFY(filter && title);
+      QCOMPARE(filter->parentWidget(), title->parentWidget());
+      QVERIFY(filter->geometry().intersects(QRect(0, title->y(),
+          filter->parentWidget()->width(), title->height())));
+      if (!shots.isEmpty()) {
+        QString name = layout == RepoView::WorkingTreeLayout ? "main.png" : "history.png";
+        QVERIFY(window->grab().save(QDir(shots).filePath(name)));
+      }
+    }
+    // A perspective change alone must hide/show the same historical details,
+    // including the loading path, without requiring another commit selection.
+    view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+    QVERIFY(metadata->isHidden());
+    view->findChild<DetailView *>()->setLoading();
+    QVERIFY(metadata->isHidden());
+    view->setWorkspaceLayout(RepoView::HistoryLayout);
+    QVERIFY(!metadata->isHidden());
+    auto flow = new GitFlowDialog(view);
+    auto preset = flow->findChild<QComboBox *>("FlowPreset");
+    QCOMPARE(preset->count(), 2);
+    preset->setCurrentIndex(1);
+    QVERIFY(!flow->findChild<QLineEdit *>("FlowDevelopBranch")->isEnabled());
+    QVERIFY(flow->findChild<QLineEdit *>("FlowFeaturePrefix")->isEnabled());
+    flow->show();
+    QCoreApplication::processEvents();
+    if (!shots.isEmpty()) QVERIFY(flow->grab().save(QDir(shots).filePath("git-flow.png")));
+    flow->close();
+    // The offscreen platform leaves no active window after a modal dialog
+    // closes. Restore the parent activation before invoking a user command.
+    window->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    // The Commit focus command must leave a historical selection and open the
+    // working-tree composer, not focus an invisible old editor.
+    window->findChild<QAction *>("command.focusCommit")->trigger();
+    QTRY_VERIFY(view->commits().isEmpty());
+    auto composer = view->findChild<QTextEdit *>("MessageEditor");
+    QTRY_VERIFY(composer->isVisible());
+    QTRY_VERIFY2(composer->hasFocus(), qPrintable(QString("focus=%1/%2, active=%3")
+        .arg(QApplication::focusWidget() ? QApplication::focusWidget()->metaObject()->className() : "none")
+        .arg(QApplication::focusWidget() ? QApplication::focusWidget()->objectName() : "none")
+        .arg(QApplication::activeWindow() ? QApplication::activeWindow()->metaObject()->className() : "none")));
+    view->findChild<QDialog *>("WorkspaceCommitDialog")->reject();
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void branchesFollowActiveRepository() {
+    Test::ScratchRepository first;
+    Test::ScratchRepository second;
+    QPointer<MainWindow> window = new MainWindow(first);
+    auto a = window->currentView();
+    auto b = window->addTab(second);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    QCOMPARE(RepoView::parentView(a->navigationWidget()), a);
+    QCOMPARE(RepoView::parentView(b->navigationWidget()), b);
+    QVERIFY(b->navigationWidget()->isVisible());
+    QVERIFY(!a->navigationWidget()->isVisible());
+    window->addTab(first);
+    QVERIFY(a->navigationWidget()->isVisible());
+    QVERIFY(!b->navigationWidget()->isVisible());
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void branchFoldersFilterAndCheckoutRealReferences() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    const auto path = repo->workdir().path();
+    auto git = [&path](const QStringList &args) {
+      if (QProcess::execute("git", QStringList{"-C", path} + args)) qFatal("Fixture Git failed");
+    };
+    git({"branch", "work/ui/sidebar"});
+    git({"branch", "bugfix/parser"});
+    git({"branch", "stash"});
+    git({"tag", "main"});
+    git({"config", "gitflow.branch.feature.prefix", "work/"});
+    git({"stash", "push", "-u", "-m", "Navigation fixture"});
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, false);
+    auto tree = view->navigationWidget()->findChild<ReferenceView *>();
+    QVERIFY(tree);
+    QAbstractItemModelTester tester(tree->model(), QAbstractItemModelTester::FailureReportingMode::QtTest);
+    auto locate = [tree](const QString &name) {
+      return tree->model()->match(tree->model()->index(0, 0), ReferenceView::QualifiedNameRole,
+          name, 1, Qt::MatchFixedString | Qt::MatchRecursive).value(0);
+    };
+    auto leaf = locate("refs/heads/work/ui/sidebar");
+    QVERIFY(leaf.isValid());
+    QCOMPARE(leaf.data().toString(), QString("sidebar"));
+    QCOMPARE(leaf.parent().data().toString(), QString("ui"));
+    QCOMPARE(leaf.parent().parent().data().toString(), QString("work"));
+    QVERIFY(!leaf.parent().data(Qt::UserRole).isValid());
+    QVERIFY(!(leaf.parent().flags() & Qt::ItemIsSelectable));
+    QVERIFY(!leaf.parent().parent().data(Qt::DecorationRole).value<QIcon>().isNull());
+    QVERIFY(!leaf.data(Qt::DecorationRole).value<QIcon>().isNull());
+    auto stash = locate("refs/stash");
+    QVERIFY(stash.isValid());
+    QVERIFY(stash.parent() != locate("refs/heads/stash").parent());
+    QVERIFY(!stash.parent().data(Qt::UserRole).isValid());
+    auto field = tree->findChild<QLineEdit *>();
+    QVERIFY(field);
+    field->setText("sidebar");
+    leaf = locate("refs/heads/work/ui/sidebar");
+    QVERIFY(leaf.isValid());
+    QVERIFY(!locate("refs/heads/main").isValid());
+    field->clear();
+    leaf = locate("refs/heads/work/ui/sidebar");
+    tree->scrollTo(leaf);
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualRect(leaf).center());
+    QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualRect(leaf).center());
+    QTRY_COMPARE(repo->head().name(), QString("work/ui/sidebar"));
+    QTRY_VERIFY(!view->isLoading());
+    QVERIFY(repo->stashRef().isValid());
+    ReferenceView popup(repo, ReferenceView::AllRefs, true);
+    const auto flat = popup.model()->match(popup.model()->index(0, 0), Qt::DisplayRole,
+        "work/ui/sidebar", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+    QVERIFY(!flat.isEmpty());
+    QVERIFY(!flat.first().parent().parent().isValid());
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void openingRepositoryKeepsNavigationInBothPerspectives() {
+    const auto previous = Settings::instance()->value(Setting::Id::AutoHideRepoSiderbar);
+    struct Restore {
+      QVariant value;
+      ~Restore() { Settings::instance()->setValue(Setting::Id::AutoHideRepoSiderbar, value); }
+    } restore{previous};
+    // Older versions defaulted this option to true. It must no longer hide
+    // the shared repository AND branch navigation when a repository opens.
+    Settings::instance()->setValue(Setting::Id::AutoHideRepoSiderbar, true);
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto repositories = window->findChild<QTreeView *>("RepositoriesTree");
+    auto outer = qobject_cast<QSplitter *>(window->centralWidget());
+    for (auto layout : {RepoView::WorkingTreeLayout, RepoView::HistoryLayout}) {
+      view->setWorkspaceLayout(layout);
+      window->resetPerspective();
+      const auto open = repositories->model()->index(0, 0);
+      repositories->expand(open);
+      const auto item = repositories->model()->index(0, 0, open);
+      QVERIFY(item.isValid());
+      repositories->scrollTo(item);
+      QTest::mouseClick(repositories->viewport(), Qt::LeftButton, Qt::NoModifier,
+                        repositories->visualRect(item).center());
+      QTest::mouseDClick(repositories->viewport(), Qt::LeftButton, Qt::NoModifier,
+                         repositories->visualRect(item).center());
+      QCoreApplication::processEvents();
+      QVERIFY2(window->isSideBarVisible() && outer->sizes().first() > 0,
+               "Opening a repository hid both repository and branch navigation");
+      QVERIFY(repositories->isVisible());
+      QVERIFY(view->navigationWidget()->isVisible());
+    }
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void navigationRecoversLegacyCollapseAndPersistsExplicitChoices() {
+    struct Restore {
+      QVariantMap values;
+      ~Restore() {
+        for (auto it = values.cbegin(); it != values.cend(); ++it) {
+          if (it.value().isValid()) QSettings().setValue(it.key(), it.value());
+          else QSettings().remove(it.key());
+        }
+      }
+    } restore;
+    for (const auto &key : {"workspace/layout", "sidebar",
+         "workspace/0/outerSplitter", "workspace/0/navigationVisible",
+         "workspace/1/outerSplitter", "workspace/1/navigationVisible"})
+      restore.values.insert(key, QSettings().value(key));
+    Test::ScratchRepository repo;
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto outer = qobject_cast<QSplitter *>(window->centralWidget());
+    outer->setSizes({0, 1600});
+    const auto collapsed = outer->saveState();
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    for (int layout : {0, 1}) {
+      auto key = QString("workspace/%1/").arg(layout);
+      QSettings().setValue(key + "outerSplitter", collapsed);
+      QSettings().remove(key + "navigationVisible");
+    }
+    QSettings().setValue("sidebar", false);
+    window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    outer = qobject_cast<QSplitter *>(window->centralWidget());
+    auto navigation = window->findChild<QSplitter *>("RepositoryNavigation");
+    auto toggle = window->findChild<QAction *>("command.toggleNavigation");
+    QVERIFY(toggle);
+    for (const auto &command : {"command.history", "command.main"}) {
+      window->findChild<QAction *>(command)->trigger();
+      QTRY_VERIFY(outer->sizes().first() >= 190);
+      QVERIFY(window->isSideBarVisible());
+      QVERIFY(toggle->isChecked());
+      QVERIFY(navigation->isVisible());
+      QVERIFY(view->navigationWidget()->isVisible());
+    }
+    // Deliberate hiding remains available and belongs to its perspective.
+    toggle->trigger();
+    QVERIFY(!window->isSideBarVisible());
+    QCOMPARE(outer->sizes().first(), 0);
+    window->findChild<QAction *>("command.history")->trigger();
+    QVERIFY(window->isSideBarVisible());
+    QVERIFY(toggle->isChecked());
+    window->findChild<QAction *>("command.main")->trigger();
+    QVERIFY(!window->isSideBarVisible());
+    QVERIFY(!toggle->isChecked());
+    // The existing keyboard focus command is also a recovery route.
+    window->findChild<QAction *>("command.focusRepositories")->trigger();
+    QVERIFY(window->isSideBarVisible());
+    QVERIFY(toggle->isChecked());
+    view->focusPanel(RepoView::ChangesPanel);
+    window->setPanelMaximized(true);
+    QVERIFY(!navigation->isVisible());
+    window->findChild<QAction *>("command.history")->trigger();
+    QVERIFY(!window->isPanelMaximized());
+    QVERIFY(navigation->isVisible());
+    QVERIFY(window->isSideBarVisible());
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    QVERIFY(window->isSideBarVisible());
+    QVERIFY(window->currentView()->navigationWidget()->isVisible());
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void commitDialogUsesNativeStagedContentAndRetainsDraft() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto message = view->findChild<QTextEdit *>("MessageEditor");
+    QVERIFY(message && !message->isVisible());
+    const auto headBefore = repo->head().target().id();
+    auto repositories = window->findChild<QTreeView *>("RepositoriesTree");
+    QVERIFY(repositories->isRowHidden(2, QModelIndex()));
+    QVERIFY(!window->findChild<TabWidget *>()->tabBar()->isVisible());
+    view->commit();
+    auto dialog = view->findChild<QDialog *>("WorkspaceCommitDialog");
+    QTRY_VERIFY(dialog && dialog->isVisible());
+    QTRY_VERIFY(!view->isLoading());
+    QCOMPARE(message->window(), dialog);
+    auto files = dialog->findChild<TreeView *>("CommitFiles");
+    QVERIFY(files && files->model()->rowCount() > 0);
+    message->setPlainText("Commit staged content from dialog");
+    dialog->findChild<QPushButton *>("CancelCommit")->click();
+    QVERIFY(!dialog->isVisible());
+    QCOMPARE(repo->head().target().id(), headBefore);
+    QCOMPARE(repo->index().isStaged("sample.cpp"), git::Index::PartiallyStaged);
+    view->commit();
+    QTRY_VERIFY(dialog->isVisible());
+    QCOMPARE(message->toPlainText(), QString("Commit staged content from dialog"));
+    QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) QVERIFY(dialog->grab().save(QDir(shots).filePath("commit-dialog.png")));
+    auto submit = dialog->findChild<QPushButton *>("SubmitCommit");
+    QVERIFY(submit && submit->isEnabled());
+    submit->click();
+    QTRY_VERIFY(!dialog->isVisible());
+    QTRY_VERIFY(repo->head().target().id() != headBefore);
+    QCOMPARE(repo->head().target().message().trimmed(), QString("Commit staged content from dialog"));
+    QProcess process;
+    process.start("git", {"-C", repo->workdir().path(), "show", "HEAD:sample.cpp"});
+    QVERIFY(process.waitForFinished());
+    const auto committed = process.readAllStandardOutput();
+    QVERIFY(committed.contains("return 1"));
+    QVERIFY(!committed.contains("return 2"));
+    QFile working(repo->workdir().filePath("sample.cpp"));
+    QVERIFY(working.open(QIODevice::ReadOnly));
+    QVERIFY(working.readAll().contains("return 2"));
+    QCoreApplication::processEvents();
+    QVERIFY(!dialog->isVisible());
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void fileFiltersKeepPresentationSeparateFromStaging() {
+    const QStringList keys{"recursive", "showUnchanged", "showUnversioned", "showIgnored", "showAssumed", "showSkipped"};
+    struct Restore {
+      QVariantMap values;
+      ~Restore() {
+        for (auto it = values.cbegin(); it != values.cend(); ++it) {
+          if (it.value().isValid()) QSettings().setValue(it.key(), it.value());
+          else QSettings().remove(it.key());
+        }
+      }
+    } restore;
+    for (const auto &key : keys) {
+      restore.values.insert("files/" + key, QSettings().value("files/" + key));
+      QSettings().remove("files/" + key);
+    }
+    Test::ScratchRepository repo;
+    prepare(repo);
+    const auto dir = repo->workdir().path();
+    auto git = [&dir](const QStringList &args) {
+      QProcess process;
+      process.start("git", QStringList{"-C", dir} + args);
+      if (!process.waitForFinished(10000) || process.exitCode() != 0) qFatal("Fixture git command failed");
+      return process.readAllStandardOutput();
+    };
+    auto write = [&dir](const QString &name, const QByteArray &data) {
+      const auto path = QDir(dir).filePath(name);
+      QDir().mkpath(QFileInfo(path).path());
+      QFile file(path);
+      if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size()) qFatal("Fixture write failed");
+    };
+    write(".gitignore", "ignored/\n");
+    for (const auto &name : {"clean.txt", "nested/clean.txt", "assumed.txt", "skipped.txt"}) write(name, "original\n");
+    git({"add", ".gitignore", "clean.txt", "nested/clean.txt", "assumed.txt", "skipped.txt"});
+    git({"commit", "-m", "Inventory files"});
+    write("ignored/a.txt", "ignored contents\n");
+    write("untracked.txt", "new file\n");
+    using Files = git::WorkingTreeFiles;
+    QVERIFY(Files::setFlag(dir, {"assumed.txt"}, Files::AssumeUnchanged, true).isEmpty());
+    QVERIFY(Files::setFlag(dir, {"skipped.txt"}, Files::SkipWorktree, true).isEmpty());
+    write("assumed.txt", "assumed edit\n");
+    QVERIFY(QFile::remove(QDir(dir).filePath("skipped.txt")));
+    const auto stagedBefore = git({"ls-files", "--stage", "-z"});
+    Settings::instance()->setValue(Setting::Id::ShowChangedFilesAsList, true);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto widget = view->findChild<DoubleTreeWidget *>();
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    auto locate = [tree](const QString &name) {
+      return tree->model()->match(tree->model()->index(0, 0), Qt::EditRole, name,
+                                  1, Qt::MatchFixedString | Qt::MatchRecursive).value(0);
+    };
+    auto trigger = [window](const QString &key) {
+      auto action = window->findChild<QAction *>("files." + key);
+      if (!action) qFatal("Missing file filter action");
+      action->trigger();
+    };
+    QVERIFY(!locate("clean.txt").isValid());
+    QVERIFY(locate("untracked.txt").isValid());
+    trigger("showUnchanged");
+    QTRY_VERIFY(locate("clean.txt").isValid());
+    QVERIFY(!locate("clean.txt").data(Qt::CheckStateRole).isValid());
+    QVERIFY(!locate("assumed.txt").isValid());
+    QVERIFY(!locate("skipped.txt").isValid());
+    trigger("showIgnored");
+    QTRY_VERIFY(locate("ignored/a.txt").isValid());
+    auto ignored = locate("ignored/a.txt");
+    QVERIFY(!ignored.data(Qt::CheckStateRole).isValid());
+    QVERIFY(!tree->model()->setData(ignored, Qt::Checked, Qt::CheckStateRole));
+    tree->setCurrentIndex(ignored);
+    widget->stageSelection(true);
+    QCOMPARE(git({"ls-files", "--stage", "-z"}), stagedBefore);
+    trigger("showAssumed");
+    trigger("showSkipped");
+    QTRY_VERIFY(locate("assumed.txt").isValid());
+    QTRY_VERIFY(locate("skipped.txt").isValid());
+    trigger("showUnversioned");
+    QTRY_VERIFY(!locate("untracked.txt").isValid());
+    QVERIFY(view->diff().indexOf("untracked.txt") >= 0);
+    QCOMPARE(git({"ls-files", "--stage", "-z"}), stagedBefore);
+    trigger("recursive");
+    QTRY_VERIFY(!locate("nested/clean.txt").isValid());
+    QVERIFY(locate("clean.txt").isValid());
+    trigger("recursive");
+    QTRY_VERIFY(locate("nested/clean.txt").isValid());
+    QTRY_VERIFY(widget->findChild<QLabel *>("FileInventoryNotice")->isHidden());
+    for (auto perspective : {RepoView::WorkingTreeLayout, RepoView::HistoryLayout}) {
+      view->setWorkspaceLayout(perspective);
+      window->resetPerspective();
+      QTest::qWait(50);
+      QVERIFY(!view->findChild<QTextEdit *>("MessageEditor")->isVisible());
+      QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+      if (!shots.isEmpty()) QVERIFY(window->grab().save(QDir(shots).filePath(perspective == RepoView::WorkingTreeLayout ?
+                                                       "file-filters-main.png" : "file-filters-history.png")));
+    }
+    FileContextMenu menu(view, {"assumed.txt"});
+    auto assumed = menu.findChild<QAction *>("file.assumeUnchanged");
+    QVERIFY(assumed && assumed->isEnabled() && assumed->isChecked());
+    assumed->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(view->diff().indexOf("assumed.txt") >= 0, 15000);
+    QVERIFY(!repo->index().assumeUnchanged("assumed.txt"));
+    QCOMPARE(git({"ls-files", "--stage", "-z"}), stagedBefore);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void iconsFollowPaletteAndScale() {
+    const auto saved = QApplication::palette();
+    struct RestorePalette {
+      QPalette palette;
+      ~RestorePalette() { QApplication::setPalette(palette); }
+    } restore{saved};
+    auto icon = Icons::get("git-branch");
+    QVERIFY(!icon.isNull());
+    for (const QColor foreground : {QColor(30, 30, 30), QColor(225, 225, 225)}) {
+      auto palette = saved;
+      palette.setColor(QPalette::Active, QPalette::WindowText, foreground);
+      palette.setColor(QPalette::Disabled, QPalette::WindowText, QColor(110, 110, 110));
+      palette.setColor(QPalette::Active, QPalette::HighlightedText, QColor(250, 250, 250));
+      QApplication::setPalette(palette);
+      const QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+      if (!shots.isEmpty()) {
+        const auto names = QDir(":/lucide").entryList({"*.svg"}, QDir::Files);
+        QImage sheet(980, ((names.size() + 6) / 7) * 80, QImage::Format_ARGB32);
+        sheet.fill(foreground.lightness() < 128 ? QColor(250, 250, 250) : QColor(30, 30, 30));
+        QPainter painter(&sheet);
+        painter.setPen(foreground);
+        for (int i = 0; i < names.size(); ++i) {
+          const QString name = names.at(i).chopped(4);
+          const int x = (i % 7) * 140, y = (i / 7) * 80;
+          auto sample = Icons::get(name);
+          sample.paint(&painter, QRect(x + 10, y + 12, 24, 24));
+          sample.paint(&painter, QRect(x + 44, y, 48, 48));
+          sample.paint(&painter, QRect(x + 102, y + 12, 24, 24), Qt::AlignCenter, QIcon::Disabled);
+          painter.drawText(QRect(x, y + 50, 140, 28), Qt::AlignCenter, name);
+        }
+        painter.end();
+        QDir().mkpath(shots);
+        QVERIFY(sheet.save(QDir(shots).filePath(foreground.lightness() < 128 ?
+                                                "icons-light.png" : "icons-dark.png")));
+      }
+      for (auto mode : {QIcon::Normal, QIcon::Active, QIcon::Disabled, QIcon::Selected}) {
+        QColor expected = mode == QIcon::Disabled ? QColor(110, 110, 110) :
+                          mode == QIcon::Selected ? QColor(250, 250, 250) : foreground;
+        for (qreal scale : {1.0, 1.5, 2.0}) {
+          auto pixmap = icon.pixmap(QSize(24, 24), scale, mode);
+          QCOMPARE(pixmap.size(), QSize(24 * scale, 24 * scale));
+          QCOMPARE(pixmap.devicePixelRatio(), scale);
+          auto image = pixmap.toImage().convertToFormat(QImage::Format_ARGB32);
+          int visiblePixels = 0;
+          for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+              auto pixel = image.pixelColor(x, y);
+              if (pixel.alpha() < 240) continue;
+              ++visiblePixels;
+              QVERIFY(qAbs(pixel.red() - expected.red()) <= 1);
+              QVERIFY(qAbs(pixel.green() - expected.green()) <= 1);
+              QVERIFY(qAbs(pixel.blue() - expected.blue()) <= 1);
+            }
+          }
+          QVERIFY(visiblePixels > 20);
+        }
+      }
+    }
+  }
+  void toolbarPersistsAndStagesSelectedFile() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+                                        "sample.cpp", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+    QVERIFY(!matches.isEmpty());
+    tree->setCurrentIndex(matches.first());
+    auto toolbar = window->toolBar();
+    for (auto action : toolbar->actions()) {
+      if (action->property("toolbarCommandId").isValid())
+        QVERIFY2(!action->icon().isNull(), qPrintable(action->objectName()));
+    }
+    QStringList selected{"commit", "spacer", "stage", "separator", "gitFlow"};
+    toolbar->applyCommands(selected, false);
+    QCOMPARE(toolbar->commandIds(), selected);
+    QCoreApplication::processEvents();
+    auto space = toolbar->findChild<QWidget *>("ToolbarFlexibleSpacer");
+    QVERIFY(space && space->isVisible());
+    const int oldSpaceWidth = space->width();
+    window->resize(window->width() + 200, window->height());
+    QTRY_VERIFY(space->width() >= oldSpaceWidth + 180);
+    QAction *stage = nullptr;
+    for (auto action : toolbar->actions()) {
+      if (action->property("toolbarCommandId").toString() == "stage") stage = action;
+    }
+    QVERIFY(stage && stage->isEnabled());
+    stage->trigger();
+    repo->index().read();
+    QCOMPARE(repo->index().isStaged("sample.cpp"), git::Index::Staged);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    window = new MainWindow(repo);
+    QCOMPARE(window->toolBar()->commandIds(), selected);
+    QCOMPARE(window->toolBar()->toolButtonStyle(), Qt::ToolButtonIconOnly);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void untrackedAndBinarySelectionUseAppropriateView() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QFile newFile(repo->workdir().filePath("new.txt"));
+    QVERIFY(newFile.open(QIODevice::WriteOnly));
+    newFile.write("Untracked contents\n");
+    newFile.close();
+    QImage image(16, 16, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(repo->workdir().filePath("picture.png")));
+    QSettings().setValue("workspace/diffMode", 2);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    auto side = view->findChild<SideBySideDiff *>();
+    auto select = [tree](const QString &name) {
+      auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+                                          name, 1, Qt::MatchFixedString | Qt::MatchRecursive);
+      QVERIFY(!matches.isEmpty());
+      tree->setCurrentIndex(matches.first());
+    };
+    select("new.txt");
+    QTRY_VERIFY(side->isVisible());
+    QTRY_VERIFY(side->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("Untracked contents"));
+    select("picture.png");
+    auto unified = view->findChild<DiffView *>();
+    QTRY_VERIFY(unified->isVisible());
+    QVERIFY(!view->findChild<QAction *>("IgnoreWhitespace")->isEnabled());
+    QCOMPARE(QSettings().value("workspace/diffMode").toInt(), 2);
+    select("sample.cpp");
+    QTRY_VERIFY(side->isVisible());
+    QVERIFY(view->findChild<QAction *>("IgnoreWhitespace")->isEnabled());
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void conflictResolutionIsAccessibleFromSideBySideDefault() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QString path = repo->workdir().path();
+    QCOMPARE(QProcess::execute("git", {"-C", path, "commit", "-am", "Ours"}), 0);
+    QCOMPARE(QProcess::execute("git", {"-C", path, "checkout", "feature/workspace"}), 0);
+    QFile file(repo->workdir().filePath("sample.cpp"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("// Workspace\nint main() {\n  return 3;\n}\n");
+    file.close();
+    QCOMPARE(QProcess::execute("git", {"-C", path, "commit", "-am", "Theirs"}), 0);
+    QCOMPARE(QProcess::execute("git", {"-C", path, "merge", "main"}), 1);
+    QSettings().setValue("workspace/diffMode", 2);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    tree->setCurrentIndex(tree->model()->index(0, 0));
+    auto unified = view->findChild<DiffView *>();
+    QTRY_VERIFY(unified->isVisible());
+    auto solverVisible = [unified] {
+      auto button = unified->findChild<QToolButton *>("ConflictTheirs");
+      return button && button->isVisible();
+    };
+    QTRY_VERIFY(solverVisible());
+    QCOMPARE(QSettings().value("workspace/diffMode").toInt(), 2);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void flowRecoveryUsesJournalWhileDetached() {
+    if (git::GitFlow::version().isEmpty()) QSKIP("Run scripts/setup-git-flow.sh first");
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QString path = repo->workdir().path();
+    auto command = [&path](const QStringList &args) {
+      QStringList all{"-C", path};
+      all << args;
+      return QProcess::execute("git", all);
+    };
+    QCOMPARE(command({"commit", "-am", "Clean fixture"}), 0);
+    git::GitFlow flow(path);
+    git::GitFlow::Configuration naming;
+    naming.featurePrefix = "topics/";
+    QVERIFY(runFlow(flow, git::GitFlow::initializeArguments(false, "main", "develop", naming)));
+    QVERIFY(runFlow(flow, git::GitFlow::operationArguments("feature", "start", "ui/recovery", {})));
+    QFile file(repo->workdir().filePath("sample.cpp"));
+    QVERIFY(file.open(QIODevice::WriteOnly)); file.write("topic\n"); file.close();
+    QCOMPARE(command({"commit", "-am", "Topic"}), 0);
+    QCOMPARE(command({"checkout", "develop"}), 0);
+    QVERIFY(file.open(QIODevice::WriteOnly)); file.write("parent\n"); file.close();
+    QCOMPARE(command({"commit", "-am", "Parent"}), 0);
+    QCOMPARE(command({"checkout", "topics/ui/recovery"}), 0);
+    git::GitFlow::Options options;
+    options.rebase = true;
+    QVERIFY(!runFlow(flow, git::GitFlow::operationArguments("feature", "update", "ui/recovery", options)));
+    QVERIFY(flow.currentBranch().isEmpty());
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    QPointer<GitFlowDialog> dialog = new GitFlowDialog(view);
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    QVERIFY(dialog->findChild<QWidget *>("FlowRecovery")->isVisible());
+    QVERIFY(!dialog->findChild<QWidget *>("FlowControls")->isVisible());
+    QVERIFY(dialog->findChild<QLabel *>("FlowRecoveryStatus")->text().contains("topics/ui/recovery"));
+    QVERIFY(dialog->findChild<QLabel *>("FlowRecoveryStatus")->text().contains("develop → topics/ui/recovery"));
+    QVERIFY(dialog->findChild<QLabel *>("FlowStatus")->text().contains("detached HEAD"));
+    dialog->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    dialog = new GitFlowDialog(view);
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    auto button = dialog->findChild<QPushButton *>("ContinueGitFlow");
+    QVERIFY(button->isEnabled());
+    QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) QVERIFY(dialog->grab().save(QDir(shots).filePath("git-flow-recovery.png")));
+    QVERIFY(file.open(QIODevice::WriteOnly)); file.write("resolved\n"); file.close();
+    QCOMPARE(command({"add", "sample.cpp"}), 0);
+    auto engine = dialog->findChild<git::GitFlow *>();
+    QVERIFY(engine);
+    QSignalSpy finished(engine, &git::GitFlow::finished);
+    QTest::mouseClick(button, Qt::LeftButton);
+    QVERIFY(finished.wait(30000));
+    QVERIFY(finished.first().first().toBool());
+    QCOMPARE(flow.currentBranch(), "topics/ui/recovery");
+    QVERIFY(!flow.recovery().active);
+    QVERIFY(!dialog->findChild<QWidget *>("FlowRecovery")->isVisible());
+    dialog->close();
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void flowSupportStartsFromSelectedTag() {
+    if (git::GitFlow::version().isEmpty()) QSKIP("Run scripts/setup-git-flow.sh first");
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QString path = repo->workdir().path();
+    QCOMPARE(QProcess::execute("git", {"-C", path, "commit", "-am", "Clean fixture"}), 0);
+    QCOMPARE(QProcess::execute("git", {"-C", path, "tag", "old-release", "HEAD~2"}), 0);
+    git::GitFlow flow(path);
+    git::GitFlow::Configuration naming;
+    naming.supportPrefix = "maintenance/";
+    QVERIFY(runFlow(flow, git::GitFlow::initializeArguments(false, "main", "develop", naming)));
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, false);
+    QPointer<GitFlowDialog> dialog = new GitFlowDialog(view);
+    dialog->selectOperation("support", "start");
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    auto operations = dialog->findChild<QComboBox *>("FlowOperation");
+    auto model = qobject_cast<QStandardItemModel *>(operations->model());
+    QVERIFY(model && !model->item(operations->findData("finish"))->isEnabled());
+    dialog->findChild<QComboBox *>("FlowBranchName")->setEditText("1.x");
+    auto start = dialog->findChild<QComboBox *>("FlowStartPoint");
+    int tag = start->findData("refs/tags/old-release");
+    QVERIFY(tag >= 0);
+    start->setCurrentIndex(tag);
+    auto engine = dialog->findChild<git::GitFlow *>();
+    QSignalSpy finished(engine, &git::GitFlow::finished);
+    QTest::mouseClick(dialog->findChild<QPushButton *>("RunGitFlow"), Qt::LeftButton);
+    QVERIFY(finished.wait(30000));
+    QVERIFY(finished.first().first().toBool());
+    QCOMPARE(flow.currentBranch(), "maintenance/1.x");
+    auto expected = repo->lookupRef("refs/tags/old-release").target().id();
+    QCOMPARE(repo->head().target().id(), expected);
+    dialog->close();
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void flowDialogSelectsCurrentTopicBranch() {
+    if (git::GitFlow::version().isEmpty()) QSKIP("Run scripts/setup-git-flow.sh first");
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QString path = repo->workdir().path();
+    QCOMPARE(QProcess::execute("git", {"-C", path, "commit", "-am", "Clean fixture"}), 0);
+    git::GitFlow flow(path);
+    git::GitFlow::Configuration naming;
+    naming.featurePrefix = "personal_";
+    QVERIFY(runFlow(flow, git::GitFlow::initializeArguments(false, "main", "develop", naming)));
+    QCOMPARE(QProcess::execute("git", {"-C", path, "branch", "personal_aaa", "develop"}), 0);
+    QVERIFY(runFlow(flow, git::GitFlow::operationArguments("feature", "start", "z-current", {})));
+    QCOMPARE(flow.currentName("feature"), "z-current");
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, false);
+    QPointer<GitFlowDialog> dialog = new GitFlowDialog(view);
+    dialog->selectOperation("feature", "finish");
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    auto name = dialog->findChild<QComboBox *>("FlowBranchName");
+    QCOMPARE(name->currentText(), "z-current");
+    QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) QVERIFY(dialog->grab().save(QDir(shots).filePath("git-flow-operations.png")));
+    name->setCurrentText("aaa");
+    auto operations = dialog->findChild<QComboBox *>("FlowOperation");
+    operations->setCurrentIndex(operations->findData("update"));
+    QCOMPARE(name->currentText(), "aaa");
+    dialog->close();
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+};
+TEST_MAIN(TestWorkspace)
+#include "Workspace.moc"

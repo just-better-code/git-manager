@@ -10,6 +10,7 @@
 #include "RepoView.h"
 #include "BlameEditor.h"
 #include "CommitList.h"
+#include "CommitEditor.h"
 #include "CommitToolBar.h"
 #include "DetailView.h"
 #include "EditorWindow.h"
@@ -60,10 +61,13 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QShortcut>
-#include <QTimeLine>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QVBoxLayout>
+#include <QApplication>
+#include <QAbstractItemView>
+#include <QPlainTextEdit>
+#include <QTextEdit>
 #include <QtConcurrent>
 
 #if defined(Q_OS_WIN)
@@ -73,7 +77,6 @@
 
 namespace {
 
-const QString kSplitterKey = "reposplitter";
 const QString kMsgFmt = "%1 - <span style='color: gray'>%2</span>";
 
 QString msg(const git::Commit &commit) {
@@ -223,24 +226,29 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
   sidebarLayout->setSpacing(0);
 
   QWidget *header = new QWidget(mSideBar);
+  mNavigation = header;
+  header->setObjectName("BranchesPanel");
+  header->setProperty("repositoryView", QVariant::fromValue(static_cast<QObject *>(this)));
   QVBoxLayout *headerLayout = new QVBoxLayout(header);
   headerLayout->setContentsMargins(4, 4, 4, 4);
   headerLayout->setSpacing(4);
-  sidebarLayout->addWidget(header);
-
-  // Hide references when commit list is filtered.
-  connect(searchField, &QLineEdit::textChanged, header,
-          [header](const QString &text) {
-            header->setVisible(text.simplified().isEmpty());
-          });
 
   // Create header tool bar.
-  CommitToolBar *commitToolBar = new CommitToolBar(header);
-  headerLayout->addWidget(commitToolBar);
+  auto graphHeader = new QWidget(mSideBar);
+  graphHeader->setObjectName("JournalHeader");
+  auto graphHeaderLayout = new QHBoxLayout(graphHeader);
+  graphHeaderLayout->setContentsMargins(0, 0, 0, 0);
+  graphHeaderLayout->setSpacing(8);
+  auto graphTitle = new QLabel(tr("Journal / Commit Graph"), graphHeader);
+  graphHeaderLayout->addWidget(graphTitle);
+  CommitToolBar *commitToolBar = new CommitToolBar(graphHeader);
+  graphHeaderLayout->addWidget(commitToolBar, 1);
+  sidebarLayout->addWidget(graphHeader);
 
   // Create reference list.
   mRefs = new ReferenceWidget(repo, ReferenceView::AllRefs, header);
   headerLayout->addWidget(mRefs);
+  mRefs->setPersistent(true);
 
   connect(mRefs, &ReferenceWidget::referenceChanged, menuBar,
           &MenuBar::updateBranch);
@@ -262,7 +270,11 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
   headerLayout->addWidget(mPathspec);
 
   // Create commit list.
+  if (!Settings::instance()->value(Setting::Id::ShowCommitsInCompactMode).isValid())
+    Settings::instance()->setValue(Setting::Id::ShowCommitsInCompactMode, true);
   mCommits = new CommitList(mIndex, mSideBar);
+  mSideBar->setObjectName("JournalPanel");
+  mCommits->setObjectName("CommitGraph");
   sidebarLayout->addWidget(mCommits);
 
   connect(commitToolBar, &CommitToolBar::settingsChanged, mCommits,
@@ -290,11 +302,18 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
           [this, searchField] { mCommits->setFilter(searchField->text()); });
 
   mDetails = new DetailView(repo, this);
+  mDetails->setObjectName("FilesAndCommitPanel");
+  connect(mCommits, &CommitList::statusChanged, mDetails,
+          &DetailView::updateCommitDialog);
+  connect(mDetails->findChild<QDialog *>("WorkspaceCommitDialog"), &QDialog::finished,
+          this, [this] { mFocusCommitRequested = false; });
+  mChanges = mDetails->findChild<DoubleTreeWidget *>()->filePanel();
+  mDetails->findChild<DoubleTreeWidget *>()->setObjectName("FilesPanel");
 
   // Respond to diff/tree mode change.
   connect(mDetails, &DetailView::viewModeChanged, this,
           [this](ViewMode mode, bool spontaneous) {
-            Q_UNUSED(mode)
+            mChanges->setVisible(mode == DoubleTree);
 
             // Update interface.
             this->toolBar()->updateView();
@@ -383,14 +402,15 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
           &RepositoryWatcher::cancelPendingNotification);
 
   mDetailSplitter = new QSplitter(Qt::Horizontal, this);
+  mDetailSplitter->setObjectName("WorkspaceDetailsSplitter");
   mDetailSplitter->setChildrenCollapsible(false);
-  mDetailSplitter->setHandleWidth(0);
+  mDetailSplitter->setHandleWidth(5);
   mDetailSplitter->addWidget(mSideBar);
   mDetailSplitter->addWidget(mDetails);
   mDetailSplitter->setStretchFactor(0, 1);
-  mDetailSplitter->setStretchFactor(1, 3);
+  mDetailSplitter->setStretchFactor(1, 1);
   connect(mDetailSplitter, &QSplitter::splitterMoved, this, [this] {
-    QSettings().setValue(kSplitterKey, mDetailSplitter->saveState());
+    saveWorkspaceState();
   });
 
   // Create log.
@@ -398,6 +418,7 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
   connect(mLogRoot, &LogEntry::errorInserted, this, &RepoView::suspendLogTimer);
 
   mLogView = new LogView(mLogRoot, this);
+  mLogView->setObjectName("OutputPanel");
   connect(mLogView, &LogView::linkActivated, this, &RepoView::visitLink);
   connect(mLogView, &LogView::operationCanceled, this,
           &RepoView::cancelRemoteTransfer);
@@ -430,16 +451,21 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
           &RepoView::startLogTimer);
 
   addWidget(mDetailSplitter);
+  addWidget(mChanges);
   addWidget(mLogView);
   setCollapsible(0, false);
   setStretchFactor(0, 1);
   setSizes({1, 0});
 
   connect(this, &QSplitter::splitterMoved,
-          [this] { mIsLogVisible = (sizes().last() > 0); });
+          this, [this] {
+    mIsLogVisible = (sizes().last() > 0);
+    saveWorkspaceState();
+  });
 
   // Restore splitter state.
-  mDetailSplitter->restoreState(QSettings().value(kSplitterKey).toByteArray());
+  setWorkspaceLayout(static_cast<WorkspaceLayout>(
+      QSettings().value("workspace/layout", int(WorkingTreeLayout)).toInt()));
 
   // Connect automatic fetch timer.
   connect(&mFetchTimer, &QTimer::timeout, this,
@@ -452,14 +478,134 @@ void RepoView::diffSelected(const git::Diff diff, const QString &file,
   mHistory->update(diff.isValid() ? location() : Location(),
                    spontaneous); // TODO: why this changes diff?
   mDetails->setDiff(diff2, file, mPathspec->pathspec());
+  if (mFocusCommitRequested && commits().isEmpty()) {
+    mFocusCommitRequested = false;
+    mDetails->focusCommitEditor();
+  }
 }
 
 RepoView::~RepoView() {
+  setProperty("closing", true);
+  if (auto focus = QApplication::focusWidget(); focus && isAncestorOf(focus)) focus->clearFocus();
   // Work around crash caused by clearing focus from the commit list
   // when it's destroyed. If it gets destroyed after the detail view
   // then the focus change may trigger the menu bar to query the mode
   // index from the already destroyed detail view.
   mCommits->clearFocus();
+  delete mNavigation.data();
+}
+
+void RepoView::setWorkspaceLayout(WorkspaceLayout layout) {
+  if (auto main = qobject_cast<MainWindow *>(window())) main->setPanelMaximized(false);
+  emit workspaceLayoutAboutToChange();
+  saveWorkspaceState();
+  mWorkspaceReady = false;
+  mWorkspaceLayout = layout == HistoryLayout ? HistoryLayout : WorkingTreeLayout;
+  setHandleWidth(5);
+  mSideBar->show();
+  mDetails->show();
+  mChanges->setVisible(viewMode() == DoubleTree);
+  if (mWorkspaceLayout == HistoryLayout) {
+    mDetailSplitter->insertWidget(0, mSideBar);
+    mDetailSplitter->insertWidget(1, mDetails);
+    mDetailSplitter->setSizes({800, 440});
+    insertWidget(1, mChanges);
+    setSizes({560, 300, 0});
+  } else {
+    mDetailSplitter->insertWidget(0, mDetails);
+    insertWidget(1, mChanges);
+    insertWidget(2, mSideBar);
+    setSizes({310, 330, 170, 0});
+    mDetailSplitter->setSizes({1});
+  }
+  setChildrenCollapsible(false);
+  setCollapsible(count() - 1, true); // operation log is optional
+  for (int i = 0; i < count(); ++i)
+    setStretchFactor(i, i + 1 == count() ? 0 : 1);
+  auto saved = QSettings().value(QString("workspace/%1/splitter").arg(int(mWorkspaceLayout))).toByteArray();
+  if (!saved.isEmpty()) restoreState(saved);
+  auto detail = QSettings().value(QString("workspace/%1/detailSplitter").arg(int(mWorkspaceLayout))).toByteArray();
+  if (!detail.isEmpty()) mDetailSplitter->restoreState(detail);
+  mIsLogVisible = sizes().last() > 0;
+  mWorkspaceReady = true;
+  QSettings().setValue("workspace/layout", int(mWorkspaceLayout));
+  emit workspaceLayoutChanged();
+}
+
+void RepoView::saveWorkspaceState() const {
+  if (!mWorkspaceReady) return;
+  auto main = qobject_cast<MainWindow *>(window());
+  if (main && main->isPanelMaximized()) return;
+  QSettings settings;
+  auto key = QString("workspace/%1/").arg(int(mWorkspaceLayout));
+  settings.setValue(key + "splitter", saveState());
+  settings.setValue(key + "detailSplitter", mDetailSplitter->saveState());
+}
+
+void RepoView::resetWorkspaceLayout() {
+  if (auto main = qobject_cast<MainWindow *>(window())) main->setPanelMaximized(false);
+  QSettings settings;
+  auto key = QString("workspace/%1/").arg(int(mWorkspaceLayout));
+  settings.remove(key + "splitter");
+  settings.remove(key + "detailSplitter");
+  mWorkspaceReady = false; // Do not overwrite the reset with the old geometry.
+  setWorkspaceLayout(mWorkspaceLayout);
+}
+
+QWidget *RepoView::panelWidget(WorkspacePanel panel) const {
+  switch (panel) {
+    case BranchesPanel: return mNavigation;
+    case FilesPanel: return mDetails->findChild<DoubleTreeWidget *>();
+    case ChangesPanel: return mChanges;
+    case JournalPanel: return mSideBar;
+    case CommitPanel: return mDetails->findChild<CommitEditor *>();
+    case OutputPanel: return mLogView;
+  }
+  return nullptr;
+}
+
+void RepoView::focusPanel(WorkspacePanel panel) {
+  auto main = qobject_cast<MainWindow *>(window());
+  if (main) {
+    main->setPanelMaximized(false);
+    if (panel == BranchesPanel) main->setSideBarVisible(true);
+  }
+  if (panel == OutputPanel) {
+    setLogVisible(true);
+    mLogTimer.stop();
+  }
+  if (panel == FilesPanel || panel == ChangesPanel) setViewMode(DoubleTree);
+  if (panel == CommitPanel) {
+    mFocusCommitRequested = !commits().isEmpty();
+    if (!mCommits->selectRange("status", QString(), true)) mFocusCommitRequested = false;
+    mDetails->focusCommitEditor();
+    return;
+  }
+  auto root = panelWidget(panel);
+  if (!root) return;
+  if (main) main->revealPanel(root);
+  if (root->focusPolicy() != Qt::NoFocus) {
+    root->setFocus(Qt::ShortcutFocusReason);
+    return;
+  }
+  for (auto child : root->findChildren<QWidget *>()) {
+    if (child->isVisible() && child->isEnabled() &&
+        (qobject_cast<QAbstractItemView *>(child) || qobject_cast<QPlainTextEdit *>(child) ||
+         qobject_cast<TextEditor *>(child))) {
+      child->setFocus(Qt::ShortcutFocusReason);
+      return;
+    }
+  }
+}
+
+void RepoView::navigateChange(bool previous) {
+  if (auto files = mDetails->findChild<DoubleTreeWidget *>())
+    files->navigateChange(previous);
+}
+
+void RepoView::stageSelection(bool staged) {
+  if (auto files = mDetails->findChild<DoubleTreeWidget *>())
+    files->stageSelection(staged);
 }
 
 void RepoView::clean(const QStringList &untracked) {
@@ -490,7 +636,7 @@ void RepoView::selectHead() { mRefs->select(mRepo.head()); }
 
 void RepoView::selectFirstCommit() { mCommits->selectFirstCommit(); }
 
-void RepoView::commit(bool force) { mDetails->commit(force); }
+void RepoView::commit(bool force) { Q_UNUSED(force) focusPanel(CommitPanel); }
 
 bool RepoView::isCommitEnabled() const { return mDetails->isCommitEnabled(); }
 
@@ -534,6 +680,15 @@ QList<git::Commit> RepoView::commits() const {
 }
 
 git::Diff RepoView::diff() const { return mCommits->selectedDiff(); }
+
+git::Diff RepoView::workingTreeDiff() const {
+  auto diff = mCommits->status();
+  if (diff.isValid() || mCommits->isLoading()) return diff;
+  // Native status deliberately returns an invalid Diff for a clean worktree.
+  // The composer still needs a real index-backed diff for message-only amend.
+  const auto index = mRepo.index();
+  return mRepo.stagedDiff(index);
+}
 
 git::Tree RepoView::tree() const {
   QList<git::Commit> commits = mCommits->selectedCommits();
@@ -872,31 +1027,26 @@ void RepoView::cancelIndexing() {
 bool RepoView::isLogVisible() const { return mIsLogVisible; }
 
 void RepoView::setLogVisible(bool visible) {
-  if (visible == mIsLogVisible)
-    return;
-
+  if (auto main = qobject_cast<MainWindow *>(window())) main->setPanelMaximized(false);
+  mLogTimer.stop();
+  if (visible == mIsLogVisible) return;
   mIsLogVisible = visible;
-
-  // Update interface.
+  auto parts = sizes();
+  if (parts.isEmpty()) return;
+  if (visible) {
+    int available = 0;
+    for (int i = 0; i + 1 < parts.size(); ++i) available += parts[i];
+    int height = qMin(160, available / 3);
+    for (int i = 0; i + 1 < parts.size(); ++i)
+      parts[i] = qMax(1, parts[i] * (available - height) / qMax(1, available));
+    parts.last() = height;
+  } else {
+    parts.last() = 0;
+  }
+  setSizes(parts);
+  saveWorkspaceState();
   toolBar()->updateView();
   MenuBar::instance(this)->updateView();
-
-  // Animate log view sliding in or out.
-  int pos = visible ? mLogView->sizeHint().height() : sizes().last();
-
-  QTimeLine *timeline = new QTimeLine(250, this);
-  timeline->setDirection(visible ? QTimeLine::Forward : QTimeLine::Backward);
-  timeline->setEasingCurve(QEasingCurve(QEasingCurve::Linear));
-  timeline->setUpdateInterval(20);
-
-  connect(timeline, &QTimeLine::valueChanged, this, [this, pos](qreal value) {
-    setSizes({1, static_cast<int>(pos * value)});
-  });
-
-  connect(timeline, &QTimeLine::finished,
-          [timeline] { timeline->deleteLater(); });
-
-  timeline->start();
 }
 
 LogEntry *RepoView::addLogEntry(const QString &text, const QString &title,
@@ -1821,19 +1971,19 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
 
 bool RepoView::commit(const QString &message,
                       const git::AnnotatedCommit &upstream, LogEntry *parent,
-                      bool force) {
+                      bool force, bool pushAfter) {
 
   bool fakeSignature = false;
   git::Signature signature = mRepo.defaultSignature(
       &fakeSignature, mDetails->overrideUser(), mDetails->overrideEmail());
   return commit(signature, signature, message, upstream, parent, force,
-                fakeSignature);
+                fakeSignature, pushAfter);
 }
 
 bool RepoView::commit(const git::Signature &author,
                       const git::Signature &commiter, const QString &message,
                       const git::AnnotatedCommit &upstream, LogEntry *parent,
-                      bool force, bool fakeSignature) {
+                      bool force, bool fakeSignature, bool pushAfter) {
   // Check for detached head.
   git::Reference head = mRepo.head();
   if (!force && head.isValid() && !head.isLocalBranch()) {
@@ -1851,8 +2001,9 @@ bool RepoView::commit(const git::Signature &author,
     QPushButton *accept =
         dialog->addButton(tr("Commit"), QMessageBox::AcceptRole);
     connect(accept, &QPushButton::clicked, this,
-            [this, message, upstream, parent] {
-              this->commit(message, upstream, parent, true);
+            [this, author, commiter, message, upstream, parent, fakeSignature, pushAfter] {
+              this->commit(author, commiter, message, upstream, parent, true,
+                           fakeSignature, pushAfter);
             });
 
     dialog->open();
@@ -1889,12 +2040,60 @@ bool RepoView::commit(const git::Signature &author,
     error->addEntry(LogEntry::Hint, hint3);
   }
 
-  // Automatically push if enabled.
+  pushCommittedChanges(pushAfter);
+
+  emit commitCreated();
+  return true;
+}
+
+void RepoView::pushCommittedChanges(bool requested) {
+  // An explicit Commit & Push and the automatic policy produce one transfer.
   bool enable =
       Settings::instance()->value(Setting::Id::PushAfterEachCommit).toBool();
-  if (mRepo.appConfig().value<bool>("autopush.enable", enable))
-    push(); // FIXME: Check for upstream before pushing?
+  if (requested) {
+    git::Branch head = mRepo.head();
+    // Bind a queued push to this branch, even if another repository operation
+    // is still running. The first push also establishes its upstream.
+    push(mRepo.defaultRemote(), head, QString(),
+         head.isValid() && !head.upstream().isValid());
+  } else if (mRepo.appConfig().value<bool>("autopush.enable", enable)) {
+    push();
+  }
+}
 
+bool RepoView::amendHead(const git::Reference &expectedHead,
+                         const QString &message, bool pushAfter) {
+  const auto head = mRepo.head();
+  auto entry = addLogEntry(tr("Amending last commit"), tr("Amend"));
+  if (!expectedHead.isValid() || !head.isValid() || !head.isLocalBranch() ||
+      !head.target().isValid() || !expectedHead.target().isValid() ||
+      head.qualifiedName() != expectedHead.qualifiedName() ||
+      head.target() != expectedHead.target() ||
+      mRepo.state() != GIT_REPOSITORY_STATE_NONE) {
+    entry->addEntry(LogEntry::Error,
+        tr("HEAD or the repository state changed. Reopen Amend last commit before submitting."));
+    return false;
+  }
+  if (message.trimmed().isEmpty()) {
+    entry->addEntry(LogEntry::Error, tr("A commit message is required."));
+    return false;
+  }
+
+  const auto original = expectedHead.target();
+  const auto previousAuthor = original.author();
+  const auto user = mDetails->overrideUser();
+  const auto email = mDetails->overrideEmail();
+  const auto author = mRepo.signature(user.isEmpty() ? previousAuthor.name() : user,
+                                     email.isEmpty() ? previousAuthor.email() : email,
+                                     previousAuthor.date());
+  if (!mRepo.amend(original, author, mRepo.defaultSignature(), message)) {
+    error(entry, tr("amend"));
+    return false;
+  }
+  entry->setText(msg(mRepo.head().target()));
+  pushCommittedChanges(pushAfter);
+
+  emit commitCreated();
   return true;
 }
 
@@ -2867,6 +3066,8 @@ void RepoView::selectCommit(const git::Commit &commit, const QString &file) {
 }
 
 RepoView *RepoView::parentView(const QWidget *widget) {
+  if (auto owner = qobject_cast<RepoView *>(widget->property("repositoryView").value<QObject *>()))
+    return owner;
   QWidget *parent = widget->parentWidget();
   if (!parent)
     return nullptr;
@@ -2876,8 +3077,6 @@ RepoView *RepoView::parentView(const QWidget *widget) {
 
   return parentView(parent);
 }
-
-bool RepoView::detailsMaximized() { return mMaximized; }
 
 void RepoView::showEvent(QShowEvent *event) {
   QSplitter::showEvent(event);
@@ -2903,6 +3102,9 @@ void RepoView::closeEvent(QCloseEvent *event) {
   }
 
   cancelBackgroundTasks();
+  // Inactive tabs must not overwrite the active perspective's saved geometry.
+  auto main = qobject_cast<MainWindow *>(window());
+  if (!main || main->currentView() == this) saveWorkspaceState();
   QSplitter::closeEvent(event);
 }
 
@@ -2991,67 +3193,4 @@ git::Signature RepoView::getSignature(const ContributorInfo &info) {
   return mRepo.signature(info.name, info.email);
 }
 
-bool RepoView::match(QObject *search, QObject *parent) {
-  QObjectList children = parent->children();
-  for (auto child : children) {
-    if (child == search)
-      return true;
-
-    if (match(search, child))
-      return true;
-  }
-  return false;
-}
-
-RepoView::DetailSplitterWidgets
-RepoView::detailSplitterMaximize(bool maximized,
-                                 DetailSplitterWidgets maximizeWidget) {
-  QWidget *widget = mDetailSplitter->focusWidget();
-
-  DetailSplitterWidgets newMaximized = DetailSplitterWidgets::NotDefined;
-
-  if (maximizeWidget != DetailSplitterWidgets::NotDefined)
-    newMaximized = maximizeWidget;
-
-  mMaximized = maximized;
-
-  if (mMaximized) {
-    bool found = false;
-    for (int i = 0; i < mDetailSplitter->count(); i++) {
-      QWidget *w = mDetailSplitter->widget(i);
-      if (maximizeWidget == DetailSplitterWidgets::SideBar) {
-        if (w == mSideBar) {
-          mSideBar->setVisible(true);
-          found = true;
-          continue;
-        }
-      } else if (maximizeWidget == DetailSplitterWidgets::DetailView) {
-        if (w == mDetails) {
-          mDetails->setVisible(true);
-          found = true;
-          continue;
-        }
-      } else if (!widget)
-        return DetailSplitterWidgets::NotDefined;
-      else if (w == widget || match(widget, w)) {
-        w->setVisible(true);
-        found = true;
-        if (w == mSideBar)
-          newMaximized = DetailSplitterWidgets::SideBar;
-        else if (w == mDetails)
-          newMaximized = DetailSplitterWidgets::DetailView;
-        continue;
-      }
-      w->setVisible(false);
-    }
-
-    assert(found);
-    Q_UNUSED(found)
-  } else {
-    for (int i = 0; i < mDetailSplitter->count(); i++)
-      mDetailSplitter->widget(i)->setVisible(true);
-  }
-
-  return newMaximized;
-}
 #include "RepoView.moc"

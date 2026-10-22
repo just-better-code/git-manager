@@ -37,6 +37,7 @@ public:
   int referenceTypeToIndex(ReferenceType t) const;
   int indexToReferenceType(int index) const;
   void setCommit(const git::Commit &commit);
+  void setHierarchical(bool enabled);
   void update();
   QModelIndex firstRemote();
   QModelIndex firstBranch();
@@ -50,8 +51,21 @@ public:
                 int role = Qt::DisplayRole) const override;
   QVariant headerData(int section, Qt::Orientation orientation,
                       int role = Qt::DisplayRole) const override;
+  Qt::ItemFlags flags(const QModelIndex &index) const override;
 
 private:
+  struct Node {
+    QString text, path, icon;
+    git::Reference ref;
+    Node *parent = nullptr;
+    QList<QSharedPointer<Node>> children;
+  };
+  void buildHierarchy();
+  QModelIndex nodeIndex(Node *node) const;
+  QModelIndex firstHierarchicalReference(ReferenceType type) const;
+  bool mHierarchical = false;
+  bool mWantHierarchy = false;
+  QSharedPointer<Node> mRoot;
   git::Repository mRepo;
   ReferenceView::Kinds mKinds;
   QList<ReferenceList> mRefs;

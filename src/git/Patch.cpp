@@ -453,16 +453,64 @@ void Patch::apply(QList<QList<QByteArray>> &image, int hidx, int start_line,
 
 Patch Patch::fromBuffers(const QByteArray &oldBuffer,
                          const QByteArray &newBuffer, const QString &oldPath,
-                         const QString &newPath) {
-  // FIXME: Pass context lines as a parameter?
+                         const QString &newPath, int contextLines,
+                         bool ignoreWhitespace) {
   git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
-  opts.context_lines = 0;
+  opts.context_lines = contextLines < 0 ? UINT32_MAX : uint32_t(contextLines);
+  if (ignoreWhitespace) opts.flags |= GIT_DIFF_IGNORE_WHITESPACE;
 
+  Patch result;
+  result.mOldBuffer = oldBuffer;
+  result.mNewBuffer = newBuffer;
   git_patch *patch = nullptr;
-  git_patch_from_buffers(&patch, oldBuffer.constData(), oldBuffer.length(),
-                         oldPath.toUtf8(), newBuffer.constData(),
-                         newBuffer.length(), newPath.toUtf8(), &opts);
-  return Patch(patch);
+  git_patch_from_buffers(&patch, result.mOldBuffer.constData(), result.mOldBuffer.length(),
+                         oldPath.toUtf8(), result.mNewBuffer.constData(),
+                         result.mNewBuffer.length(), newPath.toUtf8(), &opts);
+  result.d = QSharedPointer<git_patch>(patch, git_patch_free);
+  return result;
+}
+
+Patch Patch::forDisplay(int contextLines, bool ignoreWhitespace,
+                        QString *error) const {
+  if (error) error->clear();
+  if (!isValid() || isConflicted() || isBinary()) return *this;
+  auto repository = repo();
+  if (!repository.isValid()) return *this;
+  QByteArray before = blob(Diff::OldFile).content();
+  QByteArray after;
+  if (isUntracked()) {
+    QFile file(repository.workdir().filePath(name()));
+    if (!file.open(QIODevice::ReadOnly)) {
+      if (error) *error = file.errorString();
+      return Patch();
+    }
+    after = file.readAll();
+    if (file.error() != QFileDevice::NoError) {
+      if (error) *error = file.errorString();
+      return Patch();
+    }
+  } else {
+    // Reconstruct the native diff's complete postimage, preserving filters and
+    // the index/working-tree distinction without writing objects or files.
+    auto lines = before.split('\n');
+    for (int i = 0; i + 1 < lines.size(); ++i) lines[i].append('\n');
+    int position = 0;
+    for (int h = 0; h < count(); ++h) {
+      auto header = header_struct(h);
+      int start = header->old_start - (header->old_lines ? 1 : 0);
+      while (position < start && position < lines.size()) after += lines[position++];
+      for (int l = 0; l < lineCount(h); ++l) {
+        char kind = lineOrigin(h, l);
+        if (kind == ' ' || kind == '+') after += lineContent(h, l);
+        if (kind == ' ' || kind == '-') ++position;
+      }
+    }
+    while (position < lines.size()) after += lines[position++];
+  }
+  auto result = fromBuffers(before, after, name(Diff::OldFile), name(),
+                            contextLines, ignoreWhitespace);
+  if (!result.isValid() && error) *error = QObject::tr("Unable to generate comparison.");
+  return result;
 }
 
 void Patch::clearConflictResolutions(const Repository &repo) {

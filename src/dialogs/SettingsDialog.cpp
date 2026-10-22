@@ -109,11 +109,15 @@ public:
     mAutoPrune = new QCheckBox(tr("Prune when fetching"), this);
     mNoTranslation = new QCheckBox(tr("No translation"), this);
     mLanguages = new QComboBox(this);
+    mLanguages->setObjectName("InterfaceLanguage");
 
     QMapIterator<const char *, const char *> i(Languages::languages);
     while (i.hasNext()) {
       i.next();
-      mLanguages->addItem(tr(i.key()), QVariant(i.value()));
+      const auto code = QString::fromLatin1(i.value());
+      auto label = code == Languages::system ? tr("System") : QLocale(code).nativeLanguageName();
+      if (!label.isEmpty()) label[0] = label.at(0).toUpper();
+      mLanguages->addItem(label, code);
     }
 
     mStoreCredentials =
@@ -255,7 +259,9 @@ public:
     mNoTranslation->setChecked(
         settings->value(Setting::Id::DontTranslate).toBool());
 
-    const auto &l = settings->value(Setting::Id::Language).toString();
+    const auto configured = settings->value(Setting::Id::Language).toString();
+    const auto l = configured.isEmpty() || configured == Languages::system ? Languages::system
+                                                                          : Languages::resolve({configured});
     for (int i = 0; i < mLanguages->count(); i++) {
       if (mLanguages->itemData(i).toString() == l) {
         mLanguages->setCurrentIndex(i);
@@ -583,14 +589,6 @@ public:
     connect(hideMenuBar, &QCheckBox::toggled, [](bool checked) {
       Settings::instance()->setValue(Setting::Id::HideMenuBar, checked);
     });
-    QCheckBox *autohideSidebar =
-        new QCheckBox(tr("Hide Repository Sidebar after opening a repository"));
-    autohideSidebar->setChecked(
-        settings->value(Setting::Id::AutoHideRepoSiderbar, true).toBool());
-    connect(autohideSidebar, &QCheckBox::toggled, [](bool checked) {
-      Settings::instance()->setValue(Setting::Id::AutoHideRepoSiderbar,
-                                     checked);
-    });
     QCheckBox *showAvatars = new QCheckBox(tr("Show Avatars"));
     showAvatars->setChecked(settings->value(Setting::Id::ShowAvatars).toBool());
     connect(showAvatars, &QCheckBox::toggled, [](bool checked) {
@@ -656,7 +654,6 @@ public:
     layout->addRow(tr("Tabs:"), smTabs);
     layout->addRow(QString(), repoTabs);
     layout->addRow(tr("View:"), hideMenuBar);
-    layout->addRow(QString(), autohideSidebar);
     layout->addRow(QString(), showAvatars);
     layout->addRow(QString(), showMaximized);
     layout->addRow(tr("Prompt:"), merge);

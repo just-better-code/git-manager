@@ -90,6 +90,16 @@ void Index::setMode(const QString &path, git_filemode_t mode) {
 
 bool Index::isTracked(const QString &path) const { return entry(path); }
 
+bool Index::assumeUnchanged(const QString &path) const {
+  const auto item = entry(path);
+  return item && (item->flags & GIT_INDEX_ENTRY_VALID);
+}
+
+bool Index::skipWorktree(const QString &path) const {
+  const auto item = entry(path);
+  return item && (item->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE);
+}
+
 Index::StagedState Index::isStaged(const QString &path) const {
   QMap<QString, StagedState>::const_iterator it = d->stagedCache.find(path);
   if (it != d->stagedCache.end())
@@ -111,6 +121,9 @@ Index::StagedState Index::isStaged(const QString &path) const {
   // Handle untracked files.
   if (!head.isValid() && !index.isValid())
     return d->stagedCache.insert(path, Unstaged).value();
+
+  if (assumeUnchanged(path) || skipWorktree(path))
+    return d->stagedCache.insert(path, head == index && headMode == indexMode ? Unstaged : Staged).value();
 
   uint32_t workdirMode = GIT_FILEMODE_UNREADABLE;
   std::optional<Id> workdirOpt =
@@ -145,6 +158,10 @@ void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
   RepositoryNotifier *notifier = repo.notifier();
   for (const QString &file : files) {
     QByteArray path = file.toUtf8();
+    const auto oldEntry = entry(file);
+    const uint16_t oldValid = oldEntry ? oldEntry->flags & GIT_INDEX_ENTRY_VALID : 0;
+    const uint16_t oldSkip = oldEntry ? oldEntry->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE : 0;
+    if (staged && (oldValid || oldSkip)) continue;
 
     // Get the id and mode of the file in the HEAD commit.
     Id fileId;
@@ -172,6 +189,8 @@ void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
           memset(&entry, 0, sizeof(git_index_entry));
 
           entry.path = path;
+          entry.flags = oldValid;
+          entry.flags_extended = oldSkip;
           entry.mode = fileMode;
           git_oid_cpy(&entry.id, headId);
 
@@ -267,6 +286,8 @@ void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
         memset(&entry, 0, sizeof(git_index_entry));
 
         entry.path = path;
+        entry.flags = oldValid;
+        entry.flags_extended = oldSkip;
         entry.mode = fileMode;
         git_oid_cpy(&entry.id, fileId);
 
@@ -316,7 +337,10 @@ void Index::add(const QString &path, const QByteArray &buffer) {
   emit repo.notifier()->indexChanged({path});
 }
 
-void Index::read() { git_index_read(d->index, false); }
+void Index::read() {
+  git_index_read(d->index, false);
+  d->stagedCache.clear();
+}
 
 Tree Index::writeTree() const {
   // Write the index tree.

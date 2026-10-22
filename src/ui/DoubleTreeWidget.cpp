@@ -12,9 +12,15 @@
 #include "BlameEditor.h"
 #include "DiffTreeModel.h"
 #include "FileContextMenu.h"
+#include "MainWindow.h"
+#include "git/WorkingTreeFiles.h"
+#include <QFutureWatcher>
+#include <QtConcurrent>
+#include <QSignalBlocker>
 #include "StatePushButton.h"
 #include "TreeProxy.h"
 #include "TreeView.h"
+#include "SideBySideDiff.h"
 #include "Debug.h"
 #include "conf/Settings.h"
 #include "DiffView/DiffView.h"
@@ -27,43 +33,27 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QStackedWidget>
-#include <QButtonGroup>
+#include <QLineEdit>
+#include <QToolButton>
+#include <QHeaderView>
+#include "Icons.h"
+#include <QActionGroup>
+#include <QToolBar>
+#include <QWidgetAction>
+#include <QFileInfo>
 #include <qnamespace.h>
 #include <qtreeview.h>
 
 namespace {
 
 const QString kSplitterKey = QString("diffsplitter");
-const QString kExpandAll = QString(QObject::tr("Expand all"));
-const QString kCollapseAll = QString(QObject::tr("Collapse all"));
-const QString kStagedFiles = QString(QObject::tr("Staged Files"));
-const QString kUnstagedFiles = QString(QObject::tr("Unstaged Files"));
-const QString kCommitedFiles = QString(QObject::tr("Committed Files"));
-const QString kAllFiles = QString(QObject::tr("Workdir Files"));
-
-class SegmentedButton : public QWidget {
-public:
-  SegmentedButton(QWidget *parent = nullptr) : QWidget(parent) {
-    mLayout = new QHBoxLayout(this);
-    mLayout->setContentsMargins(0, 0, 0, 0);
-    mLayout->setSpacing(0);
-  }
-
-  void addButton(QAbstractButton *button, const QString &text = QString(),
-                 bool checkable = false) {
-    button->setToolTip(text);
-    button->setCheckable(checkable);
-
-    mLayout->addWidget(button);
-    mButtons.addButton(button, mButtons.buttons().size());
-  }
-
-  const QButtonGroup *buttonGroup() const { return &mButtons; }
-
-private:
-  QHBoxLayout *mLayout;
-  QButtonGroup mButtons;
-};
+// Resolve these after the application has installed its language catalog.
+QString expandAllText() { return QObject::tr("Expand all"); }
+QString collapseAllText() { return QObject::tr("Collapse all"); }
+QString stagedFilesText() { return QObject::tr("Staged Files"); }
+QString unstagedFilesText() { return QObject::tr("Unstaged Files"); }
+QString committedFilesText() { return QObject::tr("Committed Files"); }
+QString allFilesText() { return QObject::tr("Workdir Files"); }
 
 } // namespace
 
@@ -85,62 +75,189 @@ QAction *DoubleTreeWidget::setupAppearanceAction(const char *name,
 DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
     : ContentWidget(parent) {
   // first column
-  // top (Buttons to switch between Blame editor and DiffView)
-  SegmentedButton *segmentedButton = new SegmentedButton(this);
-  QPushButton *blameView = new QPushButton(tr("Blame"), this);
-  segmentedButton->addButton(blameView, tr("Show Blame Editor"), true);
-  QPushButton *diffView = new QPushButton(tr("Diff"), this);
-  segmentedButton->addButton(diffView, tr("Show Diff View"), true);
+  auto settings = Settings::instance();
+  for (auto id : {Setting::Id::ShowChangedFilesAsList, Setting::Id::ShowChangedFilesInSingleView}) {
+    if (!settings->value(id).isValid()) settings->setValue(id, true);
+  }
+  auto tools = new QToolBar(this);
+  tools->setObjectName("DiffToolBar");
+  tools->setMovable(false);
+  tools->setFloatable(false);
+  tools->setIconSize(QSize(16, 16));
+  tools->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  tools->setContentsMargins(0, 0, 0, 0);
+  tools->setStyleSheet("QToolBar { border: none; spacing: 2px; } "
+      "QToolButton { padding: 2px 12px 2px 4px; min-height: 20px; } "
+      "QToolButton::menu-indicator { subcontrol-position: right center; right: 2px; }");
+  mDiffTitle = new QLabel(tr("Changes"), tools);
+  mDiffTitle->setObjectName("DiffTitle");
+  mDiffTitle->setMinimumWidth(80);
+  mDiffTitle->setMaximumWidth(360);
+  mDiffTitle->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+  tools->addWidget(mDiffTitle);
 
-  // Context button.
-  ContextMenuButton *contextButton = new ContextMenuButton(this);
-  QMenu *contextMenu = new QMenu(this);
-  contextButton->setMenu(contextMenu);
+  mComparisonMode = tools->addAction(tr("Auto comparison"));
+  auto comparisons = new QMenu(tools);
+  mComparisonMode->setMenu(comparisons);
+  auto comparisonGroup = new QActionGroup(this);
+  const QStringList comparisonNames{tr("Auto comparison"), tr("Index → Working Tree"),
+                                    tr("HEAD → Index"), tr("HEAD → Working Tree")};
+  for (int i = 0; i < comparisonNames.size(); ++i) {
+    auto action = comparisons->addAction(comparisonNames[i]);
+    action->setObjectName("comparison." + QString::number(i));
+    action->setCheckable(true);
+    action->setData(i);
+    comparisonGroup->addAction(action);
+    action->setChecked(i == 0);
+  }
+  connect(comparisonGroup, &QActionGroup::triggered, this, [this](QAction *action) {
+    mComparison = action->data().toInt();
+    mComparisonMode->setText(action->text());
+    loadEditorContent(selectedIndices());
+  });
+  qobject_cast<QToolButton *>(tools->widgetForAction(mComparisonMode))->setPopupMode(QToolButton::InstantPopup);
+  tools->addSeparator();
+  mRequestedView = qBound(0, QSettings().value("workspace/diffMode", 2).toInt(), 2);
+  auto viewGroup = new QActionGroup(this);
+  const QStringList modes{tr("Blame"), tr("Unified"), tr("Side by Side")};
+  for (int i = 0; i < modes.size(); ++i) {
+    auto action = tools->addAction(modes[i]);
+    action->setObjectName("diff.mode." + QString::number(i));
+    action->setCheckable(true);
+    action->setData(i);
+    action->setChecked(i == mRequestedView);
+    viewGroup->addAction(action);
+    mViewActions << action;
+  }
+  connect(viewGroup, &QActionGroup::triggered, this, [this](QAction *action) {
+    mRequestedView = action->data().toInt();
+    QSettings().setValue("workspace/diffMode", mRequestedView);
+    for (auto tree : {stagedFiles, unstagedFiles})
+      tree->setSelectionMode(mRequestedView == Blame ? QAbstractItemView::SingleSelection
+                                                    : QAbstractItemView::ExtendedSelection);
+    loadEditorContent(selectedIndices());
+  });
 
-  QAction *singleTree = setupAppearanceAction(
-      "Single View", Setting::Id::ShowChangedFilesInSingleView);
-  QAction *listView =
-      setupAppearanceAction("List View", Setting::Id::ShowChangedFilesAsList);
-  QAction *multiColumn = setupAppearanceAction(
-      "Multi Column", Setting::Id::ShowChangedFilesMultiColumn, true);
-  RepoView::parentView(this)->refresh(); // apply read settings
+  tools->addSeparator();
+  mContextLines = QSettings().value("workspace/diffContext", 3).toInt();
+  if (!QList<int>{0, 3, 10, -1}.contains(mContextLines)) mContextLines = 3;
+  mDiffContext = tools->addAction(QString());
+  mDiffContext->setToolTip(tr("Visible context around each change"));
+  auto contexts = new QMenu(tools);
+  mDiffContext->setMenu(contexts);
+  auto contextGroup = new QActionGroup(this);
+  const QList<QPair<QString, int>> contextNames{{tr("Changes only"), 0},
+      {tr("3 lines"), 3}, {tr("10 lines"), 10}, {tr("Whole file"), -1}};
+  for (const auto &item : contextNames) {
+    auto action = contexts->addAction(item.first);
+    action->setObjectName("diff.context." + QString::number(item.second));
+    action->setCheckable(true);
+    action->setData(item.second);
+    contextGroup->addAction(action);
+    action->setChecked(item.second == mContextLines);
+    if (action->isChecked()) mDiffContext->setText(action->text());
+  }
+  qobject_cast<QToolButton *>(tools->widgetForAction(mDiffContext))->setPopupMode(QToolButton::InstantPopup);
+  mIgnoreWhitespace = tools->addAction(tr("Ignore WS"));
+  mIgnoreWhitespace->setObjectName("IgnoreWhitespace");
+  mIgnoreWhitespace->setCheckable(true);
+  mIgnoreWhitespace->setToolTip(tr("Ignore whitespace in the comparison; staging preserves the original content."));
+  mIgnoreWhitespace->setChecked(QSettings().value("workspace/ignoreWhitespace", false).toBool());
+  auto previous = tools->addAction(Icons::get("arrow-up"), QString());
+  previous->setToolTip(tr("Previous change (Shift+F6)"));
+  connect(previous, &QAction::triggered, this, [this] { navigateChange(true); });
+  auto next = tools->addAction(Icons::get("arrow-down"), QString());
+  next->setToolTip(tr("Next change (F6)"));
+  connect(next, &QAction::triggered, this, [this] { navigateChange(); });
 
-  QAction *hideUntrackedFiles = setupAppearanceAction(
-      "Hide Untracked Files", Setting::Id::HideUntracked, false);
+  mDiffSearch = new QLineEdit(this);
+  mDiffSearch->setObjectName("DiffSearch");
+  mDiffSearch->setPlaceholderText(tr("Find in diff"));
+  mDiffSearch->setClearButtonEnabled(true);
+  mFindMenu = new QMenu(this);
+  auto searchWidget = new QWidgetAction(mFindMenu);
+  searchWidget->setDefaultWidget(mDiffSearch);
+  mFindMenu->addAction(searchWidget);
+  auto search = tools->addAction(Icons::get("search"), QString());
+  search->setToolTip(tr("Find in diff"));
+  connect(search, &QAction::triggered, this, &DoubleTreeWidget::find);
+  connect(mDiffSearch, &QLineEdit::returnPressed, this, [this] { mFindMenu->hide(); findNext(); });
 
-  contextMenu->addAction(singleTree);
-  contextMenu->addAction(listView);
-  contextMenu->addAction(multiColumn);
-  contextMenu->addAction(hideUntrackedFiles);
-  QHBoxLayout *buttonLayout = new QHBoxLayout();
-  buttonLayout->addStretch();
-  buttonLayout->addWidget(segmentedButton);
-  buttonLayout->addStretch();
-  buttonLayout->addWidget(contextButton);
+  auto contextMenu = new QMenu(this);
+  auto appearance = tools->addAction(Icons::get("settings"), QString());
+  appearance->setMenu(contextMenu);
+  appearance->setToolTip(tr("View options"));
+  qobject_cast<QToolButton *>(tools->widgetForAction(appearance))->setPopupMode(QToolButton::InstantPopup);
+  contextMenu->addAction(setupAppearanceAction("Single View", Setting::Id::ShowChangedFilesInSingleView));
+  contextMenu->addAction(setupAppearanceAction("List View", Setting::Id::ShowChangedFilesAsList));
+  contextMenu->addAction(setupAppearanceAction("Multi Column", Setting::Id::ShowChangedFilesMultiColumn, true));
+  contextMenu->addSeparator();
+  mHighlightWords = contextMenu->addAction(tr("Highlight words"));
+  mHighlightWords->setObjectName("HighlightWords");
+  mHighlightWords->setCheckable(true);
+  mHighlightWords->setChecked(QSettings().value("workspace/highlightWords", true).toBool());
+  contextMenu->addSeparator();
+  contextMenu->addActions(createFileFilterActions(contextMenu));
+  mDiffNotice = tools->addAction(QString());
+  mDiffNotice->setObjectName("DiffNotice");
+  mDiffNotice->setEnabled(false);
+  mDiffNotice->setVisible(false);
 
-  // bottom (Stacked widget with Blame editor and DiffView)
-  QVBoxLayout *fileViewLayout = new QVBoxLayout();
+  auto updateDisplay = [this] {
+    QSettings settings;
+    settings.setValue("workspace/diffContext", mContextLines);
+    settings.setValue("workspace/ignoreWhitespace", mIgnoreWhitespace->isChecked());
+    settings.setValue("workspace/highlightWords", mHighlightWords->isChecked());
+    loadEditorContent(selectedIndices());
+  };
+  connect(contextGroup, &QActionGroup::triggered, this, [this, updateDisplay](QAction *action) {
+    mContextLines = action->data().toInt();
+    mDiffContext->setText(action->text());
+    updateDisplay();
+  });
+  connect(mIgnoreWhitespace, &QAction::toggled, this, updateDisplay);
+  connect(mHighlightWords, &QAction::toggled, this, updateDisplay);
+
   mFileView = new QStackedWidget(this);
   mEditor = new BlameEditor(repo, this);
   mDiffView = new DiffView(repo, this);
   mFileView->addWidget(mEditor);
   mFileView->addWidget(mDiffView);
-
-  fileViewLayout->addLayout(buttonLayout);
-  fileViewLayout->addWidget(mFileView);
-  mFileView->setCurrentIndex(DoubleTreeWidget::Diff);
+  mSideBySide = new SideBySideDiff(this);
+  mSideBySide->setTitleVisible(false);
+  mFileView->addWidget(mSideBySide);
+  mFileView->setCurrentIndex(mRequestedView);
   mFileView->show();
+  auto fileViewLayout = new QVBoxLayout;
+  fileViewLayout->setContentsMargins(4, 2, 4, 0);
+  fileViewLayout->setSpacing(0);
+  fileViewLayout->addWidget(tools);
+  fileViewLayout->addWidget(mFileView, 1);
   QWidget *fileView = new QWidget(this);
+  mFilePanel = fileView;
+  fileView->setObjectName("ChangesPanel");
   fileView->setLayout(fileViewLayout);
 
   auto *repoView = qobject_cast<RepoView *>(parent->parent());
 
   // second column
+  auto fileFilter = new QLineEdit(this);
+  fileFilter->setObjectName("FileFilter");
+  fileFilter->setPlaceholderText(tr("Filter files by name or path"));
+  fileFilter->setToolTip(fileFilter->placeholderText());
+  fileFilter->setMinimumWidth(80);
+  fileFilter->setMaximumWidth(260);
+  fileFilter->setClearButtonEnabled(true);
+  mInventoryNotice = new QLabel(this);
+  mInventoryNotice->setObjectName("FileInventoryNotice");
+  mInventoryNotice->setWordWrap(true);
+  mInventoryNotice->hide();
   // staged files
   QVBoxLayout *vBoxLayout = new QVBoxLayout();
   stagedFiles = new TreeView(this, "Staged");
   stagedFiles->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Expanding);
   stagedFiles->setSelectionMode(QAbstractItemView::ExtendedSelection);
+  stagedFiles->setSelectionBehavior(QAbstractItemView::SelectRows);
   stagedFiles->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(stagedFiles, &QWidget::customContextMenuRequested,
           [this, repoView](const QPoint &pos) {
@@ -158,17 +275,21 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
           });
 
   stagedFiles->setModel(new TreeProxy(true, mDiffTreeModel, this));
+  static_cast<TreeProxy *>(stagedFiles->model())->setRecursiveFilteringEnabled(true);
+  static_cast<TreeProxy *>(stagedFiles->model())->setFilterCaseSensitivity(Qt::CaseInsensitive);
+  static_cast<TreeProxy *>(stagedFiles->model())->setFilterRole(Qt::EditRole);
+  if (stagedFiles->model()->columnCount() == 3) stagedFiles->header()->moveSection(2, 1);
   connect(stagedFiles, &QAbstractItemView::doubleClicked,
           [repoView](const QModelIndex &index) {
             openExternalDiffTool(index, repoView, true);
           });
 
   QHBoxLayout *hBoxLayout = new QHBoxLayout();
-  QLabel *label = new QLabel(kStagedFiles);
+  QLabel *label = new QLabel(stagedFilesText());
   hBoxLayout->addWidget(label);
   hBoxLayout->addStretch();
   collapseButtonStagedFiles =
-      new StatePushButton(kCollapseAll, kExpandAll, this);
+      new StatePushButton(collapseAllText(), expandAllText(), this);
   hBoxLayout->addWidget(collapseButtonStagedFiles);
 
   vBoxLayout->addLayout(hBoxLayout);
@@ -181,6 +302,7 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
   unstagedFiles = new TreeView(this, "Unstaged");
   unstagedFiles->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Expanding);
   unstagedFiles->setSelectionMode(QAbstractItemView::ExtendedSelection);
+  unstagedFiles->setSelectionBehavior(QAbstractItemView::SelectRows);
   unstagedFiles->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(unstagedFiles, &QWidget::customContextMenuRequested,
           [this, repoView](const QPoint &pos) {
@@ -188,17 +310,30 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
           });
 
   unstagedFiles->setModel(new TreeProxy(false, mDiffTreeModel, this));
+  static_cast<TreeProxy *>(unstagedFiles->model())->setRecursiveFilteringEnabled(true);
+  static_cast<TreeProxy *>(unstagedFiles->model())->setFilterCaseSensitivity(Qt::CaseInsensitive);
+  static_cast<TreeProxy *>(unstagedFiles->model())->setFilterRole(Qt::EditRole);
+  if (unstagedFiles->model()->columnCount() == 3) unstagedFiles->header()->moveSection(2, 1);
+  connect(fileFilter, &QLineEdit::textChanged, this, [this](const QString &text) {
+    for (auto tree : {stagedFiles, unstagedFiles}) {
+      auto proxy = static_cast<TreeProxy *>(tree->model());
+      proxy->setFilterFixedString(text);
+      if (!text.isEmpty()) tree->expandAll();
+    }
+  });
   connect(unstagedFiles, &QAbstractItemView::doubleClicked,
           [repoView](const QModelIndex &index) {
             openExternalDiffTool(index, repoView, false);
           });
 
   hBoxLayout = new QHBoxLayout();
-  mUnstagedCommitedFiles = new QLabel(kUnstagedFiles);
+  mUnstagedCommitedFiles = new QLabel(unstagedFilesText());
+  mUnstagedCommitedFiles->setObjectName("FileListTitle");
   hBoxLayout->addWidget(mUnstagedCommitedFiles);
   hBoxLayout->addStretch();
+  hBoxLayout->addWidget(fileFilter, 1);
   collapseButtonUnstagedFiles =
-      new StatePushButton(kCollapseAll, kExpandAll, this);
+      new StatePushButton(collapseAllText(), expandAllText(), this);
   hBoxLayout->addWidget(collapseButtonUnstagedFiles);
 
   vBoxLayout->addLayout(hBoxLayout);
@@ -236,24 +371,10 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
 
   QVBoxLayout *layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
+  layout->addWidget(mInventoryNotice);
   layout->addWidget(splitter);
 
   setLayout(layout);
-
-  const QButtonGroup *viewGroup = segmentedButton->buttonGroup();
-  connect(
-      viewGroup, QOverload<int>::of(&QButtonGroup::idClicked), this,
-      [this](int id) {
-        mFileView->setCurrentIndex(id);
-        // Change selection mode.
-        if (id == Blame) {
-          stagedFiles->setSelectionMode(QAbstractItemView::SingleSelection);
-          unstagedFiles->setSelectionMode(QAbstractItemView::SingleSelection);
-        } else {
-          stagedFiles->setSelectionMode(QAbstractItemView::ExtendedSelection);
-          unstagedFiles->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        }
-      });
 
   connect(mDiffTreeModel, &DiffTreeModel::checkStateChanged, this,
           &DoubleTreeWidget::treeModelStateChanged);
@@ -274,7 +395,10 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
           &DoubleTreeWidget::toggleCollapseUnstagedFiles);
 
   connect(repo.notifier(), &git::RepositoryNotifier::indexChanged, this,
-          [this](const QStringList &paths) { mDiffTreeModel->refresh(paths); });
+          [this](const QStringList &paths) {
+    mDiffTreeModel->refresh(paths);
+    QTimer::singleShot(0, this, [this] { loadEditorContent(selectedIndices()); });
+  });
 
   RepoView *view = RepoView::parentView(this);
   connect(mEditor, &BlameEditor::linkActivated, view, &RepoView::visitLink);
@@ -297,7 +421,11 @@ QModelIndex DoubleTreeWidget::selectedIndex() const {
 
 static void addNodeToMenu(const git::Index &index, QStringList &files,
                           const Node *node, bool staged, bool statusDiff) {
-  Debug("DoubleTreeWidgetr addNodeToMenu()" << node->name());
+  if (!node) return;
+  if (node->patchIndex() == -2) {
+    if (!staged) files.append(node->path(true));
+    return;
+  }
 
   if (node->hasChildren()) {
     for (auto child : node->children()) {
@@ -321,18 +449,15 @@ void DoubleTreeWidget::showFileContextMenu(const QPoint &pos, RepoView *view,
   QStringList files;
   QModelIndexList indexes = tree->selectionModel()->selectedIndexes();
   const auto diff = view->diff();
-  if (!diff.isValid())
-    return;
-
-  const bool statusDiff = diff.isStatusDiff();
+  const bool statusDiff = view->commits().isEmpty();
   for (const QModelIndex &index : indexes) {
     auto node = index.data(Qt::UserRole).value<Node *>();
 
     addNodeToMenu(view->repo().index(), files, node, staged, statusDiff);
   }
 
-  if (files.isEmpty())
-    return;
+  files.removeDuplicates();
+  if (files.isEmpty()) return;
 
   auto menu = new FileContextMenu(view, files, git::Index(), tree);
   menu->setAttribute(Qt::WA_DeleteOnClose);
@@ -388,10 +513,12 @@ QString DoubleTreeWidget::selectedFile() const {
 }
 
 void DoubleTreeWidget::setLoading() {
+  ++mInventoryGeneration;
   // Clear the file list's rows, the diff view, and the blame editor, then
   // let the file list and the diff view paint their own spinner over the
   // now-empty content while we wait.
   mDiffTreeModel->setDiff(git::Diff());
+  mSideBySide->setPatch(git::Patch());
 
   mEditor->clear();
   mDiffView->setDiff(git::Diff());
@@ -423,6 +550,7 @@ void DoubleTreeWidget::setDiff(const git::Diff &diff, const QString &file,
                         << "Counter: " << mSetDiffCounter);
 
   mDiff = diff;
+  mComparisonMode->setVisible(diff.isValid() && diff.isStatusDiff());
 
   // Remember selection.
   storeSelection();
@@ -431,7 +559,6 @@ void DoubleTreeWidget::setDiff(const git::Diff &diff, const QString &file,
   // because of this, the content in the view is shown.
   TreeProxy *proxy = static_cast<TreeProxy *>(unstagedFiles->model());
   DiffTreeModel *model = static_cast<DiffTreeModel *>(proxy->sourceModel());
-  model->setDiff(diff);
 
   // Single tree & list view.
   bool singleTree =
@@ -448,7 +575,10 @@ void DoubleTreeWidget::setDiff(const git::Diff &diff, const QString &file,
 
   // Widget modifications.
   model->enableListView(listView);
+  mIgnoreSelectionChange = true;
   model->setMultiColumn(multiColumn);
+  model->setDiff(diff, RepoView::parentView(this)->commits().isEmpty());
+  mIgnoreSelectionChange = false;
   stagedFiles->setRootIsDecorated(!listView);
   unstagedFiles->setRootIsDecorated(!listView);
   // mUnstagedCommitedFiles->setVisible(!singleTree);
@@ -462,7 +592,7 @@ void DoubleTreeWidget::setDiff(const git::Diff &diff, const QString &file,
   // If statusDiff, there exist no staged/unstaged, but only
   // the commited files must be shown
   if (!diff.isValid() || diff.isStatusDiff()) {
-    mUnstagedCommitedFiles->setText(singleTree ? kAllFiles : kUnstagedFiles);
+    mUnstagedCommitedFiles->setText(singleTree ? allFilesText() : unstagedFilesText());
     if (diff.isValid() && diff.count() < fileCountExpansionThreshold)
       stagedFiles->expandAll();
     else
@@ -471,8 +601,9 @@ void DoubleTreeWidget::setDiff(const git::Diff &diff, const QString &file,
     proxy->enableFilter(!singleTree);
     mStagedWidget->setVisible(!singleTree);
   } else {
-    mUnstagedCommitedFiles->setText(kCommitedFiles);
+    mUnstagedCommitedFiles->setText(committedFilesText());
     mStagedWidget->setVisible(false);
+    proxy->enableFilter(false);
   }
 
   // do not expand if to many files exist, it takes really long
@@ -488,20 +619,31 @@ void DoubleTreeWidget::setDiff(const git::Diff &diff, const QString &file,
   mDiffView->setDiff(diff);
 
   // Restore selection.
-  if (diff.isValid())
-    loadSelection();
+  refreshFileFilters(false);
 
   DebugRefresh("finished, time: " << QDateTime::currentDateTime()
                                   << "Counter: " << mSetDiffCounter);
 }
 
-void DoubleTreeWidget::find() { mEditor->find(); }
+void DoubleTreeWidget::find() {
+  if (mFileView->currentWidget() == mSideBySide) {
+    mFindMenu->popup(mFilePanel->mapToGlobal(QPoint(qMax(0, mFilePanel->width() - 250), 28)));
+    mDiffSearch->setFocus();
+    mDiffSearch->selectAll();
+  } else mEditor->find();
+}
 
-void DoubleTreeWidget::findNext() { mEditor->findNext(); }
+void DoubleTreeWidget::findNext() {
+  if (mFileView->currentWidget() == mSideBySide) mSideBySide->find(mDiffSearch->text());
+  else mEditor->findNext();
+}
 
-void DoubleTreeWidget::findPrevious() { mEditor->findPrevious(); }
+void DoubleTreeWidget::findPrevious() {
+  if (mFileView->currentWidget() == mSideBySide) mSideBySide->find(mDiffSearch->text(), true);
+  else mEditor->findPrevious();
+}
 
-void DoubleTreeWidget::cancelBackgroundTasks() { mEditor->cancelBlame(); }
+void DoubleTreeWidget::cancelBackgroundTasks() { ++mInventoryGeneration; mEditor->cancelBlame(); }
 
 void DoubleTreeWidget::storeSelection() {
   QModelIndexList indexes = stagedFiles->selectionModel()->selectedIndexes();
@@ -521,53 +663,23 @@ void DoubleTreeWidget::storeSelection() {
 }
 
 void DoubleTreeWidget::loadSelection() {
-  QModelIndex index;
-  Qt::CheckState state = Qt::Unchecked;
-
-  if (mSelectedFile.filename != "") {
-    index = mDiffTreeModel->index(mSelectedFile.filename);
-
-    if (!index.isValid()) {
-      // If index is anymore valid, because of removed file,
-      // select the parent if possible
-      auto list = mSelectedFile.filename.split(
-          QStringLiteral("/")); // TODO: check also on windows
-      list.removeLast();
-      while (!index.isValid() && !list.isEmpty()) {
-        const QString s = list.join(QStringLiteral("/"));
-        index = mDiffTreeModel->index(s);
-        list.removeLast();
-      }
-    }
-    state = static_cast<Qt::CheckState>(
-        mDiffTreeModel->data(index, Qt::CheckStateRole).toInt());
-  }
-
-  if (!index.isValid() ||
-      (mSelectedFile.stagedModel && state != Qt::CheckState::Checked) ||
-      (!mSelectedFile.stagedModel && state != Qt::CheckState::Unchecked)) {
-    mSelectedFile.filename = "";
-    if (mDiffTreeModel->rowCount() > 0) {
-      index = mDiffTreeModel->index(0, 0);
-      git::Index::StagedState s = static_cast<git::Index::StagedState>(
-          mDiffTreeModel->data(index, Qt::CheckStateRole).toInt());
-      mSelectedFile.stagedModel = (s == git::Index::StagedState::Staged);
+  auto source = mDiffTreeModel->index(mSelectedFile.filename);
+  TreeView *tree = mSelectedFile.stagedModel && mStagedWidget->isVisible() ? stagedFiles : unstagedFiles;
+  auto proxy = static_cast<TreeProxy *>(tree->model());
+  auto selected = proxy->mapFromSource(source);
+  if (!selected.isValid()) {
+    tree = unstagedFiles;
+    selected = tree->model()->index(0, 0);
+    if (!selected.isValid() && mStagedWidget->isVisible()) {
+      tree = stagedFiles;
+      selected = tree->model()->index(0, 0);
     }
   }
-
   mIgnoreSelectionChange = true;
-  if (mSelectedFile.stagedModel) {
-    TreeProxy *proxy = static_cast<TreeProxy *>(stagedFiles->model());
-    index = proxy->mapFromSource(index);
-    stagedFiles->selectionModel()->setCurrentIndex(index,
-                                                   QItemSelectionModel::Select);
-  } else {
-    TreeProxy *proxy = static_cast<TreeProxy *>(unstagedFiles->model());
-    index = proxy->mapFromSource(index);
-    unstagedFiles->selectionModel()->setCurrentIndex(
-        index, QItemSelectionModel::Select);
-  }
+  for (auto files : {stagedFiles, unstagedFiles}) files->clearSelection();
+  tree->selectionModel()->setCurrentIndex(selected, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
   mIgnoreSelectionChange = false;
+  loadEditorContent(selectedIndices());
 }
 
 void DoubleTreeWidget::treeModelStateChanged(const QModelIndex &index,
@@ -600,10 +712,11 @@ void DoubleTreeWidget::collapseCountChanged(int count) {
 }
 
 void DoubleTreeWidget::filesSelected(const QModelIndexList &indexes) {
-  if (indexes.isEmpty())
-    return;
+  if (mIgnoreSelectionChange) return;
+  if (indexes.isEmpty()) { loadEditorContent(selectedIndices()); return; }
 
   QObject *obj = QObject::sender();
+  mIgnoreSelectionChange = true;
   if (obj) {
     TreeView *treeview = static_cast<TreeView *>(obj);
     if (treeview == stagedFiles) {
@@ -612,6 +725,7 @@ void DoubleTreeWidget::filesSelected(const QModelIndexList &indexes) {
       stagedFiles->deselectAll();
     }
   }
+  mIgnoreSelectionChange = false;
   loadEditorContent(indexes);
 }
 
@@ -620,7 +734,9 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
   git::Blob blob;
   git::Commit commit;
 
-  if (indexes.count() == 1) {
+  QSet<QString> paths;
+  for (const auto &index : indexes) paths.insert(index.data(Qt::EditRole).toString());
+  if (paths.size() == 1) {
     RepoView *view = RepoView::parentView(this);
     name = indexes.first().data(Qt::EditRole).toString();
     QList<git::Commit> commits = view->commits();
@@ -632,8 +748,90 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
 
   mEditor->load(name, blob, std::move(commit));
 
+  git::Diff comparison = mDiff;
+  if (mDiff.isValid() && mDiff.isStatusDiff() && paths.size() == 1) {
+    auto repo = RepoView::parentView(this)->repo();
+    bool staged = indexes.first().data(Qt::CheckStateRole).toInt() == Qt::Checked;
+    auto head = repo.head().isValid() ? repo.head().target() : git::Commit();
+    int mode = mComparison;
+    if (mode == 0) mode = staged ? 2 : 1;
+    if (mode == 2)
+      comparison = repo.diffTreeToIndex(head.isValid() ? head.tree() : git::Tree());
+    else if (mode == 1)
+      comparison = repo.diffIndexToWorkdir();
+  }
+  int patchIndex = comparison.isValid() ? comparison.indexOf(name) : -1;
+  auto patch = patchIndex >= 0 ? comparison.patch(patchIndex) : git::Patch();
+  int actualView = mRequestedView;
+  QString notice, error;
+  if (mRequestedView == 2) {
+    auto selectedNode = indexes.isEmpty() ? nullptr : indexes.first().data(Qt::UserRole).value<Node *>();
+    if (paths.size() > 1 || (selectedNode && selectedNode->hasChildren())) {
+      actualView = Diff;
+      notice = tr("Multiple files — Unified view");
+    } else if (patch.isValid()) {
+      auto repo = RepoView::parentView(this)->repo();
+      if (patch.isConflicted()) {
+        actualView = Diff;
+        notice = tr("Conflict resolution — Unified view");
+      } else if (repo.lookupSubmodule(name).isValid()) {
+        actualView = Diff;
+        notice = tr("Submodule changes — Unified view");
+      } else if (patch.isUntracked() && QFileInfo(repo.workdir().filePath(name)).size() > 1024 * 1024) {
+        actualView = Diff;
+        notice = tr("Large untracked file — Unified view");
+      } else {
+        patch = patch.forDisplay(mContextLines,
+                                  mIgnoreWhitespace->isChecked(), &error);
+        if (patch.isValid() && patch.isBinary()) {
+          actualView = Diff;
+          notice = tr("Binary or image content — Unified view");
+        }
+      }
+    }
+  }
+  mSideBySide->setHighlightWords(mHighlightWords->isChecked());
+  mSideBySide->setPatch(patch);
+  if (!patch.isValid() && paths.size() == 1 && !name.isEmpty() && error.isEmpty())
+    mSideBySide->setMessage(tr("%1 — No changes in the selected comparison").arg(name));
+  if (!error.isEmpty()) mSideBySide->setMessage(tr("Unable to compare %1: %2").arg(name, error));
+  mFileView->setCurrentIndex(actualView);
+  mViewActions.value(actualView)->setChecked(true);
+  mDiffContext->setEnabled(actualView == 2);
+  mIgnoreWhitespace->setEnabled(actualView == 2);
+  mHighlightWords->setEnabled(actualView == 2);
+  mDiffSearch->setEnabled(actualView == 2);
+  mDiffNotice->setText(notice);
+  mDiffNotice->setVisible(!notice.isEmpty());
+  mDiffTitle->setText(name.isEmpty() ? tr("Changes") : QFileInfo(name).fileName());
+  mDiffTitle->setToolTip(name + (notice.isEmpty() ? QString() : " — " + notice));
+
   mDiffView->enable(true);
   mDiffView->updateFiles();
+}
+
+void DoubleTreeWidget::navigateChange(bool previous) {
+  if (mFileView->currentWidget() == mSideBySide) {
+    mSideBySide->navigateChange(previous);
+  } else {
+    auto editors = mDiffView->editors();
+    if (editors.isEmpty()) return;
+    static const char *key = "currentChange";
+    int next = (mDiffView->property(key).toInt() + (previous ? -1 : 1) + editors.size()) % editors.size();
+    mDiffView->setProperty(key, next);
+    mDiffView->ensureVisible(editors[next], 0);
+  }
+}
+
+void DoubleTreeWidget::stageSelection(bool staged) {
+  if (!mDiff.isValid() || !mDiff.isStatusDiff()) return;
+  QStringList files;
+  for (const auto &index : selectedIndices()) {
+    auto node = index.data(Qt::UserRole).value<Node *>();
+    if (node) node->childFiles(files);
+  }
+  files.removeDuplicates();
+  if (!files.isEmpty()) mDiff.index().setStaged(files, staged);
 }
 
 void DoubleTreeWidget::toggleCollapseStagedFiles() {
@@ -648,4 +846,88 @@ void DoubleTreeWidget::toggleCollapseUnstagedFiles() {
     unstagedFiles->expandAll();
   else
     unstagedFiles->collapseAll();
+}
+
+namespace {
+struct FileFilterOption { const char *key; const char *text; bool initial; int shortcut; };
+const FileFilterOption fileFilters[] = {
+  {"recursive", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Files from Subdirectories"), true, 0},
+  {"showUnchanged", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Unchanged Files"), false, 1},
+  {"showUnversioned", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Unversioned Files"), true, 2},
+  {"showIgnored", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Ignored Files"), false, 3},
+  {"showAssumed", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Assume-Unchanged Files"), false, 4},
+  {"showSkipped", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Skipped Files"), false, 5},
+};
+bool fileFilterValue(const FileFilterOption &option) {
+  bool initial = option.initial;
+  if (QString(option.key) == "showUnversioned")
+    initial = !Settings::instance()->value(Setting::Id::HideUntracked, false).toBool();
+  return QSettings().value("files/" + QString(option.key), initial).toBool();
+}
+}
+
+QList<QAction *> DoubleTreeWidget::createFileFilterActions(QObject *parent, bool shortcuts) {
+  QList<QAction *> actions;
+  for (auto option : fileFilters) {
+    auto action = new QAction(tr(option.text), parent);
+    action->setObjectName("files." + QString(option.key));
+    action->setProperty("fileFilterKey", option.key);
+    action->setCheckable(true);
+    action->setChecked(fileFilterValue(option));
+    if (shortcuts) action->setShortcut(QKeySequence(QString("Ctrl+%1").arg(option.shortcut)));
+    connect(action, &QAction::triggered, action, [option](bool checked) {
+      QSettings().setValue("files/" + QString(option.key), checked);
+      for (auto window : MainWindow::windows()) {
+        for (auto item : window->findChildren<QAction *>()) {
+          if (item->property("fileFilterKey").toString() == option.key) {
+            QSignalBlocker blocker(item);
+            item->setChecked(checked);
+          }
+        }
+        for (auto widget : window->findChildren<DoubleTreeWidget *>()) widget->refreshFileFilters();
+      }
+    });
+    actions << action;
+  }
+  return actions;
+}
+
+void DoubleTreeWidget::refreshFileFilters(bool rememberSelection) {
+  const auto generation = ++mInventoryGeneration;
+  if (rememberSelection) storeSelection();
+  const bool recursive = fileFilterValue(fileFilters[0]);
+  const bool unchanged = fileFilterValue(fileFilters[1]);
+  const bool unversioned = fileFilterValue(fileFilters[2]);
+  const bool ignored = fileFilterValue(fileFilters[3]);
+  const bool assumed = fileFilterValue(fileFilters[4]);
+  const bool skipped = fileFilterValue(fileFilters[5]);
+  mIgnoreSelectionChange = true;
+  for (auto tree : {stagedFiles, unstagedFiles})
+    static_cast<TreeProxy *>(tree->model())->setFileFilters(unchanged, unversioned, ignored, assumed, skipped, recursive);
+  mIgnoreSelectionChange = false;
+  mInventoryNotice->hide();
+  if (!mDiffTreeModel->isWorkingTree() || !(unchanged || ignored || assumed || skipped)) {
+    mIgnoreSelectionChange = true;
+    mDiffTreeModel->setInventory({});
+    mIgnoreSelectionChange = false;
+    loadSelection();
+    return;
+  }
+  mInventoryNotice->setText(tr("Loading additional files…"));
+  mInventoryNotice->show();
+  const QString workdir = RepoView::parentView(this)->repo().workdir().path();
+  auto watcher = new QFutureWatcher<git::WorkingTreeInventory>(this);
+  connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation] {
+    const auto result = watcher->result();
+    watcher->deleteLater();
+    if (generation != mInventoryGeneration) return;
+    mInventoryNotice->setText(result.error);
+    mInventoryNotice->setVisible(!result.error.isEmpty());
+    mIgnoreSelectionChange = true;
+    mDiffTreeModel->setInventory(result.files);
+    mIgnoreSelectionChange = false;
+    if (mDiffTreeModel->rowCount() < fileCountExpansionThreshold) unstagedFiles->expandAll();
+    loadSelection();
+  });
+  watcher->setFuture(QtConcurrent::run([workdir, ignored] { return git::WorkingTreeFiles::scan(workdir, ignored); }));
 }

@@ -1,0 +1,105 @@
+# Розробка Git Manager
+
+## Команди
+
+`scripts/dev.sh` виконує configure/build/test/run. Типово використовується `build/release`; `BUILD_JOBS` задає паралельність, типово 2. Перед тестами збирається `check_build`: звичайний target `all` не гарантує наявність усіх тестових executable.
+
+Тестуйте зміни Git-стану на тимчасових репозиторіях. Не використовуйте основний проєкт чи сторонні робочі репозиторії як фікстури.
+
+## Компоненти
+
+- `src/ui/MainWindow.*` — перемикання репозиторіїв через ліву колонку й навігація гілок.
+- `src/ui/RepoView.*` — перспективи, зв'язок панелей із репозиторієм, refresh.
+- `src/ui/DetailView.*`, `DoubleTreeWidget.*` — commit, файли, staging, Unified і blame.
+- `src/ui/SideBySideDiff.*` — вирівняне текстове порівняння, прокрутка, навігація.
+- `git::Patch::forDisplay` відновлює повний postimage native diff у пам'яті та будує окрему read-only patch із context/whitespace options. Для staging використовується оригінальний diff; filtered patch не застосовується до індексу.
+- `src/git/GitFlow.*` — асинхронний запуск engine, конфігурація, блокування одночасних Flow-операцій між вікнами.
+- `src/ui/GitFlowDialog.*` — конфігурація Full/Light й операції.
+
+## Git Flow recovery
+
+Engine зафіксований на git-flow-next 2.1.0. `GitFlow::recovery()` читає його `gitflow/state/merge.json` через `git rev-parse --git-path`; шлях належить поточному worktree, а lock — common git dir. Не визначайте операцію за HEAD: update/rebase може лишати detached HEAD, а finish переходить на базову гілку. У журналі `branchName` відрізняється для finish/update; використовуйте `fullBranchName` і фактичний prefix, включно з префіксами без `/`.
+
+Engine journal не містить усіх прапорців Finish. Перед початковим finish/update Git Manager атомарно записує власні параметри в `git-manager/flow-recovery.json` усередині git dir. Вони використовуються лише при збігу action/topic/full branch. Continue повторює початкові keep/squash/rebase/message та завжди задає `--no-push --no-pushtag --keepremote --no-fetch`. Ці явні прапорці мають вищий пріоритет за [конфігурацію engine 2.1.0](https://github.com/gittower/git-flow-next/blob/v2.1.0/CONFIGURATION.md). Якщо власного metadata немає, Continue лишає локальну гілку. Після завершення або abort metadata прибирається; файл engine не редагується.
+
+Незавершена операція блокує нові Flow-команди й reconfigure. Некоректний журнал показується як помилка; не вгадуйте recovery action. UI приховує звичайні controls і показує правильну гілку, напрям інтеграції та Continue/Abort. Support не має Finish у референсі: generic engine finish може інтегрувати її в main, тому цей шлях не пропонується в Git Manager. Для старту support потрібен вибір тега/коміту; startpoint передається окремим аргументом без shell.
+
+GitFlow tests перевіряють refs/content, Full/Light × merge/rebase × continue/abort, release з повідомленням тега та незмінним bare remote при ввімкнених push/pushtag у конфігурації, а також recovery у linked worktree. Workspace перевіряє reopen діалогу при detached HEAD, реальне продовження rebase, support від вибраного тега й вибір поточної гілки замість першої в списку.
+
+Панель гілок фізично розташована в MainWindow, але належить певному RepoView. Властивість `repositoryView` визначає власника через `RepoView::parentView()`. Не замінюйте її посиланням на випадково активне вікно: checkout може потрапити в інший репозиторій. Зовнішні QWidget-посилання зберігайте як QPointer, якщо Qt може знищити їх раніше власника логіки.
+
+`QSplitter::addWidget/insertWidget` змінює parent віджета. При перестановці панелей перевіряйте lifetime, ancestor lookup, фокус, сигнали й деструктори.
+
+`git_patch_from_buffers` зберігає вказівники на вхідні дані. `git::Patch` утримує QByteArray для обох сторін протягом життя native patch; локальні тимчасові buffers без такого ownership спричиняють пошкоджений diff після повернення з функції. Перевіряйте actual content після повернення, включно з кількома вставленими рядками та відсутнім newline.
+
+У connect із lambda, що захоплює QWidget, задавайте цей віджет як QObject context. RepositoryNotifier переживає закриту вкладку, коли git::Repository ще зберігається в іншому місці; contextless callback тоді звертається до вже знищеного UI. Перевірка toolbar у Workspace закриває й повторно відкриває той самий repository handle та виконує staging для виявлення таких помилок.
+
+## Перспективи й фокус
+
+У History не позиціонуйте автора/комітера/дату через `move()` та ручні size hints: довга локалізована дата обрізалася у вузькій панелі. Використовується Qt layout із word wrap, а metadata stack має вертикальну політику Maximum. Workspace перевіряє фактичні межі labels, ширину панелі та перемикання Main/History з довгими даними й українською датою.
+
+`RepoView::panelWidget/focusPanel` адресують branches, files, changes, journal, commit та output; Repositories належить MainWindow. Фокус Commit переводить історичний вибір у working tree і відкриває composer. При переході до згорнутої панелі `MainWindow::revealPanel` відновлює доступне місце в ancestor splitters.
+
+Геометрія зберігається за `workspace/<0|1>/`: `splitter` — вертикальний RepoView, `detailSplitter` — граф/деталі в History, `outerSplitter` — ширина лівої колонки, `navigationSplitter` — репозиторії/гілки. Перед перестановкою панелей зберігається стара перспектива; Reset очищає геометрію лише поточної. Не записуйте розміри неактивних вкладок поверх активної перспективи при закритті вікна.
+
+`navigationVisible` зберігає явне приховування колонки для поточної перспективи. За відсутності цього ключа старий zero-width `outerSplitter` відновлюється: upstream AutoHideRepoSiderbar після double-click ховав спільну колонку репозиторіїв і гілок. Цю поведінку та опцію прибрано; старе значення ігнорується. Workspace відтворює double-click із legacy setting=true, перевіряє Main/History, міграцію згорнутого стану, явний toggle, focus recovery, Maximize і reopen.
+
+Maximize у MainWindow проходить реальну Qt-ієрархію від активної панелі до central widget, запам'ятовує видимих сусідів і splitter states. Відновлення показує лише раніше видимі widgets і повертає splitter states від зовнішніх до внутрішніх. Тимчасово приховані widgets зберігаються як QPointer. Виходьте з Maximize перед перемиканням перспективи, вкладки або закриттям; не записуйте тимчасову геометрію у settings.
+
+Workspace перевіряє focus усіх команд у двох перспективах; шість вбудованих панелей також перевіряються на розгортання й відновлення. Commit відкриває окремий діалог. Верхній tab bar прихований; зміна репозиторію не додає смугу вкладок. Для зміни доступної площі перевіряйте пропорції, а не рівність пікселів. Перед screenshot дайте Qt завершити layout events. Output має перерозподіляти всі поточні секції RepoView; старе `setSizes({1, height})` працює лише з двома секціями й ламає новий workspace.
+
+Під час `QTRY_*` не утримуйте raw pointer до кнопки конкретного hunk: DiffView асинхронно замінює FileWidget/HunkWidget. Повторно знаходьте кнопку через стабільний DiffView у кожній перевірці. Інакше сам тест може впасти після refresh, хоча потрібна кнопка вже існує в новому widget. На offscreen після закриття modal dialog явно активуйте батьківське вікно у фікстурі перед перевіркою фокусу.
+
+## Ubuntu-пакет
+
+`bash scripts/dev.sh package` після успішної збірки створює `.deb` у `build/packages/`. Потрібні `dpkg-deb`, `dpkg-shlibdeps` (пакет dpkg-dev) і підготовлений git-flow-next із ліцензією. Скрипт встановлює CMake component у тимчасовий DESTDIR, додає engine в `/usr/libexec/git-manager/`, desktop launcher та документацію. Системні файли розробника не змінюються.
+
+ABI-залежності визначаються з фактичних executable. Поточний preview зібраний на Ubuntu 26.04 amd64; для старішого Ubuntu потрібно збирати на відповідній системі. Перевіряйте metadata, `desktop-file-validate`, запуск розпакованого пакета, відсутність build paths у RPATH та `apt-get --simulate install` перед передачею користувачу.
+
+Повторювані перевірки зібрані в `bash scripts/dev.sh verify-package build/packages/<package>.deb`. Скрипт розпаковує пакет у власний тимчасовий каталог у build, перевіряє архітектуру, executable, ярлик, іконку, ліцензії, host libraries і RPATH, версії app/Flow та чотирисекундний offscreen-запуск. XDG config/data/cache ізольовані, DBus підключення до користувацького застосунку вимкнене. Завершує перевірку симуляцією apt і SHA-256; нічого не встановлює. Потрібні runtime-залежності пакета на поточному Ubuntu та `desktop-file-validate`/`readelf`.
+
+## Локальні залежності без sudo
+
+У поточному середовищі є Qt 6.10.2, але спочатку бракувало Core5Compat, OpenSSL і libssh2 headers. Системна установка вимагала інтерактивного sudo; для перевірок .deb-пакети розпаковані в ігнорований `build/deps/sysroot`.
+
+- Передавайте `PKG_CONFIG_PATH` для локальних `.pc`, `CMAKE_PREFIX_PATH` і `Qt6Core5Compat_DIR` для локального Qt-модуля. Системний Qt6Config не завжди знаходить модуль з іншого префікса.
+- OpenSSL має multiarch headers у `usr/include/x86_64-linux-gnu/openssl`. Зберігайте include paths або створюйте абсолютні symlink лише в локальному sysroot.
+- Якщо CMake знайшов `.a` через відсутню runtime `.so` у sysroot, використовуйте встановлені shared libraries відповідної версії; інакше можуть бракувати транзитивних залежностей OpenSSL.
+- CMake-targets `git` і `ui` мають включати `${LIBSSH2_INCLUDE_DIRS}` для нестандартного префікса.
+
+Це особливості локального sysroot, а не звичайного встановлення dev-пакетів у системі.
+
+## Візуальна перевірка
+
+Оновлюйте inventory `.reference/` перед змінами: користувач доповнює його протягом задачі. Каталог локальний та ігнорується Git. Discover виключений.
+
+```sh
+GIT_MANAGER_SCREENSHOT_DIR="$PWD/build/verification" \
+  ctest --test-dir build/release --output-on-failure -R '^Workspace$'
+```
+
+Переглядайте обидві перспективи й Git Flow-діалог. Перевіряйте частково staged файл, historical commit і перемикання двох репозиторіїв. Знімок порожнього репозиторію не доводить правильність даних у панелях.
+
+## Походження й оновлення
+
+База — Gittyup `0115d943a8692fee20642060659ddc668904bcd9`, MIT. Власний remote — `git@github.com:just-better-code/git-manager.git`. Upstream remote прибраний за вказівкою користувача.
+
+Автоматичне оновлення з релізів Gittyup типово вимкнене, щоб персональна збірка не замінилася upstream-бінарником. Ресурси й переклади зберігають upstream-назви для сумісності.
+
+## Монохромні іконки
+
+Основні команди, welcome actions і службові cloud/error icons використовують Lucide. Незмінені SVG та повна ISC/Feather MIT ліцензія лежать у `rsrc/lucide/`; точна ревізія зафіксована в README цього каталогу. `Icons::get` малює SVG через Qt Svg з `WindowText`, `Disabled/WindowText` або `HighlightedText` поточної палітри. Не додавайте desktop theme fallback до цих команд: він повертає суміш стилів і кольорів. Логотипи Git-провайдерів і кольори статусів наразі збережені.
+
+Використовуйте `Icons::get` для нових command icons; завантажуйте SVG з тієї самої ревізії, додавайте в `resources.qrc`. Розміри задавайте в логічних пікселях; Qt < 6.8 передає в `scaledPixmap` фізичний розмір, тому engine має сумісну гілку. Workspace перевіряє зміну палітри для того самого QIcon, normal/active/disabled/selected і масштаби 1/1.5/2. До пакета входить `lucide-LICENSE`, перевірювач вимагає його наявності.
+
+CMake target застосунку досі називається `gittyup`, а `git-manager` — це його output filename. Для звичайного збирання використовуйте default target; Make може прийняти `--target git-manager` за вже готовий файл і не виконати relink. Пакувальник тепер виконує default build перед staging, щоб `.deb` завжди містив актуальний застосунок і helpers.
+
+## Діалог коміту, інвентар файлів і мови
+
+CommitEditor живе у persistent `WorkspaceCommitDialog`, тому чернетка переживає Cancel. Це справжні операції індексу базового клієнта: checkboxes / Stage All / Unstage All змінюють staging; Cancel їх не відкочує. `RepoView::commitCreated` закриває діалог і очищає чернетку після успіху, включно з відкладеним підтвердженням detached HEAD. `MenuBar::instance` шукає MainWindow через ancestors, оскільки `widget->window()` тепер може бути QDialog. Перед знищенням RepoView ставиться `closing`; MainWindow::currentView не повертає його для focusChanged callbacks під час знищення children. Commit focus відкриває діалог; maximize перевіряється лише для вбудованих панелей.
+
+`WorkingTreeFiles` читає tracked/index flags та ignored через NUL-separated git ls-files. Список додаткових файлів — presentation layer; не домішуйте unchanged/ignored до native status diff. Supplemental leaf має patch index -2, не є папкою, не має staging checkbox і не потрапляє у patchIndices / diff lazy-loading. Native staging зберігає індексні біти під час unstage та пропускає flagged paths під час stage. Зміна бітів через git update-index передає NUL paths у stdin, перевіряє tracked stage-0 entries та зберігає staged blobs. Асинхронний inventory captures лише workdir; generation відкидає результати після зміни selection, loading або закриття UI.
+
+Toolbar `spacer` — QWidgetAction з Expanding size policy, який зберігається серед command IDs. При явному spacer автоматичний кінцевий spacer не додається. Повторні spacers допускаються для груп; separator має фіксовану ширину.
+
+Мови задаються розширюваним CMake-списком. Він генерує UI registry та package manifest supported-languages.txt; package verifier порівнює його з фактичними QM-каталогами. Resolver вибирає доступний exact/base locale та fallback en, не завантажуючи сторонні старі переклади навіть за попереднім налаштуванням ru. Qt translation path визначається через qmake -query. Під час доповнення TS залишайте неперекладене unfinished; зберігайте placeholders та HTML. Після lupdate перевіряйте й актуалізуйте український каталог.

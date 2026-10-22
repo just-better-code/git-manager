@@ -22,6 +22,10 @@ class BlameEditor;
 class StatePushButton;
 class DiffView;
 class QLabel;
+class SideBySideDiff;
+class QLineEdit;
+class QMenu;
+class QAction;
 
 // button in treeview:
 // https://stackoverflow.com/questions/40716138/how-to-add-a-button-to-a-qtreeview-row
@@ -50,6 +54,11 @@ public:
   void findPrevious() override;
 
   uint32_t setDiffCounter() { return mSetDiffCounter; }
+  QWidget *filePanel() const { return mFilePanel; }
+  void navigateChange(bool previous = false);
+  void stageSelection(bool staged);
+  void refreshFileFilters(bool rememberSelection = true);
+  static QList<QAction *> createFileFilterActions(QObject *parent, bool shortcuts = false);
 
 private slots:
   void collapseCountChanged(int count);
@@ -109,6 +118,22 @@ private:
    * Shows BlameEditor or DiffView
    */
   QStackedWidget *mFileView{nullptr};
+  QWidget *mFilePanel{nullptr};
+  SideBySideDiff *mSideBySide{nullptr};
+  QAction *mComparisonMode{nullptr};
+  int mComparison = 0;
+  QLineEdit *mDiffSearch{nullptr};
+  QMenu *mFindMenu{nullptr};
+  QAction *mDiffContext{nullptr};
+  int mContextLines = 3;
+  QAction *mIgnoreWhitespace{nullptr};
+  QAction *mHighlightWords{nullptr};
+  QList<QAction *> mViewActions;
+  QAction *mDiffNotice{nullptr};
+  QLabel *mDiffTitle{nullptr};
+  QLabel *mInventoryNotice{nullptr};
+  quint64 mInventoryGeneration = 0;
+  int mRequestedView = 2;
   bool mIgnoreSelectionChange{false};
 
   git::Diff mDiff;

@@ -1,16 +1,12 @@
 option(UPDATE_TRANSLATIONS
        "Update translation (*.ts) files when source files change")
 
-set(LANGUAGES
-    de
-    ru
-    en
-    es
-    ja
-    pt
-    pt_BR
-    sv
-    zh_CN)
+set(LANGUAGES en uk)
+string(JOIN "\n" LANGUAGE_MANIFEST ${LANGUAGES})
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/supported-languages.txt"
+  CONTENT "${LANGUAGE_MANIFEST}\n")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/supported-languages.txt"
+  DESTINATION ${L10N_INSTALL_DIR} COMPONENT ${GITTYUP_NAME})
 
 set(SRC_DIR ${CMAKE_SOURCE_DIR}/src)
 file(GLOB_RECURSE SOURCE_FILES ${SRC_DIR}/*.h ${SRC_DIR}/*.cpp ${SRC_DIR}/*.mm)

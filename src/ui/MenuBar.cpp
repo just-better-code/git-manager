@@ -16,8 +16,12 @@
 #include "HotkeyManager.h"
 #include "MainWindow.h"
 #include "RepoView.h"
+#include "GitFlowDialog.h"
+#include "DoubleTreeWidget.h"
+#include "ToolBar.h"
 #include "TabWidget.h"
 #include "StateAction.h"
+#include <QActionGroup>
 #include "app/Application.h"
 #include "conf/RecentRepositories.h"
 #include "conf/RecentRepository.h"
@@ -486,6 +490,47 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   // View
   QMenu *viewMenu = addMenu(tr("View"));
 
+  QAction *workingLayout = viewMenu->addAction(tr("Main Perspective"));
+  workingLayout->setObjectName("command.main");
+  workingLayout->setCheckable(true);
+  workingLayout->setShortcut(QKeySequence("Ctrl+Alt+1"));
+  connect(workingLayout, &QAction::triggered, this, [this] {
+    if (view()) view()->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+  });
+  QAction *historyLayout = viewMenu->addAction(tr("History Perspective"));
+  historyLayout->setObjectName("command.history");
+  historyLayout->setCheckable(true);
+  auto perspectiveGroup = new QActionGroup(this);
+  perspectiveGroup->addAction(workingLayout);
+  perspectiveGroup->addAction(historyLayout);
+  historyLayout->setShortcut(QKeySequence("Ctrl+Alt+2"));
+  connect(historyLayout, &QAction::triggered, this, [this] {
+    if (view()) view()->setWorkspaceLayout(RepoView::HistoryLayout);
+  });
+  auto previousChange = viewMenu->addAction(tr("Previous Change"));
+  previousChange->setShortcut(QKeySequence("Shift+F6"));
+  connect(previousChange, &QAction::triggered, this, [this] {
+    if (view()) view()->navigateChange(true);
+  });
+  auto nextChange = viewMenu->addAction(tr("Next Change"));
+  nextChange->setShortcut(QKeySequence("F6"));
+  connect(nextChange, &QAction::triggered, this, [this] {
+    if (view()) view()->navigateChange();
+  });
+  viewMenu->addSeparator();
+
+  mToggleNavigation = viewMenu->addAction(tr("Repository and Branch Sidebar"));
+  mToggleNavigation->setObjectName("command.toggleNavigation");
+  mToggleNavigation->setCheckable(true);
+  mToggleNavigation->setShortcut(QKeySequence("Ctrl+Alt+0"));
+  connect(mToggleNavigation, &QAction::triggered, this, [this](bool checked) {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->setSideBarVisible(checked);
+  });
+
+  auto configureToolbar = viewMenu->addAction(tr("Configure Toolbar..."));
+  connect(configureToolbar, &QAction::triggered, this, [this] {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->toolBar()->configureCommands();
+  });
   mRefresh = viewMenu->addAction(tr("Refresh"));
   refreshHotkey.use(mRefresh);
   connect(mRefresh, &QAction::triggered, [this] { view()->refresh(); });
@@ -499,23 +544,14 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     view->setLogVisible(!view->isLogVisible());
   });
 
-  mToggleMaximize = new StateAction(tr("Normal"), tr("Maximize"), viewMenu);
+  mToggleMaximize = new QAction(tr("Maximize View"), viewMenu);
+  mToggleMaximize->setObjectName("command.maximizePanel");
+  mToggleMaximize->setCheckable(true);
   viewMenu->addAction(mToggleMaximize);
   toggleMaximizeHotkey.use(mToggleMaximize);
-  mToggleMaximize->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
-  connect(mToggleMaximize, &QAction::triggered, [this] {
-    bool maximize = mToggleMaximize->isActive();
-    RepoView *view = this->view();
-    RepoView::DetailSplitterWidgets widget =
-        view->detailSplitterMaximize(maximize);
-    assert(!maximize ||
-           (maximize == true &&
-            widget != RepoView::DetailSplitterWidgets::NotDefined));
-
-    QList<RepoView *> repos = this->views();
-    for (auto repo : repos) {
-      repo->detailSplitterMaximize(maximize, widget);
-    }
+  mToggleMaximize->setShortcuts({QKeySequence("Shift+F11"), QKeySequence("Ctrl+M")});
+  connect(mToggleMaximize, &QAction::triggered, this, [this](bool checked) {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->setPanelMaximized(checked);
   });
 
   mToggleView = viewMenu->addAction(tr("Show Tree View"));
@@ -532,6 +568,10 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     setHidden(!isHidden());
     Settings::instance()->setValue(Setting::Id::HideMenuBar, isHidden());
   });
+
+  viewMenu->addSeparator();
+  mFileFilterActions = DoubleTreeWidget::createFileFilterActions(this, true);
+  viewMenu->addActions(mFileFilterActions);
 
   // Repository
   QMenu *repository = addMenu(tr("Repository"));
@@ -693,6 +733,10 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     dialog->open();
   });
 
+  mContinueRebase = branch->addAction(tr("Continue Rebase"));
+  mContinueRebase->setObjectName("command.continueRebase");
+  connect(mContinueRebase, &QAction::triggered, this, [this] { if (view()) view()->continueRebase(); });
+
   mSquash = branch->addAction(tr("Squash..."));
   squashHotkey.use(mSquash);
   connect(mSquash, &QAction::triggered, [this] {
@@ -710,6 +754,59 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   mAbort = branch->addAction(tr("Abort Merge"));
   abortHotkey.use(mAbort);
   connect(mAbort, &QAction::triggered, [this] { view()->mergeAbort(); });
+
+  QMenu *gitFlow = new QMenu(tr("Git Flow"), branch);
+  branch->insertMenu(branch->actions().first(), gitFlow);
+  gitFlow->setObjectName("GitFlowMenu");
+  QAction *manageFlow = gitFlow->addAction(tr("Manage Workflow..."));
+  manageFlow->setShortcut(QKeySequence("Ctrl+Shift+G"));
+  connect(gitFlow, &QMenu::aboutToShow, this, [this, manageFlow] {
+    manageFlow->setEnabled(view() && !view()->repo().isBare());
+  });
+  connect(manageFlow, &QAction::triggered, this, [this] {
+    if (auto repo = view())
+      (new GitFlowDialog(repo))->open();
+  });
+  gitFlow->addSeparator();
+  auto integrate = gitFlow->addAction(tr("Integrate Parent Branch..."));
+  connect(gitFlow, &QMenu::aboutToShow, this, [this, integrate] {
+    bool enabled = false;
+    if (view() && !view()->repo().isBare()) {
+      git::GitFlow flow(view()->repo().workdir().path());
+      enabled = !flow.currentName("feature").isEmpty() && !flow.recovery().active;
+    }
+    integrate->setEnabled(enabled);
+  });
+  connect(integrate, &QAction::triggered, this, [this] {
+    if (!view()) return;
+    auto dialog = new GitFlowDialog(view());
+    dialog->selectOperation("feature", "update");
+    dialog->open();
+  });
+  for (const auto &topic : {"feature", "release", "hotfix", "support"}) {
+    for (const auto &operation : {"start", "finish"}) {
+      if (QString(topic) == "support" && QString(operation) == "finish") continue;
+      QString title = QString("%1 %2...").arg(operation, topic);
+      title[0] = title[0].toUpper();
+      auto action = gitFlow->addAction(title);
+      connect(gitFlow, &QMenu::aboutToShow, this, [this, action, topic, operation] {
+        bool enabled = false;
+        if (view() && !view()->repo().isBare()) {
+          git::GitFlow flow(view()->repo().workdir().path());
+          enabled = flow.configuration().topics.contains(topic);
+          if (QString(operation) == "finish") enabled = enabled && !flow.currentName(topic).isEmpty();
+          enabled = enabled && !flow.recovery().active;
+        }
+        action->setEnabled(enabled);
+      });
+      connect(action, &QAction::triggered, this, [this, topic, operation] {
+        if (!view()) return;
+        auto dialog = new GitFlowDialog(view());
+        dialog->selectOperation(topic, operation);
+        dialog->open();
+      });
+    }
+  }
 
   // Submodule
   QMenu *submodule = addMenu(tr("Submodule"));
@@ -795,6 +892,48 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
 
   // Window
   QMenu *windowMenu = addMenu(tr("Window"));
+  mFullScreen = windowMenu->addAction(tr("Full Screen"));
+  mFullScreen->setObjectName("command.fullScreen");
+  mFullScreen->setCheckable(true);
+  mFullScreen->setShortcut(QKeySequence("F11"));
+  connect(mFullScreen, &QAction::triggered, this, [this](bool checked) {
+    auto win = window();
+    win->setWindowState(checked ? win->windowState() | Qt::WindowFullScreen
+                                : win->windowState() & ~Qt::WindowFullScreen);
+  });
+  windowMenu->addAction(mToggleMaximize);
+  windowMenu->addSeparator();
+  mFocusRepositories = windowMenu->addAction(tr("Repositories"));
+  mFocusRepositories->setObjectName("command.focusRepositories");
+  mFocusRepositories->setShortcut(QKeySequence("Ctrl+Shift+1"));
+  connect(mFocusRepositories, &QAction::triggered, this, [this] {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->focusRepositories();
+  });
+  auto panelAction = [this, windowMenu](const QString &label, const QString &id,
+                                        int number, RepoView::WorkspacePanel panel) {
+    auto action = windowMenu->addAction(label);
+    action->setObjectName("command.focus" + id);
+    action->setShortcut(QKeySequence(QString("Ctrl+Shift+%1").arg(number)));
+    connect(action, &QAction::triggered, this, [this, panel] {
+      if (view()) view()->focusPanel(panel);
+    });
+    mPanelActions << action;
+  };
+  panelAction(tr("Branches"), "Branches", 2, RepoView::BranchesPanel);
+  panelAction(tr("Files"), "Files", 3, RepoView::FilesPanel);
+  panelAction(tr("Changes"), "Changes", 4, RepoView::ChangesPanel);
+  panelAction(tr("Journal"), "Journal", 5, RepoView::JournalPanel);
+  panelAction(tr("Commit"), "Commit", 6, RepoView::CommitPanel);
+  panelAction(tr("Output"), "Output", 7, RepoView::OutputPanel);
+  windowMenu->addSeparator();
+  mResetPerspective = windowMenu->addAction(tr("Reset Perspective"));
+  mResetPerspective->setObjectName("command.resetPerspective");
+  connect(mResetPerspective, &QAction::triggered, this, [this] {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->resetPerspective();
+  });
+  windowMenu->addAction(workingLayout);
+  windowMenu->addAction(historyLayout);
+  windowMenu->addSeparator();
   mPrevTab = windowMenu->addAction(tr("Show Previous Tab"));
   prevTabHotkey.use(mPrevTab);
   connect(mPrevTab, &QAction::triggered, [this] {
@@ -834,9 +973,11 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   connect(about, &QAction::triggered,
           [] { AboutDialog::openSharedInstance(); });
 
+#ifdef ENABLE_UPDATE_OVER_GUI
   QAction *update = help->addAction(tr("Check For Updates..."));
   update->setMenuRole(QAction::ApplicationSpecificRole);
   connect(update, &QAction::triggered, Updater::instance(), &Updater::update);
+#endif
 
   QAction *plugin = help->addAction(tr("Plugin Documentation..."));
   connect(plugin, &QAction::triggered, [] {
@@ -1010,9 +1151,19 @@ void MenuBar::updateView() {
   MainWindow *win = qobject_cast<MainWindow *>(window());
   RepoView *view = win ? win->currentView() : nullptr;
   mRefresh->setEnabled(view);
+  mToggleNavigation->setEnabled(win);
+  mToggleNavigation->setChecked(win && win->isSideBarVisible());
+  for (auto action : mFileFilterActions) action->setEnabled(view && view->commits().isEmpty());
   mToggleLog->setEnabled(view);
   mToggleView->setEnabled(view);
   mToggleMaximize->setEnabled(view);
+  mToggleMaximize->setChecked(win && win->isPanelMaximized());
+  mToggleMaximize->setText(win && win->isPanelMaximized() ? tr("Restore View") : tr("Maximize View"));
+  for (auto name : {"command.main", "command.history"})
+    findChild<QAction *>(name)->setEnabled(view);
+  findChild<QAction *>("command.main")->setChecked(view && view->workspaceLayout() == RepoView::WorkingTreeLayout);
+  findChild<QAction *>("command.history")->setChecked(view && view->workspaceLayout() == RepoView::HistoryLayout);
+  mFullScreen->setChecked(window()->isFullScreen());
 
   if (!view)
     return;
@@ -1026,6 +1177,7 @@ void MenuBar::updateView() {
 void MenuBar::updateRepository() {
   MainWindow *win = qobject_cast<MainWindow *>(window());
   RepoView *view = win ? win->currentView() : nullptr;
+  if (win) win->toolBar()->updateRepository();
   mConfigureRepository->setEnabled(view);
   mCommit->setEnabled(view && view->isCommitEnabled());
   mStageAll->setEnabled(view && view->isStageEnabled());
@@ -1065,6 +1217,7 @@ void MenuBar::updateBranch() {
 
   mMerge->setEnabled(head.isValid());
   mRebase->setEnabled(head.isValid());
+  mContinueRebase->setEnabled(view && view->repo().rebaseOngoing());
   mSquash->setEnabled(head.isValid());
 
   bool merging = false;
@@ -1132,6 +1285,9 @@ void MenuBar::updateHistory() {
 
 void MenuBar::updateWindow() {
   MainWindow *win = qobject_cast<MainWindow *>(window());
+  mFocusRepositories->setEnabled(win);
+  for (auto action : mPanelActions) action->setEnabled(win && win->currentView());
+  mResetPerspective->setEnabled(win && win->currentView());
   mPrevTab->setEnabled(win && win->count() > 1);
   mNextTab->setEnabled(win && win->count() > 1);
 }
@@ -1167,7 +1323,9 @@ MenuBar *MenuBar::instance(QWidget *widget) {
 #else
   Q_ASSERT(widget);
 
-  QMainWindow *window = qobject_cast<QMainWindow *>(widget->window());
+  QMainWindow *window = nullptr;
+  for (auto parent = widget; parent && !window; parent = parent->parentWidget())
+    window = qobject_cast<QMainWindow *>(parent);
   if (!window)
     return nullptr;
 
@@ -1178,8 +1336,19 @@ MenuBar *MenuBar::instance(QWidget *widget) {
 #endif
 }
 
-bool MenuBar::isMaximized() { return mToggleMaximize->isActive(); }
+bool MenuBar::isMaximized() { return mToggleMaximize->isChecked(); }
 
 void MenuBar::registerActions(QWidget *parent) const {
   parent->addActions(actions());
+}
+
+QList<QPair<QString, QAction *>> MenuBar::toolbarCommands() const {
+  return {{"fetch", mFetch}, {"fetchAll", mFetchAll}, {"pull", mPull},
+          {"push", mPush}, {"checkout", mCheckout}, {"newBranch", mNewBranch},
+          {"merge", mMerge}, {"rebase", mRebase}, {"stageAll", mStageAll},
+          {"unstageAll", mUnstageAll}, {"amend", mAmendCommit},
+          {"stash", mStash}, {"applyStash", mStashPop}, {"refresh", mRefresh},
+          {"output", mToggleLog}, {"tree", mToggleView},
+          {"main", findChild<QAction *>("command.main")},
+          {"history", findChild<QAction *>("command.history")}};
 }

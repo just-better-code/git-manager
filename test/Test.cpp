@@ -11,6 +11,9 @@
 #include "Debug.h"
 #include "git/Config.h"
 #include "ui/RepoView.h"
+#include "ui/CommitEditor.h"
+#include <QDialog>
+#include <QPushButton>
 // #include <JlCompress.h>
 #include <exception>
 #include <QFileInfo>
@@ -245,6 +248,22 @@ void fetch(RepoView *view, git::Remote remote) {
   loop.exec();
 
   QVERIFY(!watcher.result().error());
+}
+
+void commit(RepoView *view, bool force) {
+  view->commit();
+  auto dialog = view->findChild<QDialog *>("WorkspaceCommitDialog");
+  QTRY_VERIFY(dialog && dialog->isVisible());
+  QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
+  if (force) {
+    auto editor = dialog->findChild<CommitEditor *>();
+    QVERIFY(editor);
+    editor->commit(true);
+  } else {
+    auto submit = dialog->findChild<QPushButton *>("SubmitCommit");
+    QVERIFY(submit && submit->isEnabled());
+    QTest::mouseClick(submit, Qt::LeftButton);
+  }
 }
 
 Application createApp(int &argc, char *argv[]) {

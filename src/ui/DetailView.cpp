@@ -15,6 +15,11 @@
 #include "DoubleTreeWidget.h"
 #include "TreeWidget.h"
 #include "CommitEditor.h"
+#include "DiffTreeModel.h"
+#include "TreeView.h"
+#include "TreeProxy.h"
+#include <QDialog>
+#include <QHeaderView>
 #include "conf/Settings.h"
 #include "git/Commit.h"
 #include "git/Config.h"
@@ -111,114 +116,42 @@ public:
   }
 };
 
+// Let Qt account for wrapped identities and long locale dates when a History
+// panel is narrowed. Manual label positions clipped the date on some styles.
 class AuthorCommitterDate : public QWidget {
 public:
   AuthorCommitterDate(QWidget *parent = nullptr) : QWidget(parent) {
+    auto layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(3);
     mAuthor = new QLabel(this);
-    mAuthor->setTextInteractionFlags(kTextFlags);
-
+    mAuthor->setObjectName("CommitAuthor");
     mCommitter = new QLabel(this);
-    mCommitter->setTextInteractionFlags(kTextFlags);
-
+    mCommitter->setObjectName("CommitCommitter");
     mDate = new QLabel(this);
-    mDate->setTextInteractionFlags(kTextFlags);
-
-    mHorizontalSpacing =
-        style()->pixelMetric(QStyle::PM_LayoutHorizontalSpacing);
-    mVerticalSpacing = style()->pixelMetric(QStyle::PM_LayoutVerticalSpacing);
-  }
-
-  void moveEvent(QMoveEvent *event) override { updateLayout(); }
-
-  void resizeEvent(QResizeEvent *event) override { updateLayout(); }
-
-  QSize sizeHint() const override {
-    QSize date = mDate->sizeHint();
-    QSize author = mAuthor->sizeHint();
-    QSize committer = mCommitter->sizeHint();
-    int width = author.width() + date.width() + mHorizontalSpacing;
-    int height;
-    if (mSameAuthorCommitter)
-      height = qMax(qMax(author.height(), committer.height()), date.height());
-    else
-      height = qMax(author.height(), date.height()) + committer.height() +
-               mVerticalSpacing;
-    return QSize(width, height);
-  }
-
-  QSize minimumSizeHint() const override {
-    QSize date = mDate->minimumSizeHint();
-    QSize author = mAuthor->minimumSizeHint();
-    QSize committer = mAuthor->minimumSizeHint();
-    int width = qMax(qMax(author.width(), committer.width()), date.width());
-    int height;
-    if (mSameAuthorCommitter)
-      height = qMax(qMax(author.height(), committer.height()), date.height());
-    else
-      height = qMax(author.height(), date.height()) + committer.height() +
-               mVerticalSpacing;
-    return QSize(width, height);
-  }
-
-  bool hasHeightForWidth() const override { return true; }
-
-  int heightForWidth(int width) const override {
-    int date = mDate->sizeHint().height();
-    int author = mAuthor->sizeHint().height();
-    int committer = mCommitter->sizeHint().height();
-    bool wrapped = (width < sizeHint().width());
-    int unwrappedHeight =
-        mSameAuthorCommitter
-            ? qMax(committer, qMax(author, date))
-            : qMax(author + committer + mVerticalSpacing, date);
-    return wrapped ? (author + committer + date + 2 * mVerticalSpacing)
-                   : unwrappedHeight;
+    mDate->setObjectName("CommitDate");
+    for (auto label : {mAuthor, mCommitter, mDate}) {
+      label->setTextInteractionFlags(kTextFlags);
+      label->setWordWrap(true);
+      label->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+      layout->addWidget(label);
+    }
+    mCommitter->hide();
   }
 
   void setAuthorCommitter(const QString &author, const QString &committer) {
-    mSameAuthorCommitter = author == committer;
-    if (mSameAuthorCommitter) {
-      mAuthor->setText(tr("Author/Committer: %1").arg(author));
-      mAuthor->adjustSize();
-      mCommitter->setVisible(false);
-    } else {
-      mAuthor->setText(tr("Author: %1").arg(author));
-      mAuthor->adjustSize();
-      mCommitter->setText(tr("Committer: %1").arg(committer));
-      mCommitter->adjustSize();
-      mCommitter->setVisible(true);
-    }
-    updateLayout();
+    const bool same = author == committer;
+    mAuthor->setText((same ? tr("Author/Committer: %1") : tr("Author: %1")).arg(author));
+    mCommitter->setText(tr("Committer: %1").arg(committer));
+    mCommitter->setVisible(!same);
   }
 
-  void setDate(const QString &date) {
-    mDate->setText(date);
-    mDate->adjustSize();
-    updateLayout();
-  }
+  void setDate(const QString &date) { mDate->setText(date); }
 
 private:
-  void updateLayout() {
-    mAuthor->move(0, 0);
-    if (mCommitter->isVisible())
-      mCommitter->move(0, mAuthor->height() + mVerticalSpacing);
-
-    bool wrapped = (width() < sizeHint().width());
-    int x = wrapped ? 0 : width() - mDate->width();
-    int y = wrapped ? mAuthor->height() + mCommitter->height() +
-                          2 * mVerticalSpacing
-                    : 0;
-    mDate->move(x, y);
-    updateGeometry();
-  }
-
   QLabel *mAuthor;
   QLabel *mCommitter;
   QLabel *mDate;
-
-  int mHorizontalSpacing;
-  int mVerticalSpacing;
-  bool mSameAuthorCommitter{false};
 };
 
 class CommitDetail : public QFrame {
@@ -251,7 +184,6 @@ public:
     details->setSpacing(6);
     details->addWidget(mAuthorCommitterDate); // line 1 + 2
     details->addLayout(line3);
-    details->addStretch();
 
     mPicture = new QLabel(this);
 
@@ -292,9 +224,9 @@ public:
     };
 
     git::RepositoryNotifier *notifier = view->repo().notifier();
-    connect(notifier, &git::RepositoryNotifier::referenceAdded, resetRefs);
-    connect(notifier, &git::RepositoryNotifier::referenceRemoved, resetRefs);
-    connect(notifier, &git::RepositoryNotifier::referenceUpdated, resetRefs);
+    connect(notifier, &git::RepositoryNotifier::referenceAdded, this, resetRefs);
+    connect(notifier, &git::RepositoryNotifier::referenceRemoved, this, resetRefs);
+    connect(notifier, &git::RepositoryNotifier::referenceUpdated, this, resetRefs);
   }
 
   void setReferences(const QList<git::Commit> &commits) {
@@ -397,8 +329,8 @@ public:
     mAuthorCommitterDate->setDate(
         brightText(QLocale().toString(date, QLocale::LongFormat)));
     mAuthorCommitterDate->setAuthorCommitter(
-        kAuthorFmt.arg(author.name(), author.email()),
-        kAuthorFmt.arg(committer.name(), committer.email()));
+        kAuthorFmt.arg(author.name().toHtmlEscaped(), author.email().toHtmlEscaped()),
+        kAuthorFmt.arg(committer.name().toHtmlEscaped(), committer.email().toHtmlEscaped()));
 
     QStringList parents;
     for (const git::Commit &parent : commit.parents()) {
@@ -501,45 +433,84 @@ DetailView::DetailView(const git::Repository &repo, QWidget *parent)
   layout->setSpacing(0);
 
   mDetail = new StackedWidget(this);
+  mDetail->setObjectName("HistoricalCommitDetails");
+  mDetail->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
   mDetail->setVisible(false);
   layout->addWidget(mDetail);
 
   // Shown when a commit is selected
   mDetail->addWidget(new CommitDetail(this));
 
-  mAuthorLabel = new QLabel(this);
+  // Working-tree messages are composed in a dialog, leaving the workspace
+  // available for files, changes, and the journal.
+  mDetail->addWidget(new QWidget(this));
+  mCommitDialog = new QDialog(this);
+  mCommitDialog->setObjectName("WorkspaceCommitDialog");
+  mCommitDialog->setWindowTitle(tr("Commit"));
+  mCommitDialog->setWindowModality(Qt::WindowModal);
+  mCommitDialog->resize(760, 650);
+  auto dialogLayout = new QVBoxLayout(mCommitDialog);
+  auto title = new QLabel(tr("Commit local or staged changes"), mCommitDialog);
+  auto titleFont = title->font();
+  titleFont.setPointSize(titleFont.pointSize() + 3);
+  title->setFont(titleFont);
+  dialogLayout->addWidget(title);
+  auto hint = new QLabel(tr("Select staged content below and provide a commit message. Checkboxes update the index."), mCommitDialog);
+  hint->setWordWrap(true);
+  dialogLayout->addWidget(hint);
+  mCommitFiles = new DiffTreeModel(repo, mCommitDialog);
+  mCommitFiles->enableListView(true);
+  auto files = new TreeView(mCommitDialog, "CommitFiles");
+  auto proxy = new TreeProxy(false, mCommitFiles, files);
+  proxy->setRecursiveFilteringEnabled(true);
+  proxy->enableFilter(false);
+  files->setModel(proxy);
+  files->updateView();
+  files->setRootIsDecorated(false);
+  files->setSelectionBehavior(QAbstractItemView::SelectRows);
+  files->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+  files->header()->setStretchLastSection(true);
+  dialogLayout->addWidget(files, 2);
+  mAuthorLabel = new QLabel(mCommitDialog);
   mAuthorLabel->setTextFormat(Qt::TextFormat::RichText);
-  connect(mAuthorLabel, &QLabel::linkActivated, this,
-          &DetailView::authorLinkActivated);
+  connect(mAuthorLabel, &QLabel::linkActivated, this, &DetailView::authorLinkActivated);
   updateAuthor();
-
-  // Shown when the working directory is dirty
-  mCommitEditor = new CommitEditor(repo, this);
-
-  auto editorFrame = new QWidget(this);
-  auto editor = new QVBoxLayout(editorFrame);
-  editor->addWidget(mAuthorLabel);
-  editor->addWidget(mCommitEditor);
-
-  mDetail->addWidget(editorFrame);
+  dialogLayout->addWidget(mAuthorLabel);
+  mCommitEditor = new CommitEditor(repo, mCommitDialog);
+  connect(mCommitEditor, &CommitEditor::amendChanged, this, &DetailView::updateAuthor);
+  dialogLayout->addWidget(mCommitEditor, 1);
+  connect(RepoView::parentView(this), &RepoView::commitCreated, this, [this] {
+    mCommitEditor->resetAfterCommit();
+    mCommitDialog->accept();
+  });
 
   mContent = new QStackedWidget(this);
   layout->addWidget(mContent, 1);
 
   mContent->addWidget(new DoubleTreeWidget(repo, this));
   mContent->addWidget(new TreeWidget(repo, this));
+  connect(RepoView::parentView(this), &RepoView::workspaceLayoutChanged,
+          this, &DetailView::updateCommitDetailsVisibility);
 }
 
 DetailView::~DetailView() {}
 
+void DetailView::focusCommitEditor() {
+  updateCommitDialog();
+  mCommitDialog->show();
+  mCommitDialog->raise();
+  mCommitDialog->activateWindow();
+  if (auto message = mCommitEditor->findChild<QTextEdit *>("MessageEditor"))
+    message->setFocus(Qt::ShortcutFocusReason);
+}
+
 void DetailView::commit(bool force) {
-  Q_ASSERT(isCommitEnabled());
-  mCommitEditor->commit(force);
+  Q_UNUSED(force)
+  focusCommitEditor();
 }
 
 bool DetailView::isCommitEnabled() const {
-  return (mDetail->currentIndex() == EditorIndex &&
-          mCommitEditor->isCommitEnabled());
+  return RepoView::parentView(this)->repo().isValid();
 }
 
 bool DetailView::isRebaseContinueVisible() const {
@@ -597,17 +568,22 @@ void DetailView::setCommitMessage(const QString &message) {
 
 QString DetailView::commitMessage() const { return mCommitEditor->message(); }
 
+void DetailView::updateCommitDetailsVisibility() {
+  const auto view = RepoView::parentView(this);
+  mDetail->setVisible(view->workspaceLayout() == RepoView::HistoryLayout &&
+                      !view->commits().isEmpty());
+}
+
 void DetailView::setDiff(const git::Diff &diff, const QString &file,
                          const QString &pathspec) {
   RepoView *view = RepoView::parentView(this);
   QList<git::Commit> commits = view->commits();
 
   mDetail->setCurrentIndex(commits.isEmpty() ? EditorIndex : CommitIndex);
-  mDetail->setVisible(diff.isValid());
+  updateCommitDetailsVisibility();
 
-  if (commits.isEmpty()) {
-    mCommitEditor->setDiff(diff);
-  } else {
+  updateCommitDialog();
+  if (!commits.isEmpty()) {
     static_cast<CommitDetail *>(mDetail->currentWidget())->setCommits(commits);
   }
 
@@ -618,15 +594,27 @@ void DetailView::setDiff(const git::Diff &diff, const QString &file,
   MenuBar::instance(this)->updateRepository();
 }
 
+void DetailView::updateCommitDialog() {
+  // The composer always edits the index, including when a clean repository
+  // has no Working Tree row and the graph remains on a historical commit.
+  const auto status = RepoView::parentView(this)->workingTreeDiff();
+  mCommitEditor->setDiff(status);
+  mCommitFiles->setDiff(status);
+  if (auto files = mCommitDialog->findChild<TreeView *>("CommitFiles")) {
+    files->updateView();
+    files->expandAll();
+  }
+}
+
 void DetailView::setLoading() {
   // Commit metadata (author, date, message, parents, refs, ...) comes from
   // the selected commit(s), not the diff, so this can easily be shown
   // immediatly.
   RepoView *view = RepoView::parentView(this);
   QList<git::Commit> commits = view->commits();
+  updateCommitDetailsVisibility();
   if (!commits.isEmpty()) {
     mDetail->setCurrentIndex(CommitIndex);
-    mDetail->setVisible(true);
     static_cast<CommitDetail *>(mDetail->currentWidget())->setCommits(commits);
   }
 
@@ -661,17 +649,22 @@ QString DetailView::overrideEmail() const { return mOverrideEmail; }
 
 void DetailView::updateAuthor() {
   git::Config config = RepoView::parentView(this)->repo().gitConfig();
+  const auto amended = mCommitEditor ? mCommitEditor->amendedHead() : git::Reference();
+  const auto authorName = amended.isValid() ? amended.target().author().name()
+                                           : config.value<QString>("user.name");
+  const auto authorEmail = amended.isValid() ? amended.target().author().email()
+                                            : config.value<QString>("user.email");
 
   QString text = "<a href=\"changeAuthor\"><b>" + tr("Author:") + "</b></a> ";
 
   if (mOverrideUser.isEmpty())
-    text += config.value<QString>("user.name").toHtmlEscaped();
+    text += authorName.toHtmlEscaped();
   else
     text += mOverrideUser.toHtmlEscaped();
 
   if (mOverrideEmail.isEmpty())
     text +=
-        " &lt;" + config.value<QString>("user.email").toHtmlEscaped() + "&gt;";
+        " &lt;" + authorEmail.toHtmlEscaped() + "&gt;";
   else
     text += " &lt;" + mOverrideEmail.toHtmlEscaped() + "&gt;";
 

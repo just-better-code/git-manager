@@ -139,7 +139,7 @@ void TestInitRepo::commitFile() {
   QVERIFY(stageAll);
 
   mouseClick(stageAll, Qt::LeftButton);
-  view->commit();
+  Test::commit(view);
 }
 
 void TestInitRepo::amendCommit() {

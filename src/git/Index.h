@@ -50,6 +50,8 @@ public:
   void setMode(const QString &path, git_filemode_t mode);
 
   bool isTracked(const QString &path) const;
+  bool assumeUnchanged(const QString &path) const;
+  bool skipWorktree(const QString &path) const;
   StagedState isStaged(const QString &path) const;
   void setStaged(const QStringList &paths, bool staged, bool yieldFocus = true);
 

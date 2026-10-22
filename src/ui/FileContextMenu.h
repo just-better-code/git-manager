@@ -42,7 +42,8 @@ private:
 
   RepoView *mView;
   QStringList mFiles;
-  QAction *mDoubleClickAction;
+  QAction *mDoubleClickAction{nullptr};
+  void addIndexFlagsActions(const QStringList &files);
 
   friend class TestTreeView;
 };

@@ -11,6 +11,7 @@
 #define REFERENCEVIEW_H
 
 #include <QTreeView>
+#include <QSet>
 #include "git/Commit.h"
 
 namespace git {
@@ -24,6 +25,7 @@ class ReferenceView : public QTreeView {
   Q_OBJECT
 
 public:
+  enum Role { QualifiedNameRole = Qt::UserRole + 1 };
   enum Kind {
     InvalidRef = 0x1, // invalid element
     DetachedHead = 0x2,
@@ -53,6 +55,7 @@ public:
   static QString kindString(const git::Reference &ref);
 
   void setCommit(const git::Commit &commit);
+  void setHierarchical(bool enabled);
 
 signals:
   void checkedOut();
@@ -65,6 +68,9 @@ protected:
 
 private:
   bool mPopup;
+  bool mHierarchical = false;
+  bool mRestoringExpansion = false;
+  QSet<QString> mCollapsedPaths;
   QAbstractItemModel *mSource;
 };
 

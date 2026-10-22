@@ -121,7 +121,7 @@ void TestAmend::testAmendAddFile() {
     QVERIFY(editor);
 
     editor->setText("base commit");
-    view->commit();
+    Test::commit(view);
     Test::refresh(view, false);
 
     // Create branch and stage changes

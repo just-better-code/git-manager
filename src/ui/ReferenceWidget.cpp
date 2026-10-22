@@ -29,7 +29,7 @@ QModelIndex findReference(QAbstractItemModel *model,
                           const git::Reference &ref) {
   // Match by name.
   QModelIndexList indexes = model->match(
-      model->index(0, 0), Qt::DisplayRole, ref.name(), 1,
+      model->index(0, 0), ReferenceView::QualifiedNameRole, ref.qualifiedName(), 1,
       Qt::MatchFixedString | Qt::MatchCaseSensitive | Qt::MatchRecursive);
   return !indexes.isEmpty() ? indexes.first() : QModelIndex();
 }
@@ -102,6 +102,16 @@ private:
 };
 
 } // namespace
+
+void ReferenceWidget::setPersistent(bool persistent) {
+  mView->setHierarchical(persistent);
+  mView->setMaximumHeight(persistent ? QWIDGETSIZE_MAX : 200);
+  mView->setSizePolicy(QSizePolicy::Preferred,
+                       persistent ? QSizePolicy::Expanding : QSizePolicy::Fixed);
+  if (auto button = findChild<ExpandButton *>())
+    button->setChecked(persistent);
+  mView->setVisible(persistent);
+}
 
 ReferenceWidget::ReferenceWidget(const git::Repository &repo,
                                  ReferenceView::Kinds kinds, QWidget *parent)
