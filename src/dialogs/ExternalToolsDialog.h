@@ -12,18 +12,12 @@
 
 #include <QDialog>
 
-class ExternalToolsModel;
-class QVBoxLayout;
-
 class ExternalToolsDialog : public QDialog {
   Q_OBJECT
 
 public:
   ExternalToolsDialog(const QString &type, QWidget *parent = nullptr);
 
-private:
-  QVBoxLayout *createDetectedLayout(const QString &type);
-  QVBoxLayout *createUserDefinedLayout(const QString &type);
 };
 
 #endif

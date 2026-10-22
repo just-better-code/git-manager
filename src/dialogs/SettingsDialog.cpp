@@ -59,6 +59,7 @@ namespace {
 
 void populateExternalTools(QComboBox *comboBox, const QString &type) {
   comboBox->clear();
+  comboBox->addItem(QCoreApplication::translate("ToolsPanel", "Built-in"), QString());
 
   QList<ExternalTool::Info> tools = ExternalTool::readGlobalTools(type) +
                                     ExternalTool::readBuiltInTools(type);
@@ -71,7 +72,7 @@ void populateExternalTools(QComboBox *comboBox, const QString &type) {
 
   std::sort(names.begin(), names.end());
   for (const QString &tool : names)
-    comboBox->addItem(tool);
+    comboBox->addItem(tool, tool);
 }
 
 class StackedWidget : public QStackedWidget {
@@ -478,17 +479,19 @@ private:
   QHBoxLayout *externalTools(const QString &type) {
     // Fill combo box with git config entries.
     QComboBox *comboBox = new QComboBox(this);
+    comboBox->setObjectName(type == "diff" ? "ExternalDiffTool" : "ExternalMergeTool");
+    mExternalTools.insert(type, comboBox);
     populateExternalTools(comboBox, type);
 
     // Read tool from git config.
     QString key = QString("%1.tool").arg(type);
     QString name = mConfig.value<QString>(key);
-    comboBox->setCurrentIndex(comboBox->findText(name));
+    comboBox->setCurrentIndex(comboBox->findData(name));
 
     // React to combo box selections.
     auto signal = QOverload<int>::of(&QComboBox::currentIndexChanged);
     connect(comboBox, signal, this, [this, key, comboBox](int index) {
-      mConfig.setValue(key, comboBox->currentText());
+      mConfig.setValue(key, comboBox->currentData().toString());
     });
 
     QPushButton *configure = new QPushButton(tr("Configure"), this);
@@ -496,12 +499,14 @@ private:
       ExternalToolsDialog *dialog = new ExternalToolsDialog(type, this);
 
       // Update combo box when external tools dialog closes.
-      connect(dialog, &QDialog::finished, this, [comboBox, type] {
-        const QSignalBlocker selectionSignals(comboBox);
-        const auto name = git::Config::global().value<QString>(
-            QString("%1.tool").arg(type));
-        populateExternalTools(comboBox, type);
-        comboBox->setCurrentIndex(comboBox->findText(name));
+      connect(dialog, &QDialog::finished, this, [this] {
+        const auto config = git::Config::global();
+        for (auto it = mExternalTools.cbegin(); it != mExternalTools.cend(); ++it) {
+          const QSignalBlocker selectionSignals(it.value());
+          const auto name = config.value<QString>(QString("%1.tool").arg(it.key()));
+          populateExternalTools(it.value(), it.key());
+          it.value()->setCurrentIndex(it.value()->findData(name));
+        }
       });
 
       dialog->open();
@@ -515,6 +520,7 @@ private:
   }
 
   git::Config mConfig;
+  QMap<QString, QComboBox *> mExternalTools;
 };
 
 class WindowPanel : public QWidget {

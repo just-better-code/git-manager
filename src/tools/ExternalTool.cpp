@@ -63,7 +63,9 @@ QList<ExternalTool::Info> ExternalTool::readGlobalTools(const QString &key) {
   git::Config::Iterator it = config.glob(kGlobFmt.arg(key));
   while (git::Config::Entry entry = it.next()) {
     QString program, args;
-    QString name = entry.name().section(".", 1, 1);
+    const auto prefix = key + "tool.";
+    const auto name = entry.name().mid(prefix.size(),
+                                       entry.name().size() - prefix.size() - 4);
     splitCommand(entry.value<QString>(), program, args);
     tools.append({name, program, args, true});
   }
