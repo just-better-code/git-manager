@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "GitFlowDialog.h"
 #include "RepoView.h"
+#include "BranchNameInput.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -138,6 +139,9 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   mName->setObjectName("FlowBranchName");
   mName->setEditable(true);
   mName->lineEdit()->setPlaceholderText(tr("Name without the configured prefix"));
+  connect(mName->lineEdit(), &QLineEdit::textChanged, this, [this] {
+    if (mOperation->currentData() == "start") BranchNameInput::normalize(mName->lineEdit());
+  });
   mStartPoint = new QComboBox(operations);
   mStartPoint->setObjectName("FlowStartPoint");
   mStartPoint->setEditable(true);
@@ -429,12 +433,18 @@ void GitFlowDialog::execute() {
         ? mStartPoint->itemData(index).toString() : mStartPoint->currentText().trimmed();
   }
   QString op = mOperation->currentData().toString();
+  if (op == "start") BranchNameInput::normalize(mName->lineEdit());
+  const auto name = op == "start" ? mName->currentText() : mName->currentText().trimmed();
+  if (op == "start" && !git::Branch::isNameValid(name)) {
+    mStatus->setText(tr("Enter a valid branch name."));
+    return;
+  }
   if (op == "finish") {
     const auto error = git::GitFlow::finishOptionsError(options);
     if (!error.isEmpty()) { mStatus->setText(error); return; }
   }
   auto args = git::GitFlow::operationArguments(mTopic->currentData().toString(), op,
-                                               mName->currentText().trimmed(), options);
+                                               name, options);
   if (args.isEmpty()) {
     mStatus->setText(tr("Enter a valid branch name."));
     return;
