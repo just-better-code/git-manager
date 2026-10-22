@@ -38,14 +38,82 @@
 #include <QPushButton>
 #include <QStyledItemDelegate>
 #include <QTextLayout>
+#include <QElapsedTimer>
 #include <QtConcurrent>
 #include <atomic>
 #include <memory>
+#include <git2/repository.h>
+#include <git2/refs.h>
 
 namespace {
 
 // FIXME: Factor out into theme?
 const QColor kTaintedColor = Qt::gray;
+const QColor kLocalCommitColor(226, 137, 55);
+const QColor kSharedCommitColor(145, 151, 158);
+
+struct PublicationSnapshot {
+  QSet<git::Id> localOnly;
+  QMap<QByteArray, git::Id> refs;
+  bool valid = false;
+  bool evaluated = false;
+};
+
+PublicationSnapshot publicationSnapshot(const QString &gitDir,
+                                        const PublicationSnapshot &previous,
+                                        const std::shared_ptr<std::atomic_bool> &canceled = {}) {
+  PublicationSnapshot result;
+  git_repository *rawRepo = nullptr;
+  if (git_repository_open(&rawRepo, gitDir.toUtf8().constData()) < 0) return result;
+  std::unique_ptr<git_repository, decltype(&git_repository_free)> repo(rawRepo, git_repository_free);
+  git_revwalk *rawWalk = nullptr;
+  if (git_revwalk_new(&rawWalk, repo.get()) < 0) return result;
+  std::unique_ptr<git_revwalk, decltype(&git_revwalk_free)> walk(rawWalk, git_revwalk_free);
+  git_reference_iterator *rawIterator = nullptr;
+  if (git_reference_iterator_new(&rawIterator, repo.get()) < 0) return result;
+  std::unique_ptr<git_reference_iterator, decltype(&git_reference_iterator_free)> refs(rawIterator, git_reference_iterator_free);
+  const char *name = nullptr;
+  int status;
+  while ((status = git_reference_next_name(&name, refs.get())) == 0) {
+    if (canceled && *canceled) return {};
+    const QByteArray ref(name);
+    if (!ref.startsWith("refs/heads/") && !ref.startsWith("refs/remotes/")) continue;
+    git_oid oid;
+    if (git_reference_name_to_id(&oid, repo.get(), name) < 0) return {};
+    result.refs.insert(ref, git::Id(oid));
+    if (ref.startsWith("refs/heads/")) {
+      if (git_revwalk_push_ref(walk.get(), name) < 0) return result;
+    } else if (ref.startsWith("refs/remotes/")) {
+      if (git_revwalk_hide_ref(walk.get(), name) < 0) return result;
+    }
+  }
+  if (status != GIT_ITEROVER) return result;
+  if (previous.evaluated && previous.refs == result.refs) return previous;
+  result.evaluated = true;
+  QElapsedTimer elapsed;
+  elapsed.start();
+  git_oid oid;
+  while ((status = git_revwalk_next(&oid, walk.get())) == 0) {
+    if (canceled && *canceled) return {};
+    // Large offline histories remain neutral rather than delaying navigation
+    // or presenting a partial classification as complete.
+    if (result.localOnly.size() >= 50000 || elapsed.elapsed() > 250) {
+      result.localOnly.clear();
+      return result;
+    }
+    result.localOnly.insert(git::Id(oid));
+  }
+  if (status != GIT_ITEROVER) return {};
+  result.valid = true;
+  return result;
+}
+
+QString publicationDescription(const QVariant &localOnly) {
+  if (!localOnly.isValid()) return QObject::tr("Publication state unavailable.");
+  return localOnly.toBool()
+      ? QObject::tr("Local-only commit — not reachable from known remote branches. Fetch to update remote information.")
+      : QObject::tr("Not marked as local-only. Remote information is based on the last fetch.");
+}
 
 const QString kPathspecFmt = "pathspec:%1";
 
@@ -116,6 +184,7 @@ public:
   }
 
   ~CommitModel() {
+    if (mPublicationCanceled) *mPublicationCanceled = true;
     // Ensure that mStatus is stopped since it captures `this` and potentially
     // might crash after the destructor is finished
     cancelStatus();
@@ -225,7 +294,7 @@ public:
 
   void fetchMore(const QModelIndex &parent) {
     FetchResult fetched = fetchRows(mWalker, mParents, mRows, mPathspec,
-                                    mGraphVisible, mRefsFilter);
+                                    mGraphVisible, mRefsFilter, mPublication);
 
     // Update the model.
     if (!fetched.rows.isEmpty()) {
@@ -292,6 +361,12 @@ public:
       case CommitList::Role::CommitRole:
         return status ? QVariant() : QVariant::fromValue(row.commit);
 
+      case CommitList::Role::LocalOnlyRole:
+        return !status && mPublication.valid ? QVariant(row.localOnly) : QVariant();
+
+      case Qt::ToolTipRole:
+        return status ? QVariant() : QVariant(publicationDescription(data(index, CommitList::LocalOnlyRole)));
+
       case CommitList::Role::GraphRole: {
         QVariantList columns;
         for (const Column &column : row.columns) {
@@ -349,11 +424,12 @@ private:
   using Column = QList<Segment>;
 
   struct Row {
-    Row(const git::Commit &commit, const QVector<Column> &columns)
-        : commit(commit), columns(columns) {}
+    Row(const git::Commit &commit, const QVector<Column> &columns, bool localOnly = false)
+        : commit(commit), columns(columns), localOnly(localOnly) {}
 
     git::Commit commit;
     QVector<Column> columns;
+    bool localOnly = false;
   };
 
   // Everything the background thread needs to rebuild the walker and the
@@ -372,12 +448,15 @@ private:
 
     // Carried straight through to ResetResult; see its field for why.
     bool emitStatusFinished;
+    PublicationSnapshot publication;
+    std::shared_ptr<std::atomic_bool> canceled;
   };
 
   struct ResetResult {
     QList<Parent> parents;
     QList<Row> rows;
     git::RevWalk walker;
+    PublicationSnapshot publication;
 
     // Whether this particular reset was triggered by the status check
     // finishing, and should therefore emit statusFinished() once applied.
@@ -478,31 +557,14 @@ private:
     for (int i = 0; i < count; ++i) {
       const Parent &parent = parents.at(i);
       bool dot = (parent.commit == commit);
-      columns[i] << Segment(dot ? Dot : Middle, parent.taintedColor());
+      columns[i] << Segment(dot ? Dot : Middle, dot ? parent.color : parent.taintedColor());
     }
 
     return columns;
   }
 
-  static QColor nextColor(const QList<Parent> &parents) {
-    // Get the first unused (or least used) color.
-    QMap<QString, int> counts;
-    for (const Parent &parent : parents)
-      counts[parent.color.name()]++;
-
-    int count = 0;
-    QList<QColor> colors = Application::theme()->branchTopologyEdges();
-    forever {
-      for (const QColor &color : colors) {
-        if (counts.value(color.name()) == count)
-          return color;
-      }
-
-      ++count;
-    }
-
-    Q_UNREACHABLE();
-    return QColor();
+  static QColor commitColor(const git::Commit &commit, const PublicationSnapshot &publication) {
+    return publication.localOnly.contains(commit.id()) ? kLocalCommitColor : kSharedCommitColor;
   }
 
   // Walk at most one page of commits, updating parents in place and
@@ -512,7 +574,8 @@ private:
   static FetchResult fetchRows(git::RevWalk &walker, QList<Parent> &parents,
                                const QList<Row> &existingRows,
                                const QString &pathspec, bool graphVisible,
-                               CommitList::RefsFilter refsFilter) {
+                               CommitList::RefsFilter refsFilter,
+                               const PublicationSnapshot &publication) {
     FetchResult result;
     int i = 0;
     git::Commit commit = walker.next(pathspec);
@@ -521,7 +584,7 @@ private:
       bool root = false;
       if (indexOf(parents, commit) < 0) {
         root = true;
-        parents.append(Parent(commit, nextColor(parents)));
+        parents.append(Parent(commit, commitColor(commit, publication)));
       }
 
       // Calculate graph columns.
@@ -546,9 +609,9 @@ private:
         Parent parent = parents.takeAt(index);
         if (!replacements.isEmpty()) {
           git::Commit replacement = replacements.takeFirst();
-          parents.insert(index, Parent(replacement, parent.color));
+          parents.insert(index, Parent(replacement, commitColor(replacement, publication)));
           for (const git::Commit &replacement : replacements)
-            parents.append(Parent(replacement, nextColor(parents)));
+            parents.append(Parent(replacement, commitColor(replacement, publication)));
         }
       }
 
@@ -557,7 +620,7 @@ private:
       if (graphVisible && pathspec.isEmpty())
         row = columns(commit, rowParents, parents, root);
 
-      result.rows.append(Row(commit, row));
+      result.rows.append(Row(commit, row, publication.localOnly.contains(commit.id())));
       DebugRefresh("Append commit: " << commit.shortId());
 
       // Bail out.
@@ -576,6 +639,8 @@ private:
   // result rather than mutating model state directly.
   static ResetResult computeReset(const ResetContext &ctx) {
     ResetResult result;
+    result.publication = publicationSnapshot(ctx.repo.dir().path(), ctx.publication, ctx.canceled);
+    if (ctx.canceled && *ctx.canceled) return result;
 
     // Update status row.
     bool head = (!ctx.ref.isValid() || ctx.ref.isHead());
@@ -585,7 +650,7 @@ private:
       if (ctx.graphVisible && ctx.ref.isValid() && ctx.statusCheckFinished) {
         row.append({Segment(Bottom, kTaintedColor), Segment(Dot, QColor())});
         result.parents.append(
-            Parent(ctx.ref.target(), nextColor(result.parents), true));
+            Parent(ctx.ref.target(), commitColor(ctx.ref.target(), result.publication), true));
       }
       result.rows.append(Row(git::Commit(), row)); // Uncommitted changes
     }
@@ -627,7 +692,7 @@ private:
     if (result.walker.isValid()) {
       FetchResult fetched =
           fetchRows(result.walker, result.parents, result.rows, ctx.pathspec,
-                    ctx.graphVisible, ctx.refsFilter);
+                    ctx.graphVisible, ctx.refsFilter, result.publication);
       result.rows.append(fetched.rows);
       if (fetched.exhausted)
         result.walker = git::RevWalk();
@@ -642,6 +707,8 @@ private:
   // until the background computation finishes and applyResetResult() swaps
   // the new data in.
   void dispatchResetWalker(bool emitStatusFinishedAfter) {
+    if (mPublicationCanceled) *mPublicationCanceled = true;
+    mPublicationCanceled = std::make_shared<std::atomic_bool>(false);
     ResetContext ctx{mRef,
                      mPathspec,
                      mGraphVisible,
@@ -651,7 +718,9 @@ private:
                      mRepo,
                      status(),
                      mStatus.isFinished(),
-                     emitStatusFinishedAfter};
+                     emitStatusFinishedAfter,
+                     mPublication,
+                     mPublicationCanceled};
 
     emit loadingChanged(true);
     mReset.setFuture(QtConcurrent::run([ctx] { return computeReset(ctx); }));
@@ -663,6 +732,7 @@ private:
     mParents = std::move(result.parents);
     mRows = std::move(result.rows);
     mWalker = std::move(result.walker);
+    mPublication = std::move(result.publication);
     DebugRefresh("");
     endResetModel();
     emit loadingChanged(false);
@@ -683,6 +753,8 @@ private:
 
   QList<Row> mRows;
   QList<Parent> mParents;
+  PublicationSnapshot mPublication;
+  std::shared_ptr<std::atomic_bool> mPublicationCanceled;
 
   // walker settings
   bool mSuppressResetWalker{false};
@@ -708,7 +780,9 @@ public:
     mFilter = filter.trimmed();
     beginResetModel();
     mRows.clear();
+    const auto publication = mState.publication;
     mState = {};
+    mState.publication = publication;
     endResetModel();
     request(true, roots, includeTracked);
   }
@@ -717,7 +791,10 @@ public:
     if (!index.isValid() || index.row() >= mRows.size()) return {};
     const auto &row = mRows[index.row()];
     if (role == Qt::DisplayRole) return row.commit.summary();
-    if (role == Qt::ToolTipRole) return row.commit.id().toString() + "\n" + row.commit.summary();
+    if (role == Qt::ToolTipRole) return row.commit.id().toString() + "\n" + row.commit.summary() +
+        "\n" + publicationDescription(data(index, CommitList::LocalOnlyRole));
+    if (role == CommitList::LocalOnlyRole)
+      return mState.publication.valid ? QVariant(row.localOnly) : QVariant();
     if (role == CommitList::CommitRole) return QVariant::fromValue(row.commit);
     if (role == CommitList::GraphRole || role == CommitList::GraphColorRole) {
       QVariantList columns;
@@ -738,7 +815,7 @@ public:
 signals:
   void loadingChanged(bool loading);
 private:
-  struct State { git::Repository repo; git::RevWalk walker; QList<CommitModel::Parent> parents; };
+  struct State { git::Repository repo; git::RevWalk walker; QList<CommitModel::Parent> parents; PublicationSnapshot publication; };
   struct Result { State state; QList<CommitModel::Row> rows; };
   void request(bool reset, QStringList roots = {}, bool includeTracked = false) {
     mLoading = true;
@@ -777,6 +854,7 @@ private:
       result.state = state;
       if (reset) {
         if (!result.state.repo.isValid()) return result;
+        result.state.publication = publicationSnapshot(result.state.repo.dir().path(), state.publication, canceled);
         QList<git::Commit> starts;
         for (const auto &name : roots) {
           if (*canceled) return result;
@@ -796,7 +874,7 @@ private:
       int scanned = 0;
       while (result.state.walker.isValid() && !*canceled && scanned < 512 && result.rows.size() < 65) {
         const auto page = CommitModel::fetchRows(result.state.walker, result.state.parents, {}, {},
-                                                true, CommitList::RefsFilter::SelectedRef);
+                                                true, CommitList::RefsFilter::SelectedRef, result.state.publication);
         scanned += page.rows.size();
         for (const auto &row : page.rows) {
           const auto author = row.commit.author();
@@ -804,7 +882,7 @@ private:
               row.commit.id().toString().contains(filter, Qt::CaseInsensitive) ||
               author.name().contains(filter, Qt::CaseInsensitive) || author.email().contains(filter, Qt::CaseInsensitive))
             result.rows << (filter.isEmpty() ? row : CommitModel::Row(row.commit,
-                {{CommitModel::Segment(Dot, QColor())}}));
+                {{CommitModel::Segment(Dot, CommitModel::commitColor(row.commit, result.state.publication))}}, row.localOnly));
         }
         if (page.exhausted) result.state.walker = {};
       }
@@ -963,6 +1041,9 @@ public:
       QVariantList colors = colorColumns.at(i).toList();
       for (int j = 0; j < segments.size(); ++j) {
         QColor color = colors.at(j).value<QColor>();
+        if (palette.color(QPalette::Base).lightness() < 128 &&
+            (color == kLocalCommitColor || color == kSharedCommitColor))
+          color = color.lighter(125);
         QPen pen(color, 2);
         if (color == kTaintedColor) {
           pen.setStyle(Qt::DashLine);
@@ -972,8 +1053,10 @@ public:
         painter->setPen(pen);
         switch (segments.at(j).toInt()) {
           case Dot:
-            painter->setPen(dot);
+            painter->setPen(color.isValid() ? QPen(color, 2) : dot);
+            painter->setBrush(index.data(CommitList::LocalOnlyRole).toBool() ? QBrush(color) : Qt::NoBrush);
             painter->drawEllipse(QPoint(x1, y2), r, r);
+            painter->setBrush(Qt::NoBrush);
             break;
 
           case Top:

@@ -26,6 +26,7 @@ class CommitEditor : public QFrame {
 
 public:
   CommitEditor(const git::Repository &repo, QWidget *parent = nullptr);
+  ~CommitEditor() override;
   void commit(bool force = false);
   void abortRebase();
   void continueRebase();
@@ -40,6 +41,7 @@ public:
   void setMessage(const QStringList &files);
   void setMessage(const QString &message);
   QString message() const;
+  void offerUndoneMessage(const QString &message);
   void setDiff(const git::Diff &diff);
   git::Reference amendedHead() const;
   void resetAfterCommit();
@@ -61,6 +63,8 @@ private:
 
   QLabel *mStatus;
   TextEdit *mMessage;
+  QPushButton *mUseUndoneMessage;
+  QString mUndoneMessage;
   QPushButton *mStage;
   QPushButton *mUnstage;
   QPushButton *mCommit;

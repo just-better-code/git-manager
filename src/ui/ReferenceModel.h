@@ -12,6 +12,10 @@
 #define REFERENCEMODEL_H
 
 #include <QAbstractItemModel>
+#include <QFutureWatcher>
+#include <QHash>
+#include <atomic>
+#include <memory>
 #include "ReferenceView.h"
 #include "git/Reference.h"
 
@@ -34,6 +38,7 @@ public:
 
   ReferenceModel(const git::Repository &repo, ReferenceView::Kinds kinds,
                  QObject *parent = nullptr);
+  ~ReferenceModel() override;
   int referenceTypeToIndex(ReferenceType t) const;
   int indexToReferenceType(int index) const;
   void setCommit(const git::Commit &commit);
@@ -56,12 +61,22 @@ public:
 private:
   struct Node {
     QString text, path, icon, tooltip;
+    QString trackingKey, objectId;
     git::Reference ref;
     git::Commit stash;
     int stashIndex = -1;
     Node *parent = nullptr;
     QList<QSharedPointer<Node>> children;
   };
+  struct Tracking {
+    QString objectId, upstream, label, state;
+    quint64 ahead = 0, behind = 0;
+  };
+  struct TrackingResult { QHash<QString, Tracking> branches; QString error; };
+  static TrackingResult readTracking(const QString &root, const std::shared_ptr<std::atomic_bool> &cancel);
+  void requestTracking();
+  void trackingFinished();
+  QString trackingText(const Node *node, bool tooltip) const;
   void buildHierarchy();
   QModelIndex nodeIndex(Node *node) const;
   QModelIndex firstHierarchicalReference(ReferenceType type) const;
@@ -72,6 +87,13 @@ private:
   ReferenceView::Kinds mKinds;
   QList<ReferenceList> mRefs;
   git::Commit mCommit;
+  QHash<QString, Tracking> mTracking;
+  QFutureWatcher<TrackingResult> mTrackingWatcher;
+  std::shared_ptr<std::atomic_bool> mTrackingCancel;
+  quint64 mTrackingGeneration = 0, mRunningTrackingGeneration = 0;
+  bool mTrackingLoading = false;
+  bool mTrackingTaskActive = false;
+  QString mTrackingError;
 };
 
 #endif // REFERENCEMODEL_H

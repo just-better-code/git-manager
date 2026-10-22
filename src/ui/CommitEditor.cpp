@@ -432,6 +432,10 @@ CommitEditor::CommitEditor(const git::Repository &repo, QWidget *parent)
   QHBoxLayout *labelLayout = new QHBoxLayout;
   labelLayout->addWidget(mTemplate);
   labelLayout->addWidget(label);
+  mUseUndoneMessage = new QPushButton(tr("Use undone message"), this);
+  mUseUndoneMessage->setObjectName("UseUndoneCommitMessage");
+  mUseUndoneMessage->hide();
+  labelLayout->addWidget(mUseUndoneMessage);
   labelLayout->addStretch();
   labelLayout->addWidget(mStatus);
   labelLayout->addWidget(button);
@@ -440,10 +444,22 @@ CommitEditor::CommitEditor(const git::Repository &repo, QWidget *parent)
   mMessage->setAcceptRichText(false);
   mMessage->setObjectName("MessageEditor");
   mMessage->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
-  connect(mMessage, &QTextEdit::textChanged, [this] {
+  connect(mMessage, &QTextEdit::textChanged, this, [this] {
     mPopulate = false;
     if (mHasMessage != !message().trimmed().isEmpty()) updateButtons(false);
     mPopulate = mMessage->toPlainText().isEmpty();
+    mUseUndoneMessage->setVisible(!mUndoneMessage.isEmpty() &&
+                                 message() != mUndoneMessage);
+  });
+  connect(mUseUndoneMessage, &QPushButton::clicked, this, [this] {
+    if (mUndoneMessage.isEmpty()) return;
+    auto cursor = mMessage->textCursor();
+    cursor.beginEditBlock();
+    cursor.select(QTextCursor::Document);
+    cursor.insertText(mUndoneMessage);
+    cursor.endEditBlock();
+    mMessage->setTextCursor(cursor);
+    mMessage->setFocus();
   });
 
   // Setup spell check.
@@ -569,6 +585,11 @@ CommitEditor::CommitEditor(const git::Repository &repo, QWidget *parent)
   layout->addLayout(buttonLayout);
 }
 
+CommitEditor::~CommitEditor() {
+  for (auto child : findChildren<QObject *>())
+    disconnect(child, nullptr, this, nullptr);
+}
+
 void CommitEditor::commit(bool force) {
   submit(false, force);
 }
@@ -576,6 +597,8 @@ void CommitEditor::commit(bool force) {
 git::Reference CommitEditor::amendedHead() const { return mAmendHead; }
 
 void CommitEditor::resetAfterCommit() {
+  mUndoneMessage.clear();
+  mUseUndoneMessage->hide();
   mAmend->setChecked(false);
   mNormalMessage.clear();
   mMessage->clear();
@@ -679,6 +702,16 @@ void CommitEditor::setMessage(const QString &message) {
 }
 
 QString CommitEditor::message() const { return mMessage->toPlainText(); }
+
+void CommitEditor::offerUndoneMessage(const QString &message) {
+  if (message.isEmpty()) return;
+  mUndoneMessage = message;
+  if (mAmend->isChecked()) mAmend->setChecked(false);
+  if (this->message().isEmpty()) setMessage(message);
+  mUseUndoneMessage->setToolTip(tr("Replace the draft with the undone commit's message. "
+                                  "Ctrl+Z restores your draft.\n\n%1").arg(message));
+  mUseUndoneMessage->setVisible(this->message() != mUndoneMessage);
+}
 
 void CommitEditor::setDiff(const git::Diff &diff) {
   mDiff = diff;

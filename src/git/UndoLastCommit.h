@@ -5,7 +5,7 @@
 
 namespace git {
 struct UndoLastCommitSnapshot {
-  QString workdir, gitdir, branch, indexPath, headPath, summary;
+  QString workdir, gitdir, branch, indexPath, headPath, summary, message;
   QByteArray head, parent, headBytes, indexBytes;
   bool indexExists = false;
   bool merge = false;
