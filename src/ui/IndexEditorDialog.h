@@ -11,6 +11,9 @@ class TextEditor;
 class QLabel;
 class QComboBox;
 class QPushButton;
+class QToolButton;
+class QCheckBox;
+class IndexEditorOverview;
 
 class IndexEditorDialog : public QDialog {
   Q_OBJECT
@@ -32,6 +35,12 @@ private:
   void rebuildBlocks();
   void take(int side, bool selection);
   void replaceIndex(const QByteArray &bytes);
+  void synchronizeScroll(int side);
+  int correspondingLine(int pair, int line, bool toIndex) const;
+  void navigateChange(bool previous);
+  void jumpToChange(int pair, int block);
+  void updateNavigation();
+  void updateOverview();
   bool dirty() const;
   git::Repository mRepo;
   QString mPath;
@@ -43,6 +52,15 @@ private:
   QLabel *mLabels[3]{};
   QComboBox *mBlocks[2]{};
   QList<git::IndexEditorState::Block> mDifferences[2];
+  QList<git::IndexEditorState::Block> mNavigationDifferences[2];
+  QComboBox *mNavigationPair = nullptr;
+  QToolButton *mPreviousChange, *mNextChange;
+  QCheckBox *mLinkScrolling;
+  QLabel *mNavigationPosition;
+  IndexEditorOverview *mOverview = nullptr;
+  int mScrollAnchor = 1;
+  int mCurrentBlock[2]{-1, -1};
+  bool mSyncingScroll = false, mNavigationDirty = true;
   QList<QPushButton *> mEditButtons;
   QPushButton *mSaveIndex, *mSaveWorking, *mReload;
   QLabel *mStatus;

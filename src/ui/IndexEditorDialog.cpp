@@ -15,6 +15,72 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QVBoxLayout>
+#include <QCheckBox>
+#include <QToolButton>
+#include <QPainter>
+#include <QMouseEvent>
+#include <functional>
+#include <limits>
+
+class IndexEditorOverview : public QWidget {
+public:
+  struct Span { int side, pair, block, first, count; QColor color; };
+  IndexEditorOverview(QWidget *parent, std::function<void(int, int)> jump)
+      : QWidget(parent), mJump(std::move(jump)) {
+    setObjectName("IndexEditorOverview");
+    setFixedWidth(42);
+    setCursor(Qt::PointingHandCursor);
+    setToolTip(tr("HEAD | Index | Working Tree. Click a marked block to navigate; the outlined bands show visible lines."));
+  }
+  void setContent(QList<Span> spans, QList<int> lines, QList<QPair<int, int>> visible) {
+    mSpans = std::move(spans);
+    mLines = std::move(lines);
+    mVisible = std::move(visible);
+    update();
+  }
+protected:
+  QRectF spanRect(int side, int first, int count) const {
+    const qreal scale = qMax(1, height() - 4) / qreal(qMax(1, mLines.value(side, 1)));
+    const qreal top = qBound(2., 2. + first * scale, qreal(qMax(2, height() - 3)));
+    return {side * 14. + 2, top, 10, qMin(qMax(2., count * scale), qMax(2., height() - top - 2))};
+  }
+  void paintEvent(QPaintEvent *) override {
+    QPainter painter(this);
+    painter.fillRect(rect(), palette().color(QPalette::Window));
+    for (int side = 0; side < 3; ++side) {
+      painter.fillRect(QRect(side * 14 + 2, 2, 10, qMax(0, height() - 4)), palette().color(QPalette::Base));
+      for (const auto &span : mSpans)
+        if (span.side == side) {
+          auto area = spanRect(side, span.first, span.count);
+          if (side == 1) { area.setX(area.x() + span.pair * 5); area.setWidth(5); }
+          painter.fillRect(area, span.color);
+        }
+      const auto visible = mVisible.value(side);
+      auto area = spanRect(side, visible.first, visible.second);
+      painter.setPen(palette().color(QPalette::Highlight));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRect(area.adjusted(0, 0, -1, -1));
+    }
+  }
+  void mousePressEvent(QMouseEvent *event) override {
+    if (event->button() != Qt::LeftButton) return;
+    const int side = qBound(0, int(event->position().x()) / 14, 2);
+    const Span *nearest = nullptr;
+    qreal distance = std::numeric_limits<qreal>::max();
+    for (const auto &span : mSpans) {
+      if (span.side != side) continue;
+      const auto area = spanRect(side, span.first, span.count);
+      const qreal next = qAbs(area.center().y() - event->position().y());
+      if (next < distance) { nearest = &span; distance = next; }
+    }
+    if (nearest) mJump(nearest->pair, nearest->block);
+  }
+private:
+  std::function<void(int, int)> mJump;
+  QList<Span> mSpans;
+  QList<int> mLines;
+  QList<QPair<int, int>> mVisible;
+};
 
 IndexEditorDialog::IndexEditorDialog(const git::Repository &repo, const QString &path, QWidget *parent)
     : QDialog(parent), mRepo(repo), mPath(path), mEncoding(repo.encoding()) {
@@ -72,8 +138,12 @@ IndexEditorDialog::IndexEditorDialog(const git::Repository &repo, const QString 
       connect(mBlocks[pair], QOverload<int>::of(&QComboBox::activated), this, [this, side, pair](int row) {
         if (row < 0 || row >= mDifferences[pair].size()) return;
         const auto &block = mDifferences[pair][row];
-        mEditors[side]->gotoLine(block.sourceStart);
-        mEditors[1]->gotoLine(block.indexStart);
+        {
+          QScopedValueRollback guard(mSyncingScroll, true);
+          mEditors[side]->gotoLine(block.sourceStart);
+          mEditors[1]->gotoLine(block.indexStart);
+        }
+        synchronizeScroll(1);
       });
     } else {
       for (int source : {0, 2}) {
@@ -101,6 +171,7 @@ IndexEditorDialog::IndexEditorDialog(const git::Repository &repo, const QString 
     column->addWidget(mEditors[side], 1);
     connect(mEditors[side], &TextEditor::notifyChange, this, [this] {
       if (mApplying || !mReady) return;
+      mNavigationDirty = true;
       updateControls();
       mDiffTimer.start();
     });
@@ -110,9 +181,17 @@ IndexEditorDialog::IndexEditorDialog(const git::Repository &repo, const QString 
     connect(mEditors[side], &TextEditor::focusChanged, this, [this, side](bool focused) {
       if (focused) mFocused = side;
     });
+    connect(mEditors[side], &TextEditor::verticalScrolled, this,
+            [this, side](int) { synchronizeScroll(side); });
+    connect(mEditors[side], &TextEditor::verticalRangeChanged, this,
+            [this](int, int) { if (mReady) updateOverview(); });
   }
   splitter->setSizes({480, 480, 480});
-  layout->addWidget(splitter, 1);
+  auto content = new QHBoxLayout;
+  content->addWidget(splitter, 1);
+  mOverview = new IndexEditorOverview(this, [this](int pair, int block) { jumpToChange(pair, block); });
+  content->addWidget(mOverview);
+  layout->addLayout(content, 1);
   mStatus = new QLabel(this);
   mStatus->setObjectName("IndexEditorStatus");
   mStatus->setTextFormat(Qt::PlainText);
@@ -120,6 +199,41 @@ IndexEditorDialog::IndexEditorDialog(const git::Repository &repo, const QString 
   mStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
   layout->addWidget(mStatus);
   auto footer = new QHBoxLayout;
+  mNavigationPair = new QComboBox(this);
+  mNavigationPair->setObjectName("IndexEditorNavigationPair");
+  mNavigationPair->addItems({tr("HEAD ↔ Index"), tr("Index ↔ Working Tree")});
+  mNavigationPair->setToolTip(tr("Choose the comparison used by Previous/Next change (Shift+F6 / F6)."));
+  footer->addWidget(mNavigationPair);
+  mPreviousChange = new QToolButton(this);
+  mPreviousChange->setObjectName("IndexEditorPreviousChange");
+  mPreviousChange->setIcon(Icons::get("arrow-up"));
+  mPreviousChange->setToolTip(tr("Previous change (Shift+F6)"));
+  mPreviousChange->setAccessibleName(tr("Previous change"));
+  footer->addWidget(mPreviousChange);
+  mNextChange = new QToolButton(this);
+  mNextChange->setObjectName("IndexEditorNextChange");
+  mNextChange->setIcon(Icons::get("arrow-down"));
+  mNextChange->setToolTip(tr("Next change (F6)"));
+  mNextChange->setAccessibleName(tr("Next change"));
+  footer->addWidget(mNextChange);
+  mNavigationPosition = new QLabel(this);
+  mNavigationPosition->setObjectName("IndexEditorNavigationPosition");
+  footer->addWidget(mNavigationPosition);
+  mLinkScrolling = new QCheckBox(tr("Link scrolling"), this);
+  mLinkScrolling->setObjectName("IndexEditorLinkScroll");
+  mLinkScrolling->setChecked(true);
+  footer->addWidget(mLinkScrolling);
+  connect(mNavigationPair, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          [this] { updateNavigation(); });
+  connect(mPreviousChange, &QToolButton::clicked, this, [this] { navigateChange(true); });
+  connect(mNextChange, &QToolButton::clicked, this, [this] { navigateChange(false); });
+  connect(mLinkScrolling, &QCheckBox::toggled, this, [this](bool linked) {
+    if (linked) synchronizeScroll(mScrollAnchor);
+  });
+  auto nextChange = new QShortcut(QKeySequence(Qt::Key_F6), this);
+  connect(nextChange, &QShortcut::activated, this, [this] { navigateChange(false); });
+  auto previousChange = new QShortcut(QKeySequence("Shift+F6"), this);
+  connect(previousChange, &QShortcut::activated, this, [this] { navigateChange(true); });
   auto find = new QLineEdit(this);
   find->setPlaceholderText(tr("Find in focused pane"));
   find->setClearButtonEnabled(true);
@@ -150,7 +264,7 @@ IndexEditorDialog::~IndexEditorDialog() {
   // A pending save owns only value snapshots, but must finish before the
   // repository's temporary fixture or enclosing application is torn down.
   mWatcher.waitForFinished();
-  for (auto editor : mEditors) QObject::disconnect(editor, nullptr, this, nullptr);
+  for (auto child : findChildren<QObject *>()) QObject::disconnect(child, nullptr, this, nullptr);
 }
 
 bool IndexEditorDialog::decode(const QByteArray &bytes, QString &text, QString &error) const {
@@ -270,6 +384,7 @@ void IndexEditorDialog::updateControls() {
   for (auto editor : mEditors) if (editor) editor->setEnabled(mReady && !mBusy);
   for (auto button : mEditButtons) button->setEnabled(mReady && !mBusy);
   for (auto blocks : mBlocks) if (blocks) blocks->setEnabled(mReady && !mBusy && blocks->count() > 0);
+  updateNavigation();
   if (mEditors[1]) mLabels[1]->setText(tr("Index — next commit%1").arg(mEditors[1]->modify() ? " *" : ""));
   if (mEditors[2]) mLabels[2]->setText(tr("Working Tree%1").arg(mEditors[2]->modify() ? " *" : ""));
 }
@@ -344,7 +459,128 @@ void IndexEditorDialog::rebuildBlocks() {
     }
     if (!mDifferences[pair].isEmpty()) mBlocks[pair]->setCurrentIndex(qBound(0, previous, int(mDifferences[pair].size()) - 1));
   }
+  auto visibleBytes = [this](int side) {
+    auto bytes = mEditors[side]->get_text_range(0, mEditors[side]->textLength());
+    return bytes.replace("\r\n", "\n").replace('\r', '\n');
+  };
+  const auto visibleIndex = visibleBytes(1);
+  for (int pair = 0; pair < 2; ++pair) {
+    mNavigationDifferences[pair] = git::IndexEditorState::blocks(visibleIndex, visibleBytes(pair == 0 ? 0 : 2));
+    if (mNavigationDifferences[pair].isEmpty()) mCurrentBlock[pair] = -1;
+    else mCurrentBlock[pair] = qMin(mCurrentBlock[pair], int(mNavigationDifferences[pair].size()) - 1);
+  }
+  mNavigationDirty = false;
   updateControls();
+  synchronizeScroll(mScrollAnchor);
+  updateOverview();
+}
+
+int IndexEditorDialog::correspondingLine(int pair, int line, bool toIndex) const {
+  int offset = 0;
+  for (const auto &block : mNavigationDifferences[pair]) {
+    const int from = toIndex ? block.sourceStart : block.indexStart;
+    const int fromCount = toIndex ? block.sourceCount : block.indexCount;
+    const int to = toIndex ? block.indexStart : block.sourceStart;
+    const int toCount = toIndex ? block.indexCount : block.sourceCount;
+    if (line < from) return line + offset;
+    if (fromCount && line < from + fromCount) return to + qMin(line - from, toCount);
+    offset = to + toCount - from - fromCount;
+  }
+  return line + offset;
+}
+
+void IndexEditorDialog::synchronizeScroll(int side) {
+  if (!mReady || mBusy || mApplying || mSyncingScroll) return;
+  mScrollAnchor = side;
+  if (mLinkScrolling->isChecked() && !mNavigationDirty) {
+    QScopedValueRollback guard(mSyncingScroll, true);
+    const int visible = mEditors[side]->firstVisibleLine();
+    const int line = mEditors[side]->docLineFromVisible(visible);
+    const int subline = visible - mEditors[side]->visibleFromDocLine(line);
+    const int indexLine = side == 1 ? line : correspondingLine(side == 0 ? 0 : 1, line, true);
+    for (int target = 0; target < 3; ++target) {
+      if (target == side) continue;
+      int next = target == 1 ? indexLine : correspondingLine(target == 0 ? 0 : 1, indexLine, false);
+      next = qBound(0, next, int(mEditors[target]->lineCount()) - 1);
+      const int wrapped = qMax(0, qMin(subline, int(mEditors[target]->wrapCount(next)) - 1));
+      mEditors[target]->setFirstVisibleLine(mEditors[target]->visibleFromDocLine(next) + wrapped);
+    }
+  }
+  updateOverview();
+}
+
+void IndexEditorDialog::updateNavigation() {
+  if (!mNavigationPair) return;
+  const int pair = mNavigationPair->currentIndex();
+  const int count = mNavigationDifferences[pair].size();
+  const bool enabled = mReady && !mBusy && !mNavigationDirty;
+  mNavigationPair->setEnabled(mReady && !mBusy);
+  mPreviousChange->setEnabled(enabled && count > 0);
+  mNextChange->setEnabled(enabled && count > 0);
+  mLinkScrolling->setEnabled(mReady && !mBusy);
+  mOverview->setEnabled(enabled);
+  mNavigationPosition->setText(tr("%1 / %2").arg(mCurrentBlock[pair] + 1).arg(count));
+}
+
+void IndexEditorDialog::navigateChange(bool previous) {
+  if (!mReady || mBusy) return;
+  if (mNavigationDirty) rebuildBlocks();
+  const int pair = mNavigationPair->currentIndex();
+  const int count = mNavigationDifferences[pair].size();
+  if (!count) return;
+  int block = mCurrentBlock[pair];
+  block = block < 0 ? (previous ? count - 1 : 0) : (block + (previous ? -1 : 1) + count) % count;
+  jumpToChange(pair, block);
+}
+
+void IndexEditorDialog::jumpToChange(int pair, int block) {
+  if (!mReady || mBusy || mNavigationDirty || block < 0 || block >= mNavigationDifferences[pair].size()) return;
+  const auto &change = mNavigationDifferences[pair][block];
+  mCurrentBlock[pair] = block;
+  mNavigationPair->setCurrentIndex(pair);
+  const int lines[]{pair == 0 ? change.sourceStart : correspondingLine(0, change.indexStart, false),
+                    change.indexStart,
+                    pair == 1 ? change.sourceStart : correspondingLine(1, change.indexStart, false)};
+  QScopedValueRollback guard(mSyncingScroll, true);
+  const int anchor = qMax(0, change.indexStart - 3);
+  for (int side = 0; side < 3; ++side) {
+    const int line = qBound(0, lines[side], int(mEditors[side]->lineCount()) - 1);
+    mEditors[side]->ensureVisible(line);
+    mEditors[side]->gotoLine(line);
+    const int top = side == 1 ? anchor : correspondingLine(side == 0 ? 0 : 1, anchor, false);
+    mEditors[side]->setFirstVisibleLine(mEditors[side]->visibleFromDocLine(
+        qBound(0, top, int(mEditors[side]->lineCount()) - 1)));
+  }
+  for (int row = 0; row < mDifferences[pair].size(); ++row)
+    if (mDifferences[pair][row].indexStart == change.indexStart && mDifferences[pair][row].indexCount == change.indexCount) {
+      mBlocks[pair]->setCurrentIndex(row);
+      break;
+    }
+  updateNavigation();
+  updateOverview();
+}
+
+void IndexEditorDialog::updateOverview() {
+  if (!mReady || !mOverview) return;
+  QList<IndexEditorOverview::Span> spans;
+  QList<int> lines;
+  QList<QPair<int, int>> visible;
+  const bool dark = palette().color(QPalette::Base).lightness() < 128;
+  for (int side = 0; side < 3; ++side) {
+    lines << int(mEditors[side]->lineCount());
+    const int first = mEditors[side]->docLineFromVisible(mEditors[side]->firstVisibleLine());
+    const int last = mEditors[side]->docLineFromVisible(mEditors[side]->firstVisibleLine() + mEditors[side]->linesOnScreen());
+    visible << qMakePair(first, qMax(1, last - first));
+  }
+  for (int pair = 0; pair < 2; ++pair) {
+    const QColor color(pair == 0 ? (dark ? "#c6a654" : "#d1a43e") : (dark ? "#6ab87b" : "#55a96b"));
+    for (int block = 0; block < mNavigationDifferences[pair].size(); ++block) {
+      const auto &change = mNavigationDifferences[pair][block];
+      spans << IndexEditorOverview::Span{1, pair, block, change.indexStart, change.indexCount, color};
+      spans << IndexEditorOverview::Span{pair == 0 ? 0 : 2, pair, block, change.sourceStart, change.sourceCount, color};
+    }
+  }
+  mOverview->setContent(std::move(spans), std::move(lines), std::move(visible));
 }
 
 void IndexEditorDialog::reject() {
