@@ -10,7 +10,7 @@
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QScopedValueRollback>
-#include <QSplitter>
+#include <QHBoxLayout>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QVBoxLayout>
@@ -71,26 +71,19 @@ void changedWords(const QString &before, const QString &after, int oldRow,
 } // namespace
 
 namespace {
-class ConnectionsHandle : public QSplitterHandle {
+class ConnectionsWidget : public QWidget {
 public:
-  ConnectionsHandle(QSplitter *parent, std::function<void(QPainter &, const QRect &)> paint)
-      : QSplitterHandle(Qt::Horizontal, parent), mPaint(std::move(paint)) {
+  ConnectionsWidget(QWidget *parent, std::function<void(QPainter &, const QRect &)> paint)
+      : QWidget(parent), mPaint(std::move(paint)) {
     setObjectName("DiffConnections");
+    setFixedWidth(44);
+    setCursor(Qt::ArrowCursor);
   }
 protected:
   void paintEvent(QPaintEvent *) override {
     QPainter painter(this);
     mPaint(painter, rect());
   }
-private:
-  std::function<void(QPainter &, const QRect &)> mPaint;
-};
-class ComparisonSplitter : public QSplitter {
-public:
-  ComparisonSplitter(QWidget *parent, std::function<void(QPainter &, const QRect &)> paint)
-      : QSplitter(Qt::Horizontal, parent), mPaint(std::move(paint)) {}
-protected:
-  QSplitterHandle *createHandle() override { return new ConnectionsHandle(this, mPaint); }
 private:
   std::function<void(QPainter &, const QRect &)> mPaint;
 };
@@ -104,18 +97,18 @@ SideBySideDiff::SideBySideDiff(QWidget *parent) : QWidget(parent) {
   mTitle = new QLabel(tr("Select a file to compare"), this);
   mTitle->setTextFormat(Qt::PlainText);
   layout->addWidget(mTitle);
-  auto splitter = new ComparisonSplitter(this, [this](QPainter &painter, const QRect &rect) {
+  mConnections = new ConnectionsWidget(this, [this](QPainter &painter, const QRect &rect) {
     paintConnections(painter, rect);
   });
-  splitter->setChildrenCollapsible(false);
-  splitter->setHandleWidth(44);
-  mOld = new DiffEditor(splitter);
-  mNew = new DiffEditor(splitter);
+  mOld = new DiffEditor(this);
+  mNew = new DiffEditor(this);
+  for (auto edit : {mOld, mNew}) {
+    edit->setMinimumWidth(0);
+    edit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+  }
   mNew->setOuterEdge(Qt::RightEdge);
   mOld->setObjectName("DiffOld");
   mNew->setObjectName("DiffNew");
-  mConnections = splitter->handle(1);
-  mConnections->setObjectName("DiffConnections");
   for (auto edit : {mOld, mNew}) {
     connect(edit, &DiffEditor::foldActivated, this, &SideBySideDiff::toggleFold);
     connect(edit, &QPlainTextEdit::updateRequest, this, [this] {
@@ -134,8 +127,13 @@ SideBySideDiff::SideBySideDiff(QWidget *parent) : QWidget(parent) {
       connect(newBar, &QScrollBar::valueChanged, oldBar, &QScrollBar::setValue);
     }
   }
-  layout->addWidget(splitter, 1);
-  connect(splitter, &QSplitter::splitterMoved, this, [this] { updateRevertButtons(); });
+  auto comparison = new QHBoxLayout;
+  comparison->setContentsMargins(0, 0, 0, 0);
+  comparison->setSpacing(0);
+  comparison->addWidget(mOld, 1);
+  comparison->addWidget(mConnections);
+  comparison->addWidget(mNew, 1);
+  layout->addLayout(comparison, 1);
 }
 
 SideBySideDiff::~SideBySideDiff() {
@@ -170,30 +168,38 @@ void SideBySideDiff::updateRevertButtons() {
   if (mTransferMode != NoTransfer && !mSyncingScroll) {
     for (int i = 0; i < mBlocks.size(); ++i) {
       const auto &block = mBlocks[i];
-      const int row = displayRowAt(1, block.row);
-      const qreal top = mNew->rowY(row) + mNew->viewport()->y();
-      const qreal bottom = mNew->rowY(row + block.newCount) + mNew->viewport()->y();
+      const bool stage = mTransferMode == StageToIndex;
+      const int side = stage ? 0 : 1;
+      const int count = stage ? block.oldCount : block.newCount;
+      auto target = stage ? mOld : mNew;
+      const int row = displayRowAt(side, block.row);
+      const qreal top = target->rowY(row) + target->viewport()->y();
+      const qreal bottom = target->rowY(row + count) + target->viewport()->y();
       if (bottom < 0 || top > mConnections->height() - 18) continue;
       if (transfers == mTransferButtons.size()) {
         auto button = new QToolButton(mConnections);
         button->setAutoRaise(true);
         button->setFixedSize(18, 18);
+        button->setCursor(Qt::PointingHandCursor);
         connect(button, &QToolButton::clicked, this, [this, button] {
           emit transferBlockRequested(button->property("changeBlock").toInt());
         });
         mTransferButtons << button;
       }
-      const bool stage = mTransferMode == StageToIndex;
       auto button = mTransferButtons[transfers++];
       button->setObjectName(stage ? "StageDiffBlock" : "UnstageDiffBlock");
-      button->setText(QString::fromUtf8(stage ? "‹" : "›"));
-      const auto description = stage ? tr("Stage this block from Working Tree into Index")
-                                     : tr("Unstage this block; restore Index from HEAD");
-      button->setAccessibleName(stage ? tr("Stage change block") : tr("Unstage change block"));
+      button->setText(QString::fromUtf8(stage ? (block.newCount ? "←" : "×")
+                                             : (block.oldCount ? "→" : "×")));
+      const auto description = stage
+          ? (block.newCount ? tr("Stage this block: copy Working Tree changes into Index")
+                            : tr("Stage removal: remove these lines from Index to match Working Tree"))
+          : (block.oldCount ? tr("Unstage this block: restore Index from HEAD")
+                            : tr("Unstage addition: remove these added lines from Index"));
+      button->setAccessibleName(description);
       button->setToolTip(mTransferEnabled ? description : description + "\n" + mTransferDisabledReason);
       button->setEnabled(mTransferEnabled);
       button->setProperty("changeBlock", i);
-      button->move(2, qMax(0, int(top)));
+      button->move(stage ? 2 : mConnections->width() - 19, qMax(0, int(top)));
       button->show();
     }
   }
@@ -209,17 +215,21 @@ void SideBySideDiff::updateRevertButtons() {
       if (used == mRevertButtons.size()) {
         auto button = new QToolButton(mConnections);
         button->setObjectName("RevertDiffBlock");
-        button->setText(QString::fromUtf8("×"));
         button->setAutoRaise(true);
         button->setFixedSize(18, 18);
-        button->setToolTip(tr("Discard this block's working-tree changes; restore from Index"));
-        button->setAccessibleName(tr("Discard change block"));
+        button->setCursor(Qt::PointingHandCursor);
         connect(button, &QToolButton::clicked, this, [this, button] {
           emit revertBlockRequested(button->property("changeBlock").toInt());
         });
         mRevertButtons << button;
       }
       auto button = mRevertButtons[used++];
+      button->setText(QString::fromUtf8(block.oldCount ? "→" : "×"));
+      const auto description = block.oldCount
+          ? tr("Discard this block: restore Working Tree from Index")
+          : tr("Discard insertion: remove these added lines from Working Tree");
+      button->setToolTip(description);
+      button->setAccessibleName(description);
       button->setProperty("changeBlock", i);
       button->move(mConnections->width() - 19, qMax(0, int(top)));
       button->show();

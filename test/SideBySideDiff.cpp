@@ -10,6 +10,7 @@
 #include <QTextLayout>
 #include <QToolButton>
 #include <QSignalSpy>
+#include <QSplitterHandle>
 #include <QProcess>
 #include "git/Commit.h"
 #include "git/Reference.h"
@@ -18,6 +19,90 @@
 class TestSideBySideDiff : public QObject {
   Q_OBJECT
 private slots:
+  void canonicalBlockActionsFollowSourceAndTarget_data() {
+    QTest::addColumn<int>("mode");
+    QTest::addColumn<QByteArray>("before");
+    QTest::addColumn<QByteArray>("after");
+    QTest::addColumn<QString>("glyph");
+    const QByteArray oldPrefix("header\npivot\nsame0\nsame1\nsame2\nsame3\nsame4\nsame5\n");
+    const QByteArray newPrefix("header\nextra0\nextra1\nextra2\npivot\nsame0\nsame1\nsame2\nsame3\nsame4\nsame5\n");
+    for (int mode = 0; mode < 3; ++mode) {
+      const auto label = QByteArray(mode == 0 ? "discard" : mode == 1 ? "stage" : "unstage");
+      QTest::newRow((label + " insertion").constData()) << mode
+          << oldPrefix + "last\n" << newPrefix + "added\nlast\n"
+          << QString::fromUtf8(mode == 1 ? "←" : "×");
+      QTest::newRow((label + " deletion").constData()) << mode
+          << oldPrefix + "removed\nlast\n" << newPrefix + "last\n"
+          << QString::fromUtf8(mode == 1 ? "×" : "→");
+      QTest::newRow((label + " replacement").constData()) << mode
+          << oldPrefix + "old\nlast\n" << newPrefix + "new\nlast\n"
+          << QString::fromUtf8(mode == 1 ? "←" : "→");
+    }
+  }
+  void canonicalBlockActionsFollowSourceAndTarget() {
+    QFETCH(int, mode);
+    QFETCH(QByteArray, before);
+    QFETCH(QByteArray, after);
+    QFETCH(QString, glyph);
+    SideBySideDiff view;
+    view.resize(1200, 500);
+    view.setPatch(git::Patch::fromBuffers(before, after, "actions.txt", "actions.txt", -1));
+    view.setRevertEnabled(mode == 0);
+    view.setBlockTransfer(static_cast<SideBySideDiff::BlockTransfer>(mode));
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    QCOMPARE(view.changeCount(), 2);
+    const QString name = mode == 0 ? "RevertDiffBlock" : mode == 1 ? "StageDiffBlock" : "UnstageDiffBlock";
+    auto targetButton = [&view, name]() -> QToolButton * {
+      for (auto button : view.findChildren<QToolButton *>(name))
+        if (button->isVisible() && button->property("changeBlock").toInt() == 1) return button;
+      return nullptr;
+    };
+    QTRY_VERIFY(targetButton());
+    auto button = targetButton();
+    QCOMPARE(button->text(), glyph);
+    const bool left = mode == 1;
+    auto center = view.findChild<QWidget *>("DiffConnections");
+    QCOMPARE(button->geometry().center().x() < center->width() / 2, left);
+    auto editor = view.findChild<DiffEditor *>(left ? "DiffOld" : "DiffNew");
+    const QTextCursor cursor(editor->document()->findBlockByNumber(left ? 8 : 11));
+    QCOMPARE(button->y(), editor->cursorRect(cursor).top() + editor->viewport()->y());
+    QCOMPARE(button->cursor().shape(), Qt::PointingHandCursor);
+    QVERIFY(button->toolTip().contains(mode == 0 ? "Discard" : mode == 1 ? "Stage" : "Unstage"));
+    QCOMPARE(button->accessibleName(), button->toolTip());
+    QSignalSpy requested(&view, mode == 0 ? &SideBySideDiff::revertBlockRequested
+                                         : &SideBySideDiff::transferBlockRequested);
+    QTest::mouseClick(button, Qt::LeftButton);
+    QCOMPARE(requested.size(), 1);
+    QCOMPARE(requested.first().first().toInt(), 1);
+    const QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QVERIFY(QDir().mkpath(shots));
+      QVERIFY(view.grab().save(QDir(shots).filePath(QString("actions-%1.png").arg(QTest::currentDataTag()))));
+    }
+  }
+  void centerCannotResizeAndSidesRemainEqual() {
+    SideBySideDiff view;
+    view.resize(1200, 500);
+    view.setPatch(git::Patch::fromBuffers("old\n", "new\n", "equal.txt", "equal.txt", -1));
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto center = view.findChild<QWidget *>("DiffConnections");
+    auto before = view.findChild<DiffEditor *>("DiffOld");
+    auto after = view.findChild<DiffEditor *>("DiffNew");
+    QVERIFY(!qobject_cast<QSplitterHandle *>(center));
+    QCOMPARE(center->cursor().shape(), Qt::ArrowCursor);
+    QVERIFY(qAbs(before->width() - after->width()) <= 1);
+    const auto sizes = qMakePair(before->width(), after->width());
+    QTest::mousePress(center, Qt::LeftButton, Qt::NoModifier, center->rect().center());
+    QTest::mouseMove(center, center->rect().center() + QPoint(150, 0));
+    QTest::mouseRelease(center, Qt::LeftButton, Qt::NoModifier, center->rect().center() + QPoint(150, 0));
+    QCOMPARE(qMakePair(before->width(), after->width()), sizes);
+    view.resize(1501, 620);
+    QTRY_VERIFY(qAbs(before->width() - after->width()) <= 1);
+    QVERIFY(before->width() > sizes.first);
+    QCOMPARE(center->width(), 44);
+  }
   void blockTransfersUseLogicalBlocksAndKeepDisabledReasons() {
     SideBySideDiff view;
     view.resize(1000, 400);

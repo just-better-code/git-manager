@@ -22,11 +22,11 @@ Discover виключений за прямою вказівкою корист�
 | Git Flow Light | Одна основна гілка, feature, власний префікс, remote; round trip та інтеграція main у feature перевірені | Огляд UX користувачем |
 | Flow recovery | Journal-based Continue/Abort для finish/update, detached HEAD, збережені finish options; Full/Light × merge/rebase × continue/abort; linked worktree; release-тег після конфлікту без push | Повторні конфлікти на послідовних етапах finish, зовнішні редактори та hooks |
 | Flow remote | Publish/track і вибраний custom remote перевірені на локальному bare repository | Реальні SSH/HTTPS credentials і помилки мережі |
-| Remote | Upstream fetch/pull/push і налаштування | Synchronize, Fetch More, Set Depth, subtree |
+| Remote | Fetch/pull/push; Sync у двох порядках із configured merge/rebase, submodule completion та stop-on-error; Fetch More з actual depth/unshallow | Початкова clone depth/Set Depth, subtree, ширші реальні SSH/HTTPS сценарії |
 | Local | Окреме меню з selection-based Stage/Unstage, Index Editor, Ignore, index flags, native Discard/Remove та File Tools; Commit/Amend/Undo Last Commit/Stash/Pop. Options перенесено в Edit, верхній Tools прибрано | Rename/move, fix line endings, інші режими reset, вибірковий stash та cleanup UX |
-| Branch | Upstream checkout/merge/rebase/cherry-pick/revert, branch/tag | Graph picker і Select Branches у Merge/Rebase, merge modes із нових референсів, bisect, інтерактивне редагування/перестановка історії, tracking UX |
+| Branch | Checkout/merge/rebase/cherry-pick/revert, branch/tag; Merge/Rebase graph picker, grouped Select Branches та tracked upstream roots; явні Merge-Commit / Working Tree / Squash і додаткові FF modes | Bisect, інтерактивне редагування/перестановка історії, tracking UX, вимірювання picker startup на дуже багатьох refs |
 | Панелі | Окрема геометрія двох перспектив; 7 команд фокусу; Maximize/Restore View; F11; Reset Perspective; Output зберігає всі секції | Hide View, окреме вікно Output, додаткові perspectives, ручне схвалення UX |
-| Toolbar | Два списки команд, drag reorder, розділювачі/spacers, текст під іконками, reset; одна кнопка перспективи, конфігурований Search; міграція й збереження після повторного відкриття | Контекстна кнопка Git Flow, dropdown Apply/Sync/Fetch з нових референсів; огляд зручності користувачем |
+| Toolbar | Два списки команд, drag reorder, separators/spacers, Compact Mode, reset; одна кнопка перспективи, конфігурований Search; контекстний Git Flow; Pull/Sync/Apply dropdown; окремий Pop; міграція default та збереження власного набору | Огляд зручності користувачем |
 | Документація | Власний README, походження, development notes | Оновлювати після фактичних перевірок |
 
 Це перелік незавершеної роботи, а не заява про досягнення повного паритету.
