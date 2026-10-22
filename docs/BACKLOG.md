@@ -6,11 +6,11 @@
 
 Етап після `83f81023` завершений у Alpha 1 revision 3: частковий Stage/Unstage блоків безпосередньо в side-by-side та B008 Undo Last Commit. Збереження решти staging, working bytes і staging інших файлів підтверджене цільовими temp-repo перевірками. Display patch не використовується для запису index.
 
-Під час етапу користувач явно пріоритезував B008 — Undo Last Commit. Його реалізовано третім субагентом паралельно зі Stage/Unstage. Пакет `build/packages/git-manager_0.2.0~alpha.1-3_amd64.deb` пройшов runtime/launcher/engine та simulated apt upgrade revision 2→3. Наступна черга — нові B009–B011; весь продукт ще не схвалений користувачем.
+Під час етапу користувач явно пріоритезував B008 — Undo Last Commit. Його реалізовано третім субагентом паралельно зі Stage/Unstage. Пакет `build/packages/git-manager_0.2.0~alpha.1-3_amd64.deb` пройшов runtime/launcher/engine та simulated apt upgrade revision 2→3. На цьому етапі нові B009–B011 були додані в чергу; їх завершення описане нижче. Весь продукт ще не схвалений користувачем.
 
 Пакет `build/packages/git-manager_0.2.0~alpha.1-2_amd64.deb` пройшов runtime/launcher/engine та simulated apt upgrade revision 1→2. Усі B001–B007 увійшли до цього пакета.
 
-Етап B009–B011 після `38c6571d` завершений окремими комітами: Flow `3f9d8a4b`, граф Merge/Rebase `f1a05451`, remote workflow `b86a9bfc`. B012 також реалізований і перевірений; загальний пакет revision 4 готується. Усі записи перевіряються лише на тимчасових repositories/local bare remotes.
+Етап B009–B012 після `38c6571d` завершений окремими комітами: Flow `3f9d8a4b`, граф Merge/Rebase `f1a05451`, remote workflow `b86a9bfc`, block actions `1f30a403`. Загальний пакет revision 4 пройшов runtime/launcher/engine і simulated apt upgrade 3→4; наданий користувачеві для перевірки. Усі записи перевіряються лише на тимчасових repositories/local bare remotes. Загальна ціль ще не схвалена.
 
 ## B001 — Некоректне жовте накладання в side-by-side diff
 
@@ -86,21 +86,21 @@
 - Нові референси: `.reference/Screenshot_20261022_200729.png`, `Screenshot_20261022_201158.png`.
 - Видима вимога з анотації: основна дія кнопки залежить від поточної гілки й Flow-контексту; без активної feature пропонується Start, для feature — Finish. У меню показані Start Feature / Integrate Develop / Finish Feature / Configure. Точну матрицю Integrate/Finish для основних гілок не вважати доведеною лише цим скріном.
 - Не підміняти перевірену Full/Light engine-логіку припущенням зі скріна: окремо визначити доступність дій для кожного preset, release/hotfix/support і pending recovery.
-- Статус: реалізовано й перевірено, окремий коміт `3f9d8a4b`. FlowToolbar — 9 pass; після UI-уточнень routing повторно 3 pass. Full/Light, custom prefix, parent-ahead update, finish, інші topics та recovery пройшли. Очікує загального пакета revision 4.
+- Статус: реалізовано й перевірено, окремий коміт `3f9d8a4b`. FlowToolbar — 9 pass; після UI-уточнень routing повторно 3 pass. Full/Light, custom prefix, parent-ahead update, finish, інші topics та recovery пройшли. Включено до перевіреного пакета revision 4.
 
 ## B010 — Dropdown Apply / Sync / Fetch
 
 - Нові референси: `.reference/Screenshot_20261022_200813.png`, `Screenshot_20261022_200835.png`, `Screenshot_20261022_200849.png`.
 - Apply показує список stash; Sync дає вибрати Push then Pull або Pull then Push; dropdown Pull містить Fetch / Fetch All / Fetch More.
 - Скріни підтверджують склад і вигляд команд, не точну поведінку Sync/Fetch More. Узгодити її з реальними Git-сценаріями; не запускати наступну мережеву дію після помилки попередньої.
-- Статус: реалізовано й перевірено, окремий коміт `b86a9bfc`. Фінальні RemoteActions: 8 pass (4 успішних Sync + 2 submodule сценарії), 7 pass (4 failure guards + pinned-menu/OID), 3 pass (реальний depth/unshallow). Журнали `/tmp/git-manager-revision4-{remote-success,remote-guards,shallow-final}.log`. Перший прогін відтворив startup autofetch race у фікстурах і mutable remote URL guard; виправлено без послаблення assertions. Очікує загального пакета revision 4.
+- Статус: реалізовано й перевірено, окремий коміт `b86a9bfc`. Фінальні RemoteActions: 8 pass (4 успішних Sync + 2 submodule сценарії), 7 pass (4 failure guards + pinned-menu/OID), 3 pass (реальний depth/unshallow). Журнали `/tmp/git-manager-revision4-{remote-success,remote-guards,shallow-final}.log`. Перший прогін відтворив startup autofetch race у фікстурах і mutable remote URL guard; виправлено без послаблення assertions. Включено до перевіреного пакета revision 4.
 
 ## B011 — Граф і вибір видимих гілок у Merge / Rebase
 
 - Нові референси: `.reference/Screenshot_20261022_201001.png`, `Screenshot_20261022_201116.png`.
 - Вибір коміту/гілки через граф із фільтром; окремий Select Branches із групами refs, множинним вибором і Include tracked remote branches.
 - Merge показує Create Merge-Commit / Merge to Working Tree / Squash-Merge. Rebase має вибір commit target. Семантику підтвердити окремими тимчасовими Git-фікстурами.
-- Статус: реалізовано й перевірено, окремий коміт `f1a05451`. CommitGraphPicker — 5 pass, MergeTarget — 9 pass; реальні target/parents/index/WT, deep selection, ff-кандидати, Cancel/stale та screenshots перевірені. Очікує загального пакета revision 4.
+- Статус: реалізовано й перевірено, окремий коміт `f1a05451`. CommitGraphPicker — 5 pass, MergeTarget — 9 pass; реальні target/parents/index/WT, deep selection, ff-кандидати, Cancel/stale та screenshots перевірені. Включено до перевіреного пакета revision 4.
 
 ## B012 — Зрозумілі напрямки block actions і звичайний курсор diff
 
