@@ -14,3 +14,13 @@ compile_commands.json
 .flatpak-builder
 .codegraph
 dep/scintilla/scintilla/
+
+# Ignore hidden entries in the project root by default.
+/.*
+
+# Keep upstream repository configuration and automation.
+!/.gitignore
+!/.gitmodules
+!/.github/
+!/.clang-format
+!/.pre-commit-config.yaml
