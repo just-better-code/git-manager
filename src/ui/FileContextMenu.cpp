@@ -577,7 +577,6 @@ void FileContextMenu::handleCommits(const QList<git::Commit> &commits,
   // Checkout
   QAction *checkout = addAction(tr("Checkout"), [view, files] {
     view->checkout(view->commits().first(), files);
-    view->setViewMode(RepoView::DoubleTree);
   });
 
   // Checkout to ...
@@ -599,7 +598,6 @@ void FileContextMenu::handleCommits(const QList<git::Commit> &commits,
             if (!exportFile(view, folder, file))
               view->error(saveFile, "save file", file, tr("Invalid Blob"));
           }
-          view->setViewMode(RepoView::DoubleTree);
         }
         return true;
       });

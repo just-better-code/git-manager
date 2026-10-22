@@ -8,7 +8,6 @@
 //
 
 #include "TreeView.h"
-#include "ColumnView.h"
 #include "ProgressIndicator.h"
 #include "ViewDelegate.h"
 #include "TreeModel.h"

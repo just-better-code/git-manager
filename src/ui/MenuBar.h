@@ -90,7 +90,6 @@ private:
   QAction *mRefresh;
   QAction *mToggleLog;
   QAction *mToggleNavigation;
-  QAction *mToggleView;
   QAction *mToggleMenuBar;
   QAction *mToggleMaximize;
 

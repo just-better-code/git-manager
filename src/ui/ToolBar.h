@@ -73,7 +73,6 @@ private:
   QToolButton *mTerminalButton;
   QToolButton *mFileManagerButton;
   QToolButton *mLogButton;
-  const QButtonGroup *mModeGroup;
 
   QToolButton *mStarButton;
   SearchField *mSearchField;

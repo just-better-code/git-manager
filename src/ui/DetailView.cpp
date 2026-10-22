@@ -11,9 +11,7 @@
 #include "DetailView.h"
 #include "Badge.h"
 #include "MenuBar.h"
-#include "TreeWidget.h"
 #include "DoubleTreeWidget.h"
-#include "TreeWidget.h"
 #include "CommitEditor.h"
 #include "DiffTreeModel.h"
 #include "TreeView.h"
@@ -484,11 +482,8 @@ DetailView::DetailView(const git::Repository &repo, QWidget *parent)
     mCommitDialog->accept();
   });
 
-  mContent = new QStackedWidget(this);
+  mContent = new DoubleTreeWidget(repo, this);
   layout->addWidget(mContent, 1);
-
-  mContent->addWidget(new DoubleTreeWidget(repo, this));
-  mContent->addWidget(new TreeWidget(repo, this));
   connect(RepoView::parentView(this), &RepoView::workspaceLayoutChanged,
           this, &DetailView::updateCommitDetailsVisibility);
 }
@@ -543,23 +538,8 @@ bool DetailView::isUnstageEnabled() const {
           mCommitEditor->isUnstageEnabled());
 }
 
-RepoView::ViewMode DetailView::viewMode() const {
-  return static_cast<RepoView::ViewMode>(mContent->currentIndex());
-}
-
-void DetailView::setViewMode(RepoView::ViewMode mode, bool spontaneous) {
-  if (mode == mContent->currentIndex())
-    return;
-
-  mContent->setCurrentIndex(mode);
-
-  // Emit own signal so that the view can respond *after* index change.
-  emit viewModeChanged(mode, spontaneous);
-}
-
 QString DetailView::file() const {
-  return static_cast<ContentWidget *>(mContent->currentWidget())
-      ->selectedFile();
+  return mContent->selectedFile();
 }
 
 void DetailView::setCommitMessage(const QString &message) {
@@ -587,8 +567,7 @@ void DetailView::setDiff(const git::Diff &diff, const QString &file,
     static_cast<CommitDetail *>(mDetail->currentWidget())->setCommits(commits);
   }
 
-  ContentWidget *cw = static_cast<ContentWidget *>(mContent->currentWidget());
-  cw->setDiff(diff, file, pathspec);
+  mContent->setDiff(diff, file, pathspec);
 
   // Update menu actions.
   MenuBar::instance(this)->updateRepository();
@@ -619,28 +598,26 @@ void DetailView::setLoading() {
   }
 
   // Incidate data loading while we wait for data to arrive
-  ContentWidget *cw = static_cast<ContentWidget *>(mContent->currentWidget());
-  cw->setLoading();
+  mContent->setLoading();
 }
 
 void DetailView::cancelBackgroundTasks() {
   CommitDetail *cd = static_cast<CommitDetail *>(mDetail->widget(CommitIndex));
   cd->cancelBackgroundTasks();
 
-  ContentWidget *cw = static_cast<ContentWidget *>(mContent->currentWidget());
-  cw->cancelBackgroundTasks();
+  mContent->cancelBackgroundTasks();
 }
 
 void DetailView::find() {
-  static_cast<ContentWidget *>(mContent->currentWidget())->find();
+  mContent->find();
 }
 
 void DetailView::findNext() {
-  static_cast<ContentWidget *>(mContent->currentWidget())->findNext();
+  mContent->findNext();
 }
 
 void DetailView::findPrevious() {
-  static_cast<ContentWidget *>(mContent->currentWidget())->findPrevious();
+  mContent->findPrevious();
 }
 
 QString DetailView::overrideUser() const { return mOverrideUser; }

@@ -333,19 +333,6 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
   mChanges = mDetails->findChild<DoubleTreeWidget *>()->filePanel();
   mDetails->findChild<DoubleTreeWidget *>()->setObjectName("FilesPanel");
 
-  // Respond to diff/tree mode change.
-  connect(mDetails, &DetailView::viewModeChanged, this,
-          [this](ViewMode mode, bool spontaneous) {
-            mChanges->setVisible(mode == DoubleTree);
-
-            // Update interface.
-            this->toolBar()->updateView();
-            MenuBar::instance(this)->updateView();
-
-            // Fake a commit list selection change.
-            mCommits->resetSelection(spontaneous);
-          });
-
   // Respond to commit list selection change.
   connect(mCommits, &CommitList::diffSelected, this, &RepoView::diffSelected,
           Qt::ConnectionType::DirectConnection);
@@ -527,7 +514,7 @@ void RepoView::setWorkspaceLayout(WorkspaceLayout layout) {
   setHandleWidth(5);
   mSideBar->show();
   mDetails->show();
-  mChanges->setVisible(viewMode() == DoubleTree);
+  mChanges->show();
   if (mWorkspaceLayout == HistoryLayout) {
     mDetailSplitter->insertWidget(0, mSideBar);
     mDetailSplitter->insertWidget(1, mDetails);
@@ -597,7 +584,6 @@ void RepoView::focusPanel(WorkspacePanel panel) {
     setLogVisible(true);
     mLogTimer.stop();
   }
-  if (panel == FilesPanel || panel == ChangesPanel) setViewMode(DoubleTree);
   if (panel == CommitPanel) {
     mFocusCommitRequested = !commits().isEmpty();
     if (!mCommits->selectRange("status", QString(), true)) mFocusCommitRequested = false;
@@ -770,10 +756,6 @@ void RepoView::unstage() { mDetails->unstage(); }
 
 bool RepoView::isUnstageEnabled() const { return mDetails->isUnstageEnabled(); }
 
-RepoView::ViewMode RepoView::viewMode() const { return mDetails->viewMode(); }
-
-void RepoView::setViewMode(ViewMode mode) { mDetails->setViewMode(mode, true); }
-
 bool RepoView::isLoading() const { return mCommits->isLoading(); }
 
 bool RepoView::isWorkingDirectoryDirty() const {
@@ -810,15 +792,6 @@ git::Diff RepoView::workingTreeDiff() const {
   // The composer still needs a real index-backed diff for message-only amend.
   const auto index = mRepo.index();
   return mRepo.stagedDiff(index);
-}
-
-git::Tree RepoView::tree() const {
-  QList<git::Commit> commits = mCommits->selectedCommits();
-  if (!commits.isEmpty())
-    return commits.first().tree();
-
-  git::Diff diff = mCommits->selectedDiff();
-  return diff.isValid() ? mRepo.index().writeTree() : git::Tree();
 }
 
 void RepoView::cancelRemoteTransfer() {
@@ -1084,12 +1057,10 @@ Location RepoView::location() const {
     return Location();
 
   QString name = ref.qualifiedName();
-  RepoView::ViewMode mode = mDetails->viewMode();
-  return Location(mode, name, mCommits->selectedRange(), mDetails->file());
+  return Location(name, mCommits->selectedRange(), mDetails->file());
 }
 
 void RepoView::setLocation(const Location &location) {
-  mDetails->setViewMode(location.mode(), false);
   mCommits->selectRange(location.id(), location.file());
 
   if (git::Reference ref = mRepo.lookupRef(location.ref())) {
