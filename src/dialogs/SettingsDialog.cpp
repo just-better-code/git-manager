@@ -108,6 +108,17 @@ public:
     mPullUpdate =
         new QCheckBox(tr("Update submodules after pull and clone"), this);
     mAutoPrune = new QCheckBox(tr("Prune when fetching"), this);
+    mBranchSpaces = new QCheckBox(tr("Replace spaces with"), this);
+    mBranchSpaces->setObjectName("ReplaceBranchNameSpaces");
+    mBranchReplacement = new QLineEdit(this);
+    mBranchReplacement->setObjectName("BranchNameSpaceReplacement");
+    mBranchReplacement->setAccessibleName(tr("Branch name space replacement"));
+    mBranchReplacement->setMaximumWidth(100);
+    mBranchReplacement->setToolTip(tr("Used in new and renamed branch names and Git Flow Start. Only ordinary spaces are replaced; existing branches and configured prefixes are kept."));
+    auto branchNaming = new QHBoxLayout;
+    branchNaming->addWidget(mBranchSpaces);
+    branchNaming->addWidget(mBranchReplacement);
+    branchNaming->addStretch();
     mNoTranslation = new QCheckBox(tr("No translation"), this);
     mLanguages = new QComboBox(this);
     mLanguages->setObjectName("InterfaceLanguage");
@@ -149,6 +160,7 @@ public:
     form->addRow(QString(), mPushCommit);
     form->addRow(QString(), mPullUpdate);
     form->addRow(QString(), mAutoPrune);
+    form->addRow(tr("Branch names:"), branchNaming);
     form->addRow(tr("Language:"), mNoTranslation);
     form->addRow(tr("Language:"), mLanguages);
     form->addRow(tr("Credentials:"), mStoreCredentials);
@@ -214,6 +226,14 @@ public:
       Settings::instance()->setValue(Setting::Id::PruneAfterFetch, checked);
     });
 
+    connect(mBranchSpaces, &QCheckBox::toggled, this, [this](bool checked) {
+      mBranchReplacement->setEnabled(checked);
+      Settings::instance()->setValue(Setting::Id::ReplaceBranchNameSpaces, checked);
+    });
+    connect(mBranchReplacement, &QLineEdit::textChanged, this, [](const QString &text) {
+      Settings::instance()->setValue(Setting::Id::BranchNameSpaceReplacement, text);
+    });
+
     connect(mNoTranslation, &QCheckBox::toggled, [](bool checked) {
       Settings::instance()->setValue(Setting::Id::DontTranslate, checked);
     });
@@ -272,6 +292,9 @@ public:
             .toBool());
     mAutoPrune->setChecked(
         settings->value(Setting::Id::PruneAfterFetch).toBool());
+    mBranchSpaces->setChecked(settings->value(Setting::Id::ReplaceBranchNameSpaces, false).toBool());
+    mBranchReplacement->setText(settings->value(Setting::Id::BranchNameSpaceReplacement, QString("-")).toString());
+    mBranchReplacement->setEnabled(mBranchSpaces->isChecked());
 
     mNoTranslation->setChecked(
         settings->value(Setting::Id::DontTranslate).toBool());
@@ -404,6 +427,8 @@ private:
   QCheckBox *mPushCommit;
   QCheckBox *mPullUpdate;
   QCheckBox *mAutoPrune;
+  QCheckBox *mBranchSpaces;
+  QLineEdit *mBranchReplacement;
   QCheckBox *mNoTranslation;
   QComboBox *mLanguages;
   QCheckBox *mStoreCredentials;

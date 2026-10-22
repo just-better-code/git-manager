@@ -115,6 +115,13 @@ void Settings::setValue(Setting::Id id, const QVariant &value) {
   setValue(Setting::key(id), value);
 }
 
+QString Settings::normalizeBranchName(const QString &name) {
+  if (!value(Setting::Id::ReplaceBranchNameSpaces, false).toBool()) return name;
+  QString result = name;
+  result.replace(QLatin1Char(' '), value(Setting::Id::BranchNameSpaceReplacement, QString("-")).toString());
+  return result;
+}
+
 QString Settings::lexer(const QString &filename) {
   if (filename.isEmpty())
     return "null";
