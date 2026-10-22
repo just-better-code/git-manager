@@ -1076,6 +1076,7 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
       {"indexEditor", "git-compare-arrows"},
       {"unstage", "minus"}, {"unstageAll", "minus"},
       {"stash", "archive"}, {"applyStash", "archive-restore"}, {"popStash", "archive-restore"},
+      {"stashSelection", "archive"}, {"renameStash", "tag"},
       {"refresh", "refresh-cw"}, {"merge", "git-merge"},
       {"rebase", "git-compare-arrows"}, {"gitFlow", "git-branch"},
       {"checkout", "git-pull-request-arrow"}, {"newBranch", "git-branch"},

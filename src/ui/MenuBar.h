@@ -140,6 +140,8 @@ private:
   QAction *mStash;
   QAction *mStashPop;
   QAction *mStashApply;
+  QAction *mStashSelection;
+  QAction *mStashRename;
 
   // History
   QAction *mPrev;

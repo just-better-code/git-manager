@@ -46,6 +46,7 @@ struct ContributorInfo;
 
 namespace git {
 class Result;
+struct SelectiveStashSnapshot;
 }
 
 class RepoView : public QSplitter {
@@ -282,6 +283,12 @@ public:
 
   // stash
   void promptToStash();
+  void promptToStashSelection(const QStringList &paths);
+  void stashSelection(const QStringList &paths, const QString &message = QString());
+  void promptToRenameStash(const git::Commit &stash);
+  void promptToRenameCurrentStash();
+  git::Commit selectedStash() const;
+  void renameStash(const git::Commit &stash, const QString &message);
   void stash(const QString &message = QString());
   void applyStash(int index = 0);
   void dropStash(int index = 0);
@@ -434,6 +441,8 @@ private:
   bool mWorkspaceReady = false;
   bool mFocusCommitRequested = false;
   bool mUndoLastCommitBusy = false;
+  bool mSelectiveStashBusy = false;
+  void saveSelectedStash(const git::SelectiveStashSnapshot &snapshot, const QString &message);
   void saveWorkspaceState() const;
 
   LogEntry *mLogRoot;

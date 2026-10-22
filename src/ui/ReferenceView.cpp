@@ -347,6 +347,7 @@ void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
     auto pop = menu.addAction(tr("Pop Stash"), [view, stash] {
       view->runStashAction(stash, RepoView::PopStash);
     });
+    menu.addAction(tr("Rename Stash…"), [view, stash] { view->promptToRenameStash(stash); });
     menu.addAction(tr("Drop Stash…"), [view, stash] { view->promptToDropStash(stash); });
     apply->setEnabled(!view->repo().isBare());
     pop->setEnabled(!view->repo().isBare());
