@@ -11,6 +11,7 @@ class QPlainTextEdit;
 class QLabel;
 class QPushButton;
 class QTabWidget;
+class QToolButton;
 
 class GitFlowDialog : public QDialog {
   Q_OBJECT
@@ -45,9 +46,13 @@ private:
   QComboBox *mName;
   QComboBox *mStartPoint;
   QCheckBox *mKeep;
-  QCheckBox *mSquash;
   QCheckBox *mRebase;
   QLineEdit *mMessage;
+  QComboBox *mFinishStrategy, *mFastForward, *mCreateTag, *mSignTag, *mPreserveMerges;
+  QLineEdit *mTagName, *mSigningKey, *mSquashMessage, *mMergeMessage, *mUpdateMessage;
+  QCheckBox *mKeepWorktree, *mSkipHooks;
+  QToolButton *mAdvancedFinish;
+  QWidget *mFinishOptions;
   QPushButton *mRun;
   QLabel *mStatus;
   QPlainTextEdit *mOutput;

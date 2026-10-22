@@ -93,6 +93,37 @@ QStringList GitFlow::initializeArguments(bool simplified, const QString &main,
   return args;
 }
 
+QString GitFlow::finishOptionsError(const Options &options) {
+  if (options.strategy < Options::ConfiguredStrategy || options.strategy > Options::SquashStrategy ||
+      options.fastForward < Options::ConfiguredFastForward || options.fastForward > Options::FastForwardOnly ||
+      options.tag < Options::Configured || options.tag > Options::Disabled ||
+      options.sign < Options::Configured || options.sign > Options::Disabled ||
+      options.preserveMerges < Options::Configured || options.preserveMerges > Options::Disabled)
+    return tr("Choose valid Git Flow finish options.");
+  const bool squash = options.strategy == Options::SquashStrategy ||
+      (options.strategy == Options::ConfiguredStrategy && options.squash);
+  const bool rebase = options.strategy == Options::RebaseStrategy ||
+      (options.strategy == Options::ConfiguredStrategy && options.rebase);
+  if (squash && rebase) return tr("Choose either squash or rebase for finishing.");
+  if (squash && options.fastForward == Options::FastForwardOnly)
+    return tr("Fast-forward only cannot be combined with squash.");
+  if (options.preserveMerges == Options::Enabled &&
+      (options.strategy == Options::MergeStrategy || squash))
+    return tr("Preserve merges is available with the rebase strategy.");
+  if (options.tag == Options::Disabled &&
+      (!options.tagName.isEmpty() || options.sign == Options::Enabled))
+    return tr("Enable tag creation before choosing a tag name or signing it.");
+  if (options.sign == Options::Disabled && !options.signingKey.isEmpty())
+    return tr("Enable tag signing before choosing a signing key.");
+  if (options.tagName.startsWith('-') || options.signingKey.startsWith('-'))
+    return tr("Tag names and signing keys must not start with a dash.");
+  for (const auto &value : {options.message, options.tagName, options.signingKey,
+                            options.tagMessage, options.squashMessage, options.mergeMessage,
+                            options.updateMessage})
+    if (value.contains(QChar::Null)) return tr("Finish options must not contain null characters.");
+  return {};
+}
+
 QStringList GitFlow::operationArguments(const QString &topic,
                                       const QString &operation,
                                       const QString &name,
@@ -116,15 +147,40 @@ QStringList GitFlow::operationArguments(const QString &topic,
     args << options.startPoint;
   }
   if (operation == "finish" || operation == "continue") {
+    if (!finishOptionsError(options).isEmpty()) return {};
     // Finishing locally must not unexpectedly publish or remove remote refs.
     args << "--no-push" << "--no-pushtag" << "--keepremote" << "--no-fetch";
     args << (options.keep ? "--keeplocal" : "--no-keeplocal");
-    if (options.squash)
-      args << "--squash";
-    if (options.rebase)
-      args << "--rebase";
-    if (!options.message.isEmpty())
-      args << "--message" << options.message << "--squash-message" << options.message;
+    switch (options.strategy) {
+    case Options::ConfiguredStrategy:
+      if (options.squash) args << "--squash";
+      if (options.rebase) args << "--rebase";
+      break;
+    case Options::MergeStrategy: args << "--no-rebase" << "--no-squash"; break;
+    case Options::RebaseStrategy: args << "--rebase" << "--no-squash"; break;
+    case Options::SquashStrategy: args << "--squash" << "--no-rebase"; break;
+    }
+    switch (options.fastForward) {
+    case Options::ConfiguredFastForward: break;
+    case Options::AllowFastForward: args << "--ff"; break;
+    case Options::MergeCommit: args << "--no-ff"; break;
+    case Options::FastForwardOnly: args << "--ff-only"; break;
+    }
+    auto choice = [&](Options::Choice value, const QString &yes, const QString &no) {
+      if (value != Options::Configured) args << (value == Options::Enabled ? yes : no);
+    };
+    choice(options.tag, "--tag", "--notag");
+    choice(options.sign, "--sign", "--no-sign");
+    choice(options.preserveMerges, "--preserve-merges", "--no-preserve-merges");
+    auto text = [&](const QString &flag, const QString &value) { if (!value.isEmpty()) args << flag << value; };
+    text("--tagname", options.tagName);
+    text("--signingkey", options.signingKey);
+    text("--message", options.tagMessage.isEmpty() ? options.message : options.tagMessage);
+    text("--squash-message", options.squashMessage.isEmpty() ? options.message : options.squashMessage);
+    text("--merge-message", options.mergeMessage);
+    text("--update-message", options.updateMessage);
+    if (options.keepWorktree) args << "--keep-worktree";
+    if (options.skipHooks) args << "--no-verify";
   }
   if (operation == "update" && options.rebase) args << "--rebase";
   return args;
@@ -292,6 +348,20 @@ GitFlow::Recovery GitFlow::recovery() const {
       state.options.squash = options.value("squash").toBool(false);
       state.options.rebase = options.value("rebase").toBool(false);
       state.options.message = options.value("message").toString();
+      state.options.strategy = static_cast<Options::Strategy>(options.value("strategy").toInt());
+      state.options.fastForward = static_cast<Options::FastForward>(options.value("fastForward").toInt());
+      state.options.tag = static_cast<Options::Choice>(options.value("tag").toInt());
+      state.options.sign = static_cast<Options::Choice>(options.value("sign").toInt());
+      state.options.preserveMerges = static_cast<Options::Choice>(options.value("preserveMerges").toInt());
+      state.options.tagName = options.value("tagName").toString();
+      state.options.signingKey = options.value("signingKey").toString();
+      state.options.tagMessage = options.value("tagMessage").toString();
+      state.options.squashMessage = options.value("squashMessage").toString();
+      state.options.mergeMessage = options.value("mergeMessage").toString();
+      state.options.updateMessage = options.value("updateMessage").toString();
+      state.options.keepWorktree = options.value("keepWorktree").toBool(false);
+      state.options.skipHooks = options.value("skipHooks").toBool(false);
+      if (state.action == "finish") state.error = finishOptionsError(state.options);
       state.savedOptions = true;
     }
   }
@@ -316,11 +386,32 @@ bool GitFlow::saveRecoveryOptions(const QStringList &args) {
   auto prefix = topicPrefix(args[0]);
   auto name = args[2];
   auto branch = name.startsWith(prefix) ? name : prefix + name;
-  int message = args.indexOf("--message");
+  auto text = [&](const QString &flag) {
+    const auto index = args.indexOf(flag);
+    return index >= 0 && index + 1 < args.size() ? args[index + 1] : QString();
+  };
+  auto choice = [&](const QString &yes, const QString &no) {
+    return args.contains(yes) ? Options::Enabled : args.contains(no) ? Options::Disabled : Options::Configured;
+  };
+  const auto strategy = args.contains("--squash") ? Options::SquashStrategy
+      : args.contains("--rebase") ? Options::RebaseStrategy
+      : args.contains("--no-rebase") && args.contains("--no-squash") ? Options::MergeStrategy
+      : Options::ConfiguredStrategy;
+  const auto ff = args.contains("--ff-only") ? Options::FastForwardOnly
+      : args.contains("--no-ff") ? Options::MergeCommit
+      : args.contains("--ff") ? Options::AllowFastForward : Options::ConfiguredFastForward;
+  const auto tagMessage = text("--message"), squashMessage = text("--squash-message");
   QJsonObject object{{"action", args[1]}, {"topic", args[0]}, {"branch", branch},
       {"keep", !args.contains("--no-keeplocal")}, {"squash", args.contains("--squash")},
       {"rebase", args.contains("--rebase")},
-      {"message", message >= 0 && message + 1 < args.size() ? args[message + 1] : QString()}};
+      {"message", tagMessage == squashMessage ? tagMessage : QString()},
+      {"strategy", int(strategy)}, {"fastForward", int(ff)},
+      {"tag", int(choice("--tag", "--notag"))}, {"sign", int(choice("--sign", "--no-sign"))},
+      {"preserveMerges", int(choice("--preserve-merges", "--no-preserve-merges"))},
+      {"tagName", text("--tagname")}, {"signingKey", text("--signingkey")},
+      {"tagMessage", tagMessage}, {"squashMessage", squashMessage},
+      {"mergeMessage", text("--merge-message")}, {"updateMessage", text("--update-message")},
+      {"keepWorktree", args.contains("--keep-worktree")}, {"skipHooks", args.contains("--no-verify")}};
   QSaveFile file(path);
   auto data = QJsonDocument(object).toJson(QJsonDocument::Compact);
   if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
