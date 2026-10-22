@@ -11,6 +11,11 @@
 #include <QDateTime>
 #include <functional>
 #include <QMap>
+#include <QElapsedTimer>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QRegularExpression>
+#include <QtConcurrent>
 
 namespace {
 const QString kNowrapFmt = "<span style='white-space: nowrap'>%1</span>";
@@ -26,6 +31,8 @@ bool refComparator(const git::Reference &lhs, const git::Reference &rhs) {
 ReferenceModel::ReferenceModel(const git::Repository &repo,
                                ReferenceView::Kinds kinds, QObject *parent)
     : QAbstractItemModel(parent), mRepo(repo), mKinds(kinds) {
+  connect(&mTrackingWatcher, &QFutureWatcher<TrackingResult>::finished, this,
+          &ReferenceModel::trackingFinished);
   if (repo.isValid()) {
     git::RepositoryNotifier *notifier = repo.notifier();
     connect(notifier, &git::RepositoryNotifier::referenceAdded, this,
@@ -39,6 +46,123 @@ ReferenceModel::ReferenceModel(const git::Repository &repo,
     connect(notifier, &git::RepositoryNotifier::remoteRemoved, this,
             &ReferenceModel::update);
   }
+}
+
+ReferenceModel::~ReferenceModel() {
+  disconnect(&mTrackingWatcher, nullptr, this, nullptr);
+  if (mTrackingCancel) mTrackingCancel->store(true);
+  mTrackingWatcher.waitForFinished();
+}
+
+ReferenceModel::TrackingResult ReferenceModel::readTracking(
+    const QString &root, const std::shared_ptr<std::atomic_bool> &cancel) {
+  TrackingResult result;
+  if (cancel->load()) return result;
+  QProcess process;
+  auto environment = QProcessEnvironment::systemEnvironment();
+  for (const auto key : {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX"})
+    environment.remove(key);
+  environment.insert("GIT_OPTIONAL_LOCKS", "0");
+  environment.insert("GIT_TERMINAL_PROMPT", "0");
+  environment.insert("GIT_NO_LAZY_FETCH", "1");
+  environment.insert("LC_ALL", "C");
+  process.setProcessEnvironment(environment);
+  process.setWorkingDirectory(root);
+  process.start("git", {"for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:short)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track)%00%(upstream:trackshort)", "refs/heads/"});
+  process.closeWriteChannel();
+  if (!process.waitForStarted(1000)) { result.error = process.errorString(); return result; }
+  QElapsedTimer elapsed;
+  elapsed.start();
+  while (process.state() != QProcess::NotRunning && !process.waitForFinished(50)) {
+    if (cancel->load() || elapsed.elapsed() > 30000) {
+      process.kill();
+      process.waitForFinished(1000);
+      if (!cancel->load()) result.error = tr("Reading branch tracking information timed out.");
+      return result;
+    }
+  }
+  if (cancel->load()) return result;
+  if (process.exitStatus() != QProcess::NormalExit || process.exitCode()) {
+    result.error = QString::fromUtf8(process.readAllStandardError()).trimmed();
+    if (result.error.isEmpty()) result.error = tr("Could not read branch tracking information.");
+    return result;
+  }
+  const QRegularExpression ahead("ahead ([0-9]+)"), behind("behind ([0-9]+)");
+  for (const auto &line : process.readAllStandardOutput().split('\n')) {
+    if (line.isEmpty()) continue;
+    const auto fields = line.split('\0');
+    if (fields.size() != 8) {
+      result.branches.clear();
+      result.error = tr("Unexpected branch tracking information from Git.");
+      return result;
+    }
+    Tracking value;
+    value.objectId = QString::fromLatin1(fields[1]);
+    value.upstream = QString::fromUtf8(fields[2]);
+    value.label = QString::fromUtf8(fields[3]);
+    const auto name = QString::fromUtf8(fields[0]).mid(11);
+    const auto remote = QString::fromUtf8(fields[4]);
+    if (remote == ".") value.label = "local/" + value.upstream.mid(11);
+    else if (!remote.isEmpty() && QString::fromUtf8(fields[5]) == "refs/heads/" + name) value.label = remote;
+    if (value.label.isEmpty()) value.label = value.upstream;
+    const auto track = QString::fromLatin1(fields[6]);
+    value.ahead = ahead.match(track).captured(1).toULongLong();
+    value.behind = behind.match(track).captured(1).toULongLong();
+    value.state = value.upstream.isEmpty() ? QString() : track == "[gone]" ? "missing"
+        : fields[7] == "=" ? "equal" : fields[7] == ">" ? "ahead"
+        : fields[7] == "<" ? "behind" : fields[7] == "<>" ? "diverged" : "unknown";
+    result.branches.insert(QString::fromUtf8(fields[0]), value);
+  }
+  return result;
+}
+
+void ReferenceModel::requestTracking() {
+  if (!mHierarchical || !(mKinds & ReferenceView::LocalBranches) || !mRepo.isValid()) return;
+  if (mTrackingTaskActive) return;
+  mTrackingTaskActive = true;
+  mRunningTrackingGeneration = mTrackingGeneration;
+  mTrackingCancel = std::make_shared<std::atomic_bool>(false);
+  const auto root = mRepo.isBare() ? mRepo.dir().path() : mRepo.workdir().path();
+  const auto cancel = mTrackingCancel;
+  mTrackingWatcher.setFuture(QtConcurrent::run([root, cancel] { return readTracking(root, cancel); }));
+}
+
+void ReferenceModel::trackingFinished() {
+  mTrackingTaskActive = false;
+  if (mRunningTrackingGeneration != mTrackingGeneration) { requestTracking(); return; }
+  const auto result = mTrackingWatcher.result();
+  mTracking = result.branches;
+  mTrackingError = result.error;
+  mTrackingLoading = false;
+  std::function<void(Node *)> changed = [&](Node *parent) {
+    for (const auto &node : parent->children) {
+      if (!node->trackingKey.isEmpty()) {
+        const auto index = nodeIndex(node.data());
+        emit dataChanged(index, index, {Qt::DisplayRole, Qt::ToolTipRole});
+      }
+      changed(node.data());
+    }
+  };
+  if (mHierarchical && mRoot) changed(mRoot.data());
+}
+
+QString ReferenceModel::trackingText(const Node *node, bool tooltip) const {
+  if (node->trackingKey.isEmpty()) return {};
+  const auto cached = mTracking.constFind(node->trackingKey);
+  if (mTrackingLoading) return tooltip ? tr("\nReading locally cached upstream information…") : QString();
+  if (!mTrackingError.isEmpty()) return tooltip ? tr("\nTracking unavailable: %1").arg(mTrackingError) : " ?";
+  if (cached == mTracking.cend() || cached->objectId != node->objectId) return {};
+  const auto &value = cached.value();
+  if (value.upstream.isEmpty()) return {};
+  QString symbol, description;
+  if (value.state == "equal") { symbol = "="; description = tr("Up to date with the cached upstream."); }
+  else if (value.state == "ahead") { symbol = QString(">%1").arg(value.ahead); description = tr("Ahead by %1 commit(s).").arg(value.ahead); }
+  else if (value.state == "behind") { symbol = QString("<%1").arg(value.behind); description = tr("Behind by %1 commit(s).").arg(value.behind); }
+  else if (value.state == "diverged") { symbol = QString(">%1 <%2").arg(value.ahead).arg(value.behind); description = tr("Diverged: %1 ahead, %2 behind.").arg(value.ahead).arg(value.behind); }
+  else if (value.state == "missing") { symbol = "?"; description = tr("The configured upstream is missing from locally cached refs."); }
+  else { symbol = "?"; description = tr("The tracking state could not be determined."); }
+  return tooltip ? tr("\nUpstream: %1\n%2\nBased on local refs; Fetch updates remote-tracking refs.").arg(value.upstream, description)
+      : " " + symbol + " " + value.label + (value.state == "missing" ? tr(" (missing)") : QString());
 }
 
 int ReferenceModel::referenceTypeToIndex(ReferenceType t) const {
@@ -111,6 +235,10 @@ void ReferenceModel::buildHierarchy() {
     node->path = path;
     node->icon = icon;
     node->ref = ref;
+    if (ref.isValid() && ref.isLocalBranch()) {
+      node->trackingKey = ref.qualifiedName();
+      node->objectId = ref.target().id().toString();
+    }
     parent->children << node;
     return node.data();
   };
@@ -195,6 +323,11 @@ void ReferenceModel::buildHierarchy() {
 }
 
 void ReferenceModel::update() {
+  ++mTrackingGeneration;
+  if (mTrackingCancel) mTrackingCancel->store(true);
+  mTracking.clear();
+  mTrackingError.clear();
+  mTrackingLoading = mWantHierarchy && (mKinds & ReferenceView::LocalBranches) && mRepo.isValid();
   beginResetModel();
   mHierarchical = mWantHierarchy;
 
@@ -282,6 +415,7 @@ void ReferenceModel::update() {
 
   if (mHierarchical) buildHierarchy();
   endResetModel();
+  requestTracking();
 }
 
 QModelIndex ReferenceModel::firstRemote() {
@@ -401,10 +535,10 @@ QVariant ReferenceModel::data(const QModelIndex &index, int role) const {
   if (mHierarchical) {
     const auto node = static_cast<Node *>(index.internalPointer());
     switch (role) {
-      case Qt::DisplayRole: return node->text;
+      case Qt::DisplayRole: return node->text + trackingText(node, false);
       case Qt::EditRole: return node->path;
-      case Qt::ToolTipRole: return node->tooltip.isEmpty()
-          ? (node->ref.isValid() ? node->ref.name() : node->text) : node->tooltip;
+      case Qt::ToolTipRole: return (node->tooltip.isEmpty()
+          ? (node->ref.isValid() ? node->ref.name() : node->text) : node->tooltip) + trackingText(node, true);
       case Qt::DecorationRole: return node->icon.isEmpty() ? QVariant() : QVariant::fromValue(Icons::get(node->icon));
       case Qt::UserRole: return node->ref.isValid() ? QVariant::fromValue(node->ref) : QVariant();
       case ReferenceView::QualifiedNameRole:

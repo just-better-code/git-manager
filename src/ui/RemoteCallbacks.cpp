@@ -73,7 +73,8 @@ QString range(const QString &name, const QString &a, const QString &b) {
   return kLinkFmt.arg(url.toString(), kRangeFmt.arg(a.left(7), b.left(7)));
 }
 
-void setText(const QString &text, LogEntry *log, LogEntry *&entry) {
+void setText(const QString &text, const QPointer<LogEntry> &log, QPointer<LogEntry> &entry) {
+  if (!log) return;
   if (entry) {
     entry->setText(text);
     return;
@@ -160,6 +161,8 @@ void RemoteCallbacks::interactiveAuth(
 }
 
 void RemoteCallbacks::sideband(const QString &text) {
+  mDiagnosticOutput += text;
+  if (mDiagnosticOutput.size() > 65536) mDiagnosticOutput = mDiagnosticOutput.right(65536);
   emit queueSideband(text, tr("remote: %1"));
 }
 
@@ -189,6 +192,7 @@ void RemoteCallbacks::update(const QString &name, const git::Id &a,
 
 void RemoteCallbacks::rejected(const QString &name, const QString &status) {
   mRejected = true;
+  mRejections << name + ": " + status;
   emit queueRejected(name, status);
 }
 
@@ -226,7 +230,10 @@ bool RemoteCallbacks::negotiation(
   // Print hook output with the same semantics as sideband.
   QObject::connect(&process, &QProcess::readyReadStandardOutput,
                    [this, &process] {
-                     emit queueSideband(process.readAllStandardOutput());
+                     const auto text = QString::fromUtf8(process.readAllStandardOutput());
+                     mDiagnosticOutput += text;
+                     if (mDiagnosticOutput.size() > 65536) mDiagnosticOutput = mDiagnosticOutput.right(65536);
+                     emit queueSideband(text);
                      if (mCanceled)
                        process.terminate();
                    });
@@ -382,6 +389,7 @@ void RemoteCallbacks::interactiveAuthImpl(
 }
 
 void RemoteCallbacks::sidebandImpl(const QString &text, const QString &fmt) {
+  if (!mLog) return;
   // Build up sideband text until carriage return or newline.
   // Carriage return overwrites existing entry. Newline emits new.
   mSideband.append(text);
@@ -456,6 +464,7 @@ void RemoteCallbacks::resolveImpl(int total, int current) {
 
 void RemoteCallbacks::updateImpl(const QString &name, const git::Id &a,
                                  const git::Id &b) {
+  if (!mLog) return;
   if (mState == Resolve) {
     // Write header.
     QString fmt = (mKind == Receive) ? tr("From %1") : tr("To %1");
@@ -498,6 +507,7 @@ void RemoteCallbacks::updateImpl(const QString &name, const git::Id &a,
 }
 
 void RemoteCallbacks::rejectedImpl(const QString &name, const QString &status) {
+  if (!mLog) return;
   if (mState == Resolve) {
     // Write header.
     mLog->addEntry(tr("To %1").arg(mUrl));

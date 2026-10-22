@@ -3,11 +3,13 @@
 #include "git/UndoLastCommit.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
+#include "ui/CommitEditor.h"
 #include <QFile>
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QUrl>
+#include <QTextEdit>
 
 class TestUndoLastCommit : public QObject {
   Q_OBJECT
@@ -249,24 +251,65 @@ private slots:
     QCOMPARE(read(QDir(path).filePath("file.txt")), QByteArray("last commit\n"));
     QCOMPARE(read(QDir(linked).filePath("file.txt")), QByteArray("last commit\n"));
   }
+  void confirmationCancelThenAccept_data() {
+    QTest::addColumn<QString>("draft");
+    QTest::newRow("empty draft uses undone message") << QString();
+    QTest::newRow("existing draft is preserved") << QString("My existing draft\n\nKeep these notes.");
+  }
   void confirmationCancelThenAccept() {
+    QFETCH(QString, draft);
     QTemporaryDir dir;
     const auto parent = twoCommits(dir.path());
+    run(dir.path(), {"commit", "--amend", "-m", "Undone subject\n\nOriginal body with українські letters."});
+    auto fullMessage = run(dir.path(), {"show", "-s", "--format=%B", "--encoding=UTF-8", "HEAD"});
+    if (fullMessage.endsWith('\n')) fullMessage.chop(1);
+    const auto undoneMessage = QString::fromUtf8(fullMessage);
+    const auto inspected = git::UndoLastCommit::inspect(dir.path());
+    QVERIFY2(inspected.ok(), qPrintable(inspected.error));
+    QCOMPARE(inspected.snapshot.message, undoneMessage);
     const auto head = run(dir.path(), {"rev-parse", "HEAD"});
+    const auto index = read(dir.filePath(".git/index"));
     const auto bytes = read(dir.filePath("file.txt"));
     QPointer<MainWindow> window = new MainWindow(git::Repository::open(dir.path()));
     window->show();
     auto view = window->currentView();
     QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
+    auto editor = view->findChild<CommitEditor *>();
+    QVERIFY(editor);
+    editor->setMessage(draft);
+    auto restore = editor->findChild<QPushButton *>("UseUndoneCommitMessage");
+    QVERIFY(restore);
     view->undoLastCommit();
     QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("UndoLastCommitConfirmation"), 15000);
     auto confirm = view->findChild<QMessageBox *>("UndoLastCommitConfirmation");
     confirm->button(QMessageBox::Cancel)->click();
     QTRY_VERIFY(!view->findChild<QMessageBox *>("UndoLastCommitConfirmation"));
     QCOMPARE(run(dir.path(), {"rev-parse", "HEAD"}), head);
+    QCOMPARE(editor->message(), draft);
+    QVERIFY(restore->isHidden());
     view->undoLastCommit();
     QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("UndoLastCommitConfirmation"), 15000);
     auto undo = view->findChild<QPushButton *>("ConfirmUndoLastCommit");
+    QVERIFY(undo);
+    write(dir.filePath(".git/index.lock"), "foreign lock\n");
+    undo->click();
+    QMessageBox *failure = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT(([&] {
+      for (auto box : view->findChildren<QMessageBox *>()) {
+        if (box->text().contains("index is locked")) { failure = box; return true; }
+      }
+      return false;
+    })(), 15000);
+    QCOMPARE(editor->message(), draft);
+    QVERIFY(restore->isHidden());
+    QCOMPARE(run(dir.path(), {"rev-parse", "HEAD"}), head);
+    QCOMPARE(read(dir.filePath(".git/index")), index);
+    failure->button(QMessageBox::Ok)->click();
+    QVERIFY(QFile::remove(dir.filePath(".git/index.lock")));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    view->undoLastCommit();
+    QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("UndoLastCommitConfirmation"), 15000);
+    undo = view->findChild<QPushButton *>("ConfirmUndoLastCommit");
     QVERIFY(undo);
     undo->click();
     QTRY_COMPARE_WITH_TIMEOUT(run(dir.path(), {"rev-parse", "HEAD"}).trimmed(), parent, 15000);
@@ -274,6 +317,30 @@ private slots:
     QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
     QCOMPARE(read(dir.filePath("file.txt")), bytes);
     QVERIFY(!view->findChild<QMessageBox *>("UndoLastCommitStagingBackup"));
+    view->commit();
+    auto dialog = view->findChild<QDialog *>("WorkspaceCommitDialog");
+    QVERIFY(dialog && dialog->isVisible());
+    auto message = editor->findChild<QTextEdit *>("MessageEditor");
+    QVERIFY(message);
+    if (draft.isEmpty()) {
+      QCOMPARE(editor->message(), undoneMessage);
+      QVERIFY(restore->isHidden());
+    } else {
+      QCOMPARE(editor->message(), draft);
+      QVERIFY(restore->isVisible());
+      restore->click();
+      QCOMPARE(editor->message(), undoneMessage);
+      message->undo();
+      QCOMPARE(editor->message(), draft);
+      QVERIFY(restore->isVisible());
+      restore->click();
+    }
+    QVERIFY(editor->message() != QString("Base\n"));
+    message->insertPlainText("edited draft");
+    QVERIFY(editor->message().contains("edited draft"));
+    QCOMPARE(run(dir.path(), {"rev-parse", "HEAD"}).trimmed(), parent);
+    QVERIFY(run(dir.path(), {"diff", "--cached", "--name-only"}).isEmpty());
+    dialog->reject();
     window->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }

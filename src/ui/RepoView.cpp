@@ -51,6 +51,9 @@
 #include "git/Tree.h"
 #include "git/Signature.h"
 #include "git2/merge.h"
+#include "git2/config.h"
+#include "git2/repository.h"
+#include "git2/transaction.h"
 #include "host/Accounts.h"
 #include "index/Index.h"
 #include "log/LogEntry.h"
@@ -65,6 +68,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QScopedValueRollback>
+#include <QScopeGuard>
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QListWidget>
@@ -699,6 +703,10 @@ void RepoView::undoLastCommit() {
         applied->deleteLater();
         mUndoLastCommitBusy = false;
         refresh();
+        if (result.ok() && result.changed) {
+          if (auto editor = mDetails->findChild<CommitEditor *>())
+            editor->offerUndoneMessage(result.snapshot.message);
+        }
         if (!result.ok()) {
           auto message = new QMessageBox(QMessageBox::Warning, tr("Undo Last Commit"),
                                         result.error, QMessageBox::Ok, this);
@@ -2066,6 +2074,57 @@ void RepoView::promptToForcePush(const git::Remote &remote,
   dialog->open();
 }
 
+namespace {
+void showPushError(RepoView *view, const QString &reason, const QString &details,
+                   bool configureRemote = false) {
+  auto dialog = new QMessageBox(QMessageBox::Warning, RepoView::tr("Push failed"),
+      reason, QMessageBox::Ok, view);
+  dialog->setObjectName("PushErrorDialog");
+  dialog->setAttribute(Qt::WA_DeleteOnClose);
+  dialog->setTextFormat(Qt::PlainText);
+  dialog->setDetailedText(details);
+  if (configureRemote) {
+    auto configure = dialog->addButton(RepoView::tr("Configure Remotes…"), QMessageBox::ActionRole);
+    configure->setObjectName("ConfigurePushRemotes");
+    QObject::connect(configure, &QPushButton::clicked, view, [view] { view->configureSettings(ConfigDialog::Remotes); });
+  }
+  dialog->open();
+}
+
+QString configurePushedUpstream(const git::Repository &repository, const git::Reference &source,
+                                 const QString &remote, const QString &destination,
+                                 const QString &previousRemote, const QString &previousMerge) {
+  const auto current = repository.lookupBranch(source.name(), GIT_BRANCH_LOCAL);
+  if (!current.isValid() || current.target().id() != source.target().id())
+    return RepoView::tr("The push completed, but the source branch changed. Tracking was not configured; inspect the remote before pushing again.");
+  git_repository *native = nullptr;
+  git_config *config = nullptr;
+  git_transaction *transaction = nullptr;
+  const auto cleanup = qScopeGuard([&] {
+    git_transaction_free(transaction); git_config_free(config); git_repository_free(native);
+  });
+  const auto remoteKey = QString("branch.%1.remote").arg(source.name()).toUtf8();
+  const auto mergeKey = QString("branch.%1.merge").arg(source.name()).toUtf8();
+  auto value = [&](const QByteArray &key) {
+    git_buf out = GIT_BUF_INIT;
+    git_config_get_string_buf(&out, config, key.constData());
+    const auto text = QString::fromUtf8(out.ptr, out.size);
+    git_buf_dispose(&out);
+    return text;
+  };
+  if (git_repository_open(&native, repository.dir().absolutePath().toUtf8()) ||
+      git_repository_config(&config, native) || git_config_lock(&transaction, config))
+    return RepoView::tr("The push completed, but tracking configuration could not be locked: %1").arg(git::Repository::lastError());
+  if (value(remoteKey) != previousRemote || value(mergeKey) != previousMerge)
+    return RepoView::tr("The push completed, but this branch's tracking settings changed. They were kept unchanged.");
+  if (git_config_set_string(config, remoteKey.constData(), remote.toUtf8()) ||
+      git_config_set_string(config, mergeKey.constData(), destination.toUtf8()) || git_transaction_commit(transaction))
+    return RepoView::tr("The push completed, but tracking could not be configured: %1").arg(git::Repository::lastError());
+  emit repository.notifier()->referenceUpdated(current);
+  return {};
+}
+}
+
 void RepoView::push(const git::Remote &rmt, const git::Reference &src,
                     const QString &dst, bool setUpstream, bool force,
                     bool tags, const std::function<void(bool)> &completed) {
@@ -2082,25 +2141,31 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
   git::Reference ref = src.isValid() ? src : mRepo.head();
   QString refName = ref.isValid() ? ref.name() : tr("<i>no reference</i>");
 
-  git::Remote remote = rmt.isValid() ? rmt : mRepo.defaultRemote();
+  const bool localBranch = ref.isValid() && ref.isLocalBranch();
+  const auto config = mRepo.gitConfig();
+  const auto remoteKey = QString("branch.%1.remote").arg(refName), mergeKey = QString("branch.%1.merge").arg(refName);
+  const auto previousRemote = localBranch ? config.value<QString>(remoteKey) : QString();
+  const auto previousMerge = localBranch ? config.value<QString>(mergeKey) : QString();
+  const bool configuredOrdinaryRemote = !src.isValid() && !previousRemote.isEmpty();
+  git::Remote remote = rmt.isValid() ? rmt : configuredOrdinaryRemote ? mRepo.lookupRemote(previousRemote) : mRepo.defaultRemote();
+  if (!remote.isValid() && !rmt.isValid() && !configuredOrdinaryRemote && mRepo.remotes().size() == 1) remote = mRepo.remotes().first();
   QString name = remote.isValid() ? remote.name() : tr("<i>no remote</i>");
 
-  git::Branch branch = ref;
-  git::Branch upstream = branch ? branch.upstream() : git::Branch();
+  git::Branch upstream = localBranch ? git::Branch(ref).upstream() : git::Branch();
   git::Remote upstreamRemote = upstream ? upstream.remote() : git::Remote();
-  if (upstreamRemote && upstreamRemote.name() != remote.name())
+  if (upstreamRemote.isValid() && (!remote.isValid() || upstreamRemote.name() != remote.name()))
     upstream = git::Branch();
 
   QString title = !force ? tr("Push") : tr("Push (Force)");
   QString text = tr("%1 to %2").arg(refName, name);
-  LogEntry *entry = addLogEntry(text, title);
+  QPointer<LogEntry> entry = addLogEntry(text, title);
   const auto failed = [this, completed] {
     emit remoteOperationFinished("push", false);
     if (completed) completed(false);
   };
 
-  if (!ref.isValid()) {
-    QString text = tr("You are not currently on a branch.");
+  if (!ref.isValid() || (!localBranch && (!src.isValid() || !ref.isTag()))) {
+    QString text = src.isValid() ? tr("Select a local branch or tag as the Push To source.") : tr("You are not currently on a branch.");
     LogEntry *err = entry->addEntry(LogEntry::Error, text);
     if (mRepo.isHeadUnborn()) {
       QString hint = tr("Create a commit to add the default '%1' branch.");
@@ -2113,6 +2178,7 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
       err->addEntry(LogEntry::Hint, hint);
     }
 
+    showPushError(this, text, tr("Check out a local branch before ordinary Push, or select a branch/tag explicitly with Push To."));
     failed();
     return;
   }
@@ -2132,53 +2198,46 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
            "if you don't want to track a remote branch.");
     err->addEntry(LogEntry::Hint, hint1);
     err->addEntry(LogEntry::Hint, hint2);
+    showPushError(this, text.arg(refName), tr("Add or select a configured remote for branch '%1'. Then push again; no refs or tracking settings have changed.").arg(refName), true);
     failed();
     return;
   }
 
-  QString unqualifiedName = !dst.isEmpty() ? dst : refName;
-  QString remoteBranchName = QString("%1/%2").arg(name, unqualifiedName);
-  if (!upstream.isValid() && !setUpstream && !src.isValid()) {
-    LogEntry *err = entry->addEntry(
-        LogEntry::Error,
-        tr("The current branch '%1' has no upstream branch.").arg(refName));
-    QString hint1 = tr("To begin tracking a remote branch called '%1', "
-                       "<a href='action:push?set-upstream=true'>push and "
-                       "set the current branch's upstream</a>.")
-                        .arg(remoteBranchName);
-    QString hint2 = tr("To push without setting up tracking information, "
-                       "<a href='action:push?ref=%1'>push '%2'</a> "
-                       "explicitly.")
-                        .arg(ref.qualifiedName(), refName);
-    err->addEntry(LogEntry::Hint, hint1);
-    err->addEntry(LogEntry::Hint, hint2);
+  const bool establishTracking = setUpstream || (!src.isValid() && dst.isEmpty() && !force &&
+      previousRemote.isEmpty() && previousMerge.isEmpty() && localBranch);
+  QString destination = dst;
+  if (destination.isEmpty()) destination = !previousMerge.isEmpty() && previousRemote == name ? previousMerge : ref.qualifiedName();
+  if (!destination.startsWith("refs/")) destination = (ref.isTag() ? "refs/tags/" : "refs/heads/") + destination;
+  if (!git::Reference::isNameValid(destination) ||
+      (establishTracking && (!localBranch || name.isEmpty() || !destination.startsWith("refs/heads/")))) {
+    const auto reason = tr("Choose a valid destination reference. Tracking requires a local branch and a configured remote branch target.");
+    entry->addEntry(LogEntry::Error, reason);
+    showPushError(this, reason, tr("Source: %1\nDestination: %2\nRemote: %3").arg(ref.qualifiedName(), destination, name));
     failed();
     return;
   }
-
-  if (!tags && upstream.isValid() && ref.target() == upstream.target() &&
-      (dst.isEmpty() || dst == ref.qualifiedName())) {
-    entry->addEntry(tr("Everything up-to-date."));
-    emit remoteOperationFinished("push", true);
-    if (completed) completed(true);
-    return;
-  }
+  const auto configuredRemote = name.isEmpty() ? git::Remote() : mRepo.lookupRemote(name);
+  const QString configuredUrl = configuredRemote.isValid() ? configuredRemote.url() : QString();
 
   mWatcher = new QFutureWatcher<git::Result>(this);
   connect(
       mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
-      [this, src, ref, setUpstream, remote, entry, remoteBranchName, completed] {
-        entry->setBusy(false);
+      [this, ref, establishTracking, remote, name, configuredUrl, destination, previousRemote, previousMerge, entry, completed] {
+        if (entry) entry->setBusy(false);
 
         git::Result result = mWatcher->result();
-        const bool success = bool(result) && !mCallbacks->isCanceled() && !mCallbacks->wasRejected();
+        bool success = bool(result) && !mCallbacks->isCanceled() && !mCallbacks->wasRejected();
+        QString reason;
+        const auto diagnostics = mCallbacks->diagnosticDetails();
         if (mCallbacks->isCanceled()) {
-          entry->addEntry(LogEntry::Error, tr("Push canceled."));
+          reason = tr("Push canceled.");
+          if (entry) entry->addEntry(LogEntry::Error, reason);
         } else if (int err = result.error()) {
           QString name = remote.name();
           QString errString = result.errorString();
-          LogEntry *errorEntry = error(entry, tr("push to"), name, errString);
-          if (err == GIT_ENONFASTFORWARD) {
+          reason = errString;
+          LogEntry *errorEntry = entry ? error(entry, tr("push to"), name, errString) : nullptr;
+          if (errorEntry && err == GIT_ENONFASTFORWARD) {
             if (ref.isTag()) {
               QString hint1 =
                   tr("The tag update may cause the remote to lose commits.");
@@ -2209,22 +2268,28 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
             }
           }
         } else if (mCallbacks->wasRejected()) {
-          entry->addEntry(LogEntry::Error, tr("The server rejected the push."));
+          reason = tr("The server rejected the push: %1").arg(mCallbacks->rejectionDetails());
+          if (entry) entry->addEntry(LogEntry::Error, reason);
         } else {
           mCallbacks->storeDeferredCredentials();
-          if (entry->entries().isEmpty())
+          if (entry && entry->entries().isEmpty())
             entry->addEntry(tr("Everything up-to-date."));
 
-          if (setUpstream) {
-            // Reset upstream unconditionally.
-            git::Branch upstream =
-                mRepo.lookupBranch(remoteBranchName, GIT_BRANCH_REMOTE);
-            if (upstream.isValid()) {
-              git::Branch head = src.isValid() ? src : mRepo.head();
-              head.setUpstream(upstream);
+          if (establishTracking) {
+            const auto currentRemote = mRepo.lookupRemote(name);
+            if (!currentRemote.isValid() || currentRemote.url() != configuredUrl)
+              reason = tr("The push completed, but the remote configuration changed. Tracking was not configured.");
+            else reason = configurePushedUpstream(mRepo, ref, name, destination, previousRemote, previousMerge);
+            if (!reason.isEmpty()) {
+              success = false;
+              if (entry) entry->addEntry(LogEntry::Error, reason);
             }
           }
         }
+
+        if (!success && !mCallbacks->isCanceled())
+          showPushError(this, reason, tr("Source: %1\nDestination: %2\nRemote: %3\nNative result: %4\n\n%5")
+              .arg(ref.qualifiedName(), destination, name).arg(result.error()).arg(diagnostics.isEmpty() ? reason : diagnostics));
 
         mWatcher->deleteLater();
         mWatcher = nullptr;
@@ -2244,7 +2309,7 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
                                    const git::Reference &, const QString &,
                                    bool, bool) = &git::Remote::push;
   mWatcher->setFuture(
-      QtConcurrent::run(push, remote, mCallbacks, ref, dst, force, tags));
+      QtConcurrent::run(push, remote, mCallbacks, ref, destination, force, tags));
 }
 
 bool RepoView::commit(const QString &message,

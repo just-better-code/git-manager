@@ -150,6 +150,11 @@ git::UndoLastCommitResult git::UndoLastCommit::inspect(const QString &workdir) {
   error = run(s.workdir, {"show", "-s", "--format=%h %s", QString::fromLatin1(s.head)}, out);
   if (!error.isEmpty()) return result;
   s.summary = QString::fromUtf8(out).trimmed();
+  error = run(s.workdir, {"show", "-s", "--format=%B", "--encoding=UTF-8", "--no-notes",
+                          QString::fromLatin1(s.head)}, out);
+  if (!error.isEmpty()) return result;
+  if (out.endsWith('\n')) out.chop(1);
+  s.message = QString::fromUtf8(out);
   error = run(s.workdir, {"rev-parse", "--absolute-git-dir"}, out);
   if (!error.isEmpty()) return result;
   s.gitdir = QString::fromUtf8(out).trimmed();
