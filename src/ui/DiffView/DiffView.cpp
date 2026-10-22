@@ -398,6 +398,7 @@ void DiffView::dragEnterEvent(QDragEnterEvent *event) {
 }
 
 bool DiffView::canFetchMore() {
+  if (!mEnabled) return false;
   if (!mFiles.isEmpty()) {
     FileWidget *lastFile = mFiles.last();
     if (lastFile->canFetchMore())
@@ -420,7 +421,7 @@ bool DiffView::canFetchMore() {
  */
 void DiffView::fetchMore(int fetchWidgets) {
   // Back out early if we're reentrant or lazy loading isn't triggered
-  if (mFetching ||
+  if (!mEnabled || mFetching ||
       (verticalScrollBar()->maximum() - verticalScrollBar()->value() >
        height() / 2))
     return;

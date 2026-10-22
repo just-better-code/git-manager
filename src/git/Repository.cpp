@@ -336,7 +336,7 @@ Diff Repository::status(const Index &index, Diff::Callbacks *callbacks,
 }
 
 Diff Repository::diffTreeToIndex(const Tree &tree, const Index &index,
-                                 bool ignoreWhitespace) const {
+                                 bool ignoreWhitespace, const QStringList &paths) const {
   git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
   opts.flags |= GIT_DIFF_INCLUDE_TYPECHANGE;
 
@@ -345,6 +345,15 @@ Diff Repository::diffTreeToIndex(const Tree &tree, const Index &index,
   if (ignoreWhitespace)
     opts.flags |= GIT_DIFF_IGNORE_WHITESPACE;
 
+  QList<QByteArray> encoded;
+  QList<char *> pathspec;
+  for (const auto &path : paths) encoded << path.toUtf8();
+  for (auto &path : encoded) pathspec << path.data();
+  if (!pathspec.isEmpty()) {
+    opts.flags |= GIT_DIFF_DISABLE_PATHSPEC_MATCH;
+    opts.pathspec = {pathspec.data(), size_t(pathspec.size())};
+  }
+
   git_diff *diff = nullptr;
   git_diff_tree_to_index(&diff, d->repo, tree, index, &opts);
   return Diff(diff);
@@ -352,7 +361,7 @@ Diff Repository::diffTreeToIndex(const Tree &tree, const Index &index,
 
 Diff Repository::diffIndexToWorkdir(const Index &index,
                                     Diff::Callbacks *callbacks,
-                                    bool ignoreWhitespace) const {
+                                    bool ignoreWhitespace, const QStringList &paths) const {
   git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
   opts.flags |= GIT_DIFF_INCLUDE_TYPECHANGE;
 #ifndef USE_SYSTEM_LIBGIT2
@@ -363,6 +372,15 @@ Diff Repository::diffIndexToWorkdir(const Index &index,
 
   if (ignoreWhitespace)
     opts.flags |= GIT_DIFF_IGNORE_WHITESPACE;
+
+  QList<QByteArray> encoded;
+  QList<char *> pathspec;
+  for (const auto &path : paths) encoded << path.toUtf8();
+  for (auto &path : encoded) pathspec << path.data();
+  if (!pathspec.isEmpty()) {
+    opts.flags |= GIT_DIFF_DISABLE_PATHSPEC_MATCH;
+    opts.pathspec = {pathspec.data(), size_t(pathspec.size())};
+  }
 
   struct Context { Index index; Diff::Callbacks *callbacks; } context{index.isValid() ? index : this->index(), callbacks};
   opts.payload = &context;

@@ -12,7 +12,14 @@
 - `src/ui/RepoView.*` — перспективи, зв'язок панелей із репозиторієм, refresh.
 - `src/ui/DetailView.*`, `DoubleTreeWidget.*` — commit, файли, staging, Unified і blame.
 - `src/ui/SideBySideDiff.*` — вирівняне текстове порівняння, прокрутка, навігація.
+- `src/ui/DiffEditor.*` — read-only Qt editor з окремими номерами рядків і fold controls. Стилі синтаксису отримує з наявного TextEditor/Scintilla/Lexilla; лексер бачить повний текст сторони, включно зі згорнутими ділянками. UTF-8 offsets лексера переводяться у UTF-16 ranges QTextLayout, включно з surrogate pairs. Для тексту понад 2 Mi символів синтаксис вимикається, порівняння лишається доступним.
 - `git::Patch::forDisplay` відновлює повний postimage native diff у пам'яті та будує окрему read-only patch із context/whitespace options. Для staging використовується оригінальний diff; filtered patch не застосовується до індексу.
+
+Для side-by-side `DoubleTreeWidget` запитує повний display patch (`context=-1`); видимість контексту визначає `SideBySideDiff`. У його моделі немає рядків `@@` чи текстових префіксів номерів: source text, номери, offsets і контроли згортання зберігаються окремо. Зміни вирівнюються за максимумом рядків блоку, тоді центр малює криву між реальними old/new spans. Згортання й пошук не створюють застосовуваних staging patches. Native Unified і надалі виконує частковий staging та розв'язання конфліктів.
+
+Навігація файлів повинна завантажувати лише активний renderer. Приховані Blame та Unified раніше також читали/лексували кожний вибраний файл, а Unified отримував до трьох копій файла через колонки selection. `selectedIndices()` повертає лише column 0; `DiffView::canFetchMore/fetchMore` враховують `enable(false)`. Для side-by-side робоче порівняння використовує literal pathspec вибраного файла, включно з назвами з `[]`, замість повторного diff усього репозиторію.
+
+`Workspace::fileNavigationAvoidsHiddenEditors` перевіряє цей шлях на тимчасовій фікстурі. На пряме доручення користувача його можна запустити з `GIT_MANAGER_PROFILE_REPOSITORY=/path/to/repository` для read-only профілювання навігації реального репозиторію. Тест не виконує stage/commit/checkout; окремо звіряйте HEAD, індекс і worktree до/після. Операції, що змінюють Git-стан, і надалі перевіряються лише на тимчасових фікстурах.
 - `src/git/GitFlow.*` — асинхронний запуск engine, конфігурація, блокування одночасних Flow-операцій між вікнами.
 - `src/ui/GitFlowDialog.*` — конфігурація Full/Light й операції.
 

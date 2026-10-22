@@ -5,6 +5,8 @@
 #include "ui/DoubleTreeWidget.h"
 #include "ui/DetailView.h"
 #include "ui/SideBySideDiff.h"
+#include "ui/BlameEditor.h"
+#include "ui/DiffView/FileWidget.h"
 #include "ui/GitFlowDialog.h"
 #include "ui/FileContextMenu.h"
 #include "ui/TabWidget.h"
@@ -74,6 +76,67 @@ class TestWorkspace : public QObject {
     write("// Workspace\nint main() {\n  return 2;\n}\n");
   }
 private slots:
+  void fileNavigationAvoidsHiddenEditors() {
+    const auto previousMode = QSettings().value("workspace/diffMode");
+    const auto previousList = Settings::instance()->value(Setting::Id::ShowChangedFilesAsList);
+    const auto previousSingle = Settings::instance()->value(Setting::Id::ShowChangedFilesInSingleView);
+    const auto restoreSettings = qScopeGuard([previousMode, previousList, previousSingle] {
+      if (previousMode.isValid()) QSettings().setValue("workspace/diffMode", previousMode);
+      else QSettings().remove("workspace/diffMode");
+      Settings::instance()->setValue(Setting::Id::ShowChangedFilesAsList, previousList);
+      Settings::instance()->setValue(Setting::Id::ShowChangedFilesInSingleView, previousSingle);
+    });
+    Test::ScratchRepository scratch;
+    const auto profilePath = qEnvironmentVariable("GIT_MANAGER_PROFILE_REPOSITORY");
+    git::Repository repo;
+    if (profilePath.isEmpty()) {
+      prepare(scratch);
+      repo = scratch;
+    } else {
+      // Explicit opt-in read-only navigation profiling. This test never stages,
+      // commits or checks out anything in the supplied repository.
+      repo = git::Repository::open(profilePath);
+      QVERIFY(repo.isValid());
+    }
+    QSettings().setValue("workspace/diffMode", 2);
+    Settings::instance()->setValue(Setting::Id::ShowChangedFilesAsList, true);
+    Settings::instance()->setValue(Setting::Id::ShowChangedFilesInSingleView, true);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    const auto closeWindow = qScopeGuard([window] {
+      if (window) window->close();
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    });
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    QVERIFY(tree);
+    QTRY_VERIFY(tree->model()->rowCount() > 0);
+    auto blame = view->findChild<BlameEditor *>();
+    auto unified = view->findChild<DiffView *>();
+    QVERIFY(blame && unified);
+    qint64 total = 0, maximum = 0;
+    const int rows = qMin(40, tree->model()->rowCount());
+    for (int pass = 0; pass < 2; ++pass) {
+      for (int row = 0; row < rows; ++row) {
+        QElapsedTimer timer;
+        timer.start();
+        tree->setCurrentIndex(tree->model()->index(row, 0));
+        QCoreApplication::processEvents();
+        const auto elapsed = timer.elapsed();
+        total += elapsed;
+        maximum = qMax(maximum, elapsed);
+      }
+    }
+    qInfo() << "File navigation:" << rows * 2 << "selections, total" << total << "ms, maximum" << maximum << "ms";
+    QVERIFY2(blame->path().isEmpty(), "Hidden Blame must not load or lex the selected file");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCOMPARE(unified->findChildren<FileWidget *>().size(), 0);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
   void historyMetadataFitsNarrowPanel() {
     const auto previousLocale = QLocale();
     const auto restoreLocale = qScopeGuard([previousLocale] { QLocale::setDefault(previousLocale); });
