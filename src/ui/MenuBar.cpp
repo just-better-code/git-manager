@@ -18,6 +18,7 @@
 #include "RepoView.h"
 #include "GitFlowDialog.h"
 #include "DoubleTreeWidget.h"
+#include "FileContextMenu.h"
 #include "ToolBar.h"
 #include "TabWidget.h"
 #include "StateAction.h"
@@ -621,6 +622,49 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   connect(mLfsInitialize, &QAction::triggered,
           [this] { view()->lfsInitialize(); });
 
+  QMenu *local = new QMenu(tr("Local"), this);
+  local->setObjectName("LocalMenu");
+  connect(local, &QMenu::aboutToShow, this, [this, local] {
+    local->clear();
+    qDeleteAll(local->findChildren<QMenu *>(QString(), Qt::FindDirectChildrenOnly));
+    const auto current = view();
+    if (!current) return;
+    FileContextMenu *files = nullptr;
+    if (current->commits().isEmpty() && !current->repo().isBare()) {
+      const auto panel = current->findChild<DoubleTreeWidget *>();
+      const auto paths = panel ? panel->selectedFiles() : QStringList();
+      if (!paths.isEmpty()) files = new FileContextMenu(current, paths, current->repo().index(), local);
+    }
+    QList<QAction *> remaining = files ? files->actions() : QList<QAction *>();
+    auto take = [local, &remaining](const QString &name) {
+      for (auto action : remaining) {
+        if (action->objectName() != name) continue;
+        local->addAction(action);
+        remaining.removeOne(action);
+        return;
+      }
+    };
+    for (const auto &name : {"file.stage", "file.unstage", "file.indexEditor", "IgnoreAction", "file.indexFlags"})
+      take(QString::fromLatin1(name));
+    if (!local->isEmpty()) local->addSeparator();
+    local->addAction(mCommit);
+    local->addAction(mAmendCommit);
+    if (files) {
+      local->addSeparator();
+      take("file.discard");
+      take("RemoveAction");
+    }
+    local->addSeparator();
+    local->addAction(mStash);
+    local->addAction(mStashPop);
+    QList<QAction *> other;
+    for (auto action : remaining) if (!action->isSeparator()) other << action;
+    if (!other.isEmpty()) {
+      local->addSeparator();
+      local->addMenu(tr("File Tools"))->addActions(other);
+    }
+  });
+
   // Remote
   QMenu *remote = addMenu(tr("Remote"));
 
@@ -674,6 +718,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   });
 
   // Branch
+  addMenu(local);
   QMenu *branch = addMenu(tr("Branch"));
 
   mConfigureBranches = branch->addAction(tr("Configure Branches..."));
@@ -962,9 +1007,10 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   chooserHotkey.use(chooser);
   connect(chooser, &QAction::triggered, &StartDialog::openSharedInstance);
 
-  // Tools
-  QMenu *tools = addMenu(tr("Tools"));
-  QAction *preferences = tools->addAction(tr("Options..."));
+  edit->addSeparator();
+  QAction *preferences = edit->addAction(tr("Options..."));
+  preferences->setObjectName("command.preferences");
+  preferences->setMenuRole(QAction::PreferencesRole);
   preferencesHotkey.use(preferences);
   connect(preferences, &QAction::triggered,
           [] { SettingsDialog::openSharedInstance(); });

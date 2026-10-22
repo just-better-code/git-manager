@@ -510,6 +510,21 @@ void DoubleTreeWidget::showFileContextMenu(const QPoint &pos, RepoView *view,
   menu->popup(tree->mapToGlobal(pos));
 }
 
+QStringList DoubleTreeWidget::selectedFiles() const {
+  QStringList files;
+  auto view = RepoView::parentView(this);
+  const auto index = view->repo().index();
+  const bool status = view->commits().isEmpty();
+  for (auto tree : {stagedFiles, unstagedFiles}) {
+    for (const auto &selected : tree->selectionModel()->selectedRows()) {
+      const auto node = selected.data(Qt::UserRole).value<Node *>();
+      addNodeToMenu(index, files, node, tree == stagedFiles, status);
+    }
+  }
+  files.removeDuplicates();
+  return files;
+}
+
 void DoubleTreeWidget::openExternalDiffTool(const QModelIndex &index,
                                             RepoView *view, bool staged) {
   const auto diff = view->diff();

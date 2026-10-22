@@ -162,8 +162,9 @@ void SideBySideDiff::updateRevertButtons() {
   if (mRevertEnabled && !mSyncingScroll) {
     for (int i = 0; i < mBlocks.size(); ++i) {
       const auto &block = mBlocks[i];
-      const qreal top = mNew->rowY(displayRowAt(1, block.row)) + mNew->viewport()->y();
-      const qreal bottom = top + block.newCount * mNew->rowHeight();
+      const int row = displayRowAt(1, block.row);
+      const qreal top = mNew->rowY(row) + mNew->viewport()->y();
+      const qreal bottom = mNew->rowY(row + block.newCount) + mNew->viewport()->y();
       if (bottom < 0 || top > mConnections->height() - 18) continue;
       if (used == mRevertButtons.size()) {
         auto button = new QToolButton(mConnections);
@@ -269,6 +270,17 @@ void SideBySideDiff::setPatch(const git::Patch &patch) {
 void SideBySideDiff::render() {
   QScopedValueRollback scrollGuard(mSyncingScroll, true);
   mFolds.clear();
+  mColorSpans.clear();
+  // A replacement can include extra inserted/deleted rows. Match the source
+  // backgrounds without splitting the logical block used for navigation/revert.
+  for (const auto &block : mBlocks) {
+    const int paired = qMin(block.oldCount, block.newCount);
+    if (paired) mColorSpans << Change{block.row, paired, paired};
+    if (block.oldCount > paired)
+      mColorSpans << Change{block.row + paired, block.oldCount - paired, 0};
+    if (block.newCount > paired)
+      mColorSpans << Change{block.row + paired, 0, block.newCount - paired};
+  }
   for (int side = 0; side < 2; ++side) {
     mChanges[side].clear();
     mFoldRows[side].clear();
@@ -354,7 +366,7 @@ void SideBySideDiff::render() {
   selections(mOld, backgrounds[0], removedWords, QColor(dark ? "#a24a56" : "#ffabb5"));
   selections(mNew, backgrounds[1], addedWords, QColor(dark ? "#34764d" : "#9be49b"));
   QList<DiffEditor::Border> borders[2];
-  for (const auto &block : mBlocks) {
+  for (const auto &block : mColorSpans) {
     const QColor color(block.oldCount == 0 ? "#70c879" : block.newCount == 0 ? "#e5959c" : "#d5b668");
     borders[0] << DiffEditor::Border{displayRowAt(0, block.row), block.oldCount, color};
     borders[1] << DiffEditor::Border{displayRowAt(1, block.row), block.newCount, color};
@@ -403,12 +415,12 @@ void SideBySideDiff::paintConnections(QPainter &painter, const QRect &rect) {
   painter.fillRect(rect, palette().color(QPalette::Window));
   painter.setRenderHint(QPainter::Antialiasing);
   const bool dark = palette().color(QPalette::Base).lightness() < 128;
-  for (const auto &block : mBlocks) {
+  for (const auto &block : mColorSpans) {
     const int oldRow = displayRowAt(0, block.row), newRow = displayRowAt(1, block.row);
     const qreal leftTop = mOld->rowY(oldRow) + mOld->viewport()->y();
     const qreal rightTop = mNew->rowY(newRow) + mNew->viewport()->y();
-    const qreal leftBottom = leftTop + block.oldCount * mOld->rowHeight();
-    const qreal rightBottom = rightTop + block.newCount * mNew->rowHeight();
+    const qreal leftBottom = mOld->rowY(oldRow + block.oldCount) + mOld->viewport()->y();
+    const qreal rightBottom = mNew->rowY(newRow + block.newCount) + mNew->viewport()->y();
     if (qMax(leftBottom, rightBottom) < 0 || qMin(leftTop, rightTop) > rect.height()) continue;
     const bool added = block.oldCount == 0, removed = block.newCount == 0;
     QColor fill(added ? (dark ? "#234d38" : "#eaffea") : removed ? (dark ? "#63343c" : "#ffebed")

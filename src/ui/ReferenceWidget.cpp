@@ -109,8 +109,11 @@ void ReferenceWidget::setPersistent(bool persistent) {
   mView->setMaximumHeight(persistent ? QWIDGETSIZE_MAX : 200);
   mView->setSizePolicy(QSizePolicy::Preferred,
                        persistent ? QSizePolicy::Expanding : QSizePolicy::Fixed);
-  if (auto button = findChild<ExpandButton *>())
+  if (auto button = findChild<ExpandButton *>()) {
     button->setChecked(persistent);
+    button->setVisible(!persistent);
+    button->setEnabled(!persistent);
+  }
   mView->setVisible(persistent);
 }
 
@@ -165,12 +168,23 @@ ReferenceWidget::ReferenceWidget(const git::Repository &repo,
     if (!mSpontaneous)
       return;
 
+    if (auto stash = currentStash(); stash.isValid()) {
+      mLabel->setText(mView->currentIndex().data().toString().toHtmlEscaped());
+      emit stashSelected(stash);
+      if (mView->isVisible()) mView->setFocus();
+      return;
+    }
     emit referenceChanged(currentReference());
     if (mView->isVisible())
       mView->setFocus();
   });
 
   connect(mView, &ReferenceView::clicked, [this](const QModelIndex &index) {
+    if (auto stash = index.data(ReferenceView::StashCommitRole).value<git::Commit>(); stash.isValid()) {
+      emit stashSelected(stash);
+      if (mView->isVisible()) mView->setFocus();
+      return;
+    }
     const auto ref = index.data(Qt::UserRole).value<git::Reference>();
     if (ref.isValid()) emit referenceSelected(ref);
   });
@@ -178,18 +192,34 @@ ReferenceWidget::ReferenceWidget(const git::Repository &repo,
   // Handle model reset.
   QAbstractItemModel *model = mView->model();
   connect(model, &QAbstractItemModel::modelAboutToBeReset,
-          [this] { mStoredRef = currentReference(); });
+          [this] {
+            mStoredRef = currentReference();
+            mStoredStashId = mView->currentIndex().data(ReferenceView::StashIdRole).toString();
+            mSpontaneous = false;
+          });
 
   connect(model, &QAbstractItemModel::modelReset, [this] {
     // Try to restore the previous selection.
+    if (!mStoredStashId.isEmpty()) {
+      const auto indexes = mView->model()->match(mView->model()->index(0, 0),
+          ReferenceView::StashIdRole, mStoredStashId, 1, Qt::MatchFixedString | Qt::MatchRecursive);
+      if (!indexes.isEmpty()) {
+        mSpontaneous = false;
+        mView->setCurrentIndex(indexes.first());
+        mSpontaneous = true;
+        mLabel->setText(indexes.first().data().toString().toHtmlEscaped());
+        return;
+      }
+      mStoredRef = mRepo.head();
+    }
     if (mStoredRef.isValid()) {
-      mSpontaneous = false;
       select(mStoredRef);
-      mSpontaneous = true;
     }
 
     if (!currentReference().isValid())
       select(mRepo.head());
+    mSpontaneous = true;
+    if (!mStoredStashId.isEmpty()) emit referenceChanged(currentReference());
   });
 }
 
@@ -218,6 +248,10 @@ git::Reference ReferenceWidget::currentReference() const {
   git::Reference ref = mView->currentReference();
   bool all = mRepo.appConfig().value<bool>(ConfigKeys::kRefsKey, true);
   return (!all || (ref.isValid() && ref.isStash())) ? ref : mRepo.head();
+}
+
+git::Commit ReferenceWidget::currentStash() const {
+  return mView->currentIndex().data(ReferenceView::StashCommitRole).value<git::Commit>();
 }
 
 /*!

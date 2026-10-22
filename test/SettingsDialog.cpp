@@ -1,0 +1,197 @@
+#include "Test.h"
+#include "conf/Settings.h"
+#include "dialogs/SettingsDialog.h"
+#include "git/Config.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QFile>
+#include <QLabel>
+#include <QMessageBox>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QScopeGuard>
+#include <QTimer>
+
+class TestSettingsDialog : public QObject {
+  Q_OBJECT
+
+private slots:
+  void initTestCase();
+  void cleanupTestCase();
+  void optionalCredentialHelperDoesNotInterruptSettings_data();
+  void optionalCredentialHelperDoesNotInterruptSettings();
+  void credentialHelperChangesRequireAnExplicitChoice();
+  void launcherShortcutRequiresApplyAndProtectsExistingFiles();
+
+private:
+  QTemporaryDir mConfigDir;
+  QMap<int, QByteArray> mSearchPaths;
+};
+
+void TestSettingsDialog::initTestCase() {
+  QVERIFY(mConfigDir.isValid());
+  for (int level : {GIT_CONFIG_LEVEL_SYSTEM, GIT_CONFIG_LEVEL_GLOBAL,
+                    GIT_CONFIG_LEVEL_XDG}) {
+    git_buf path = GIT_BUF_INIT;
+    QCOMPARE(git_libgit2_opts(GIT_OPT_GET_SEARCH_PATH, level, &path), 0);
+    mSearchPaths.insert(level, QByteArray(path.ptr, path.size));
+    git_buf_dispose(&path);
+    QCOMPARE(git_libgit2_opts(GIT_OPT_SET_SEARCH_PATH, level,
+                             mConfigDir.path().toUtf8().constData()), 0);
+  }
+}
+
+void TestSettingsDialog::cleanupTestCase() {
+  for (auto it = mSearchPaths.cbegin(); it != mSearchPaths.cend(); ++it)
+    QCOMPARE(git_libgit2_opts(GIT_OPT_SET_SEARCH_PATH, it.key(),
+                             it.value().constData()), 0);
+}
+
+void TestSettingsDialog::optionalCredentialHelperDoesNotInterruptSettings_data() {
+  QTest::addColumn<int>("page");
+  QTest::addColumn<QString>("helper");
+  QTest::newRow("general-without-helper")
+      << int(SettingsDialog::General) << QString();
+  QTest::newRow("tools-without-helper")
+      << int(SettingsDialog::Tools) << QString();
+  QTest::newRow("general-with-existing-helper")
+      << int(SettingsDialog::General) << QString("custom-helper --option");
+}
+
+void TestSettingsDialog::optionalCredentialHelperDoesNotInterruptSettings() {
+  QFETCH(int, page);
+  QFETCH(QString, helper);
+
+  QFile file(mConfigDir.filePath(".gitconfig"));
+  QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  QByteArray contents = "[user]\n\tname = Settings Test\n";
+  if (!helper.isEmpty())
+    contents += "[credential]\n\thelper = " + helper.toUtf8() + '\n';
+  QCOMPARE(file.write(contents), qint64(contents.size()));
+  file.close();
+
+  bool interrupted = false;
+  QTimer dismissUnexpectedModal;
+  connect(&dismissUnexpectedModal, &QTimer::timeout, this, [&] {
+    for (auto widget : QApplication::topLevelWidgets()) {
+      if (auto message = qobject_cast<QMessageBox *>(widget)) {
+        interrupted = true;
+        message->accept();
+      }
+    }
+  });
+  dismissUnexpectedModal.start(0);
+  SettingsDialog dialog(static_cast<SettingsDialog::Index>(page));
+  dismissUnexpectedModal.stop();
+  QVERIFY(!interrupted);
+
+  auto enabled = dialog.findChild<QCheckBox *>("UseCredentialHelper");
+  auto choice = dialog.findChild<QComboBox *>("CredentialHelper");
+  auto help = dialog.findChild<QLabel *>("CredentialHelperHelp");
+  QVERIFY(enabled && choice && help);
+  QCOMPARE(enabled->isChecked(), !helper.isEmpty());
+  QCOMPARE(choice->isEnabled(), !helper.isEmpty());
+  QVERIFY(help->text().contains("SSH"));
+  if (!helper.isEmpty())
+    QCOMPARE(choice->currentText(), helper);
+
+  const auto screenshots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+  if (!screenshots.isEmpty() && page == SettingsDialog::General && helper.isEmpty()) {
+    QVERIFY(QDir().mkpath(screenshots));
+    dialog.show();
+    QTest::qWait(30);
+    QVERIFY(dialog.grab().save(QDir(screenshots).filePath("settings-credentials.png")));
+  }
+
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  QCOMPARE(file.readAll(), contents);
+}
+
+void TestSettingsDialog::credentialHelperChangesRequireAnExplicitChoice() {
+  QFile file(mConfigDir.filePath(".gitconfig"));
+  QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  file.close();
+
+  SettingsDialog dialog(SettingsDialog::General);
+  auto enabled = dialog.findChild<QCheckBox *>("UseCredentialHelper");
+  auto choice = dialog.findChild<QComboBox *>("CredentialHelper");
+  QVERIFY(enabled && choice);
+  QCOMPARE(choice->currentText(), QString("cache"));
+  enabled->setChecked(true);
+  QCOMPARE(git::Config::global().value<QString>("credential.helper"),
+           QString("cache"));
+  QVERIFY(choice->isEnabled());
+
+  choice->setCurrentText("custom-helper");
+  QCOMPARE(git::Config::global().value<QString>("credential.helper"),
+           QString("custom-helper"));
+  enabled->setChecked(false);
+  QVERIFY(!choice->isEnabled());
+  QVERIFY(git::Config::global().value<QString>("credential.helper").isEmpty());
+
+  choice->setCurrentText("cache");
+  QVERIFY(git::Config::global().value<QString>("credential.helper").isEmpty());
+  enabled->setChecked(true);
+  QCOMPARE(git::Config::global().value<QString>("credential.helper"),
+           QString("cache"));
+}
+
+void TestSettingsDialog::launcherShortcutRequiresApplyAndProtectsExistingFiles() {
+#ifndef Q_OS_LINUX
+  QSKIP("The direct symlink installer is Linux-specific.");
+#else
+  auto settings = Settings::instance();
+  const auto savedName = settings->value(Setting::Id::TerminalName);
+  const auto savedPath = settings->value(Setting::Id::TerminalPath);
+  auto restore = qScopeGuard([settings, savedName, savedPath] {
+    settings->setValue(Setting::Id::TerminalName, savedName);
+    settings->setValue(Setting::Id::TerminalPath, savedPath);
+  });
+  const auto location = mConfigDir.filePath("shortcut folder");
+  QVERIFY(QDir().mkpath(location));
+  settings->setValue(Setting::Id::TerminalName, QString("gm"));
+  settings->setValue(Setting::Id::TerminalPath, location);
+
+  SettingsDialog dialog(SettingsDialog::Terminal);
+  QCOMPARE(dialog.windowTitle(), QString("General"));
+  auto name = dialog.findChild<QLineEdit *>("LauncherShortcutName");
+  auto path = dialog.findChild<QLineEdit *>("LauncherShortcutLocation");
+  auto apply = dialog.findChild<QPushButton *>("ApplyLauncherShortcut");
+  QVERIFY(name && path && apply);
+  QCOMPARE(name->text(), QString("gm"));
+  QCOMPARE(path->text(), location);
+
+  name->setText("gm-test");
+  const auto target = QDir(location).filePath("gm-test");
+  QVERIFY(apply->isEnabled());
+  QVERIFY(!QFileInfo::exists(target));
+  QCOMPARE(settings->value(Setting::Id::TerminalName).toString(), QString("gm"));
+  apply->click();
+  QCOMPARE(QFileInfo(target).symLinkTarget(), QCoreApplication::applicationFilePath());
+  QCOMPARE(settings->value(Setting::Id::TerminalName).toString(), QString("gm-test"));
+  QVERIFY(!apply->isEnabled());
+  QCOMPARE(apply->text(), QString("Applied"));
+
+  QFile occupied(QDir(location).filePath("another-tool"));
+  QVERIFY(occupied.open(QIODevice::WriteOnly));
+  QCOMPARE(occupied.write("keep this file"), qint64(14));
+  occupied.close();
+  name->setText("another-tool");
+  QVERIFY(!apply->isEnabled());
+  apply->click();
+  QVERIFY(occupied.open(QIODevice::ReadOnly));
+  QCOMPARE(occupied.readAll(), QByteArray("keep this file"));
+  QCOMPARE(settings->value(Setting::Id::TerminalName).toString(), QString("gm-test"));
+
+  name->setText("gm-draft");
+  path->setText(mConfigDir.filePath("unapplied folder"));
+  QVERIFY(apply->isEnabled());
+  QCOMPARE(settings->value(Setting::Id::TerminalPath).toString(), location);
+  QVERIFY(!QFileInfo::exists(path->text()));
+#endif
+}
+
+TEST_MAIN(TestSettingsDialog)
+
+#include "SettingsDialog.moc"

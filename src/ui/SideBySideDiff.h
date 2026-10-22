@@ -51,6 +51,7 @@ private:
   bool mRevertEnabled = false;
   QList<Row> mRows;
   QList<Change> mBlocks;
+  QList<Change> mColorSpans;
   QList<int> mVisibleRows[2];
   QList<int> mBoundaryRows[2];
   QList<QPair<int, int>> mFolds;

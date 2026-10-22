@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
 #include "ui/SideBySideDiff.h"
+#include "ui/DiffEditor.h"
 #include <QPlainTextEdit>
 #include <QFile>
 #include <QScrollBar>
@@ -16,6 +17,95 @@
 class TestSideBySideDiff : public QObject {
   Q_OBJECT
 private slots:
+  void offscreenReplacementDoesNotPaintPastItsNativeEnd_data() {
+    QTest::addColumn<bool>("removed");
+    QTest::newRow("insertion") << false;
+    QTest::newRow("deletion") << true;
+  }
+  void offscreenReplacementDoesNotPaintPastItsNativeEnd() {
+    QFETCH(bool, removed);
+    QByteArray original;
+    for (int i = 0; i < 180; ++i) original += "line " + QByteArray::number(i) + '\n';
+    auto changed = original;
+    QByteArray replacement("replacement marker\n");
+    for (int i = 0; i < 160; ++i) replacement += "extra " + QByteArray::number(i) + '\n';
+    changed.replace("line 30\n", replacement);
+    changed.replace("line 120\n", "second replacement\n");
+    if (removed) qSwap(original, changed);
+    SideBySideDiff view;
+    view.resize(1200, 400);
+    view.setContextLines(3);
+    view.setPatch(git::Patch::fromBuffers(original, changed, "large.txt", "large.txt", -1));
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto extended = view.findChild<DiffEditor *>(removed ? "DiffOld" : "DiffNew");
+    const auto end = extended->document()->find("line 31");
+    QVERIFY(!end.isNull());
+    extended->verticalScrollBar()->setValue(end.blockNumber() - 3);
+    QApplication::processEvents();
+    const auto context = extended->document()->find("line 33");
+    QVERIFY(!context.isNull());
+    auto connections = view.findChild<QWidget *>("DiffConnections");
+    const int y = qRound(extended->rowY(context.blockNumber()) + extended->viewport()->y()
+                         + extended->rowHeight() / 2);
+    QVERIFY(y >= 0 && y < connections->height());
+    const auto image = connections->grab().toImage();
+    const int x = removed ? 2 : connections->width() - 3;
+    const qreal dpr = image.devicePixelRatio();
+    const QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) QVERIFY(view.grab().save(QDir(shots).filePath(
+        removed ? "offscreen-end-deletion.png" : "offscreen-end-insertion.png")));
+    QCOMPARE(image.pixelColor(qRound(x * dpr), qRound(y * dpr)),
+             view.palette().color(QPalette::Window));
+  }
+  void unequalReplacementConnectionsKeepInsertionAndDeletionColors_data() {
+    QTest::addColumn<bool>("removed");
+    QTest::newRow("insertion") << false;
+    QTest::newRow("deletion") << true;
+  }
+  void unequalReplacementConnectionsKeepInsertionAndDeletionColors() {
+    QFETCH(bool, removed);
+    QByteArray original;
+    for (int i = 0; i < 100; ++i) original += "line " + QByteArray::number(i) + '\n';
+    auto changed = original;
+    QByteArray replacement("replacement marker\n");
+    for (int i = 0; i < 24; ++i) replacement += "extra " + QByteArray::number(i) + '\n';
+    changed.replace("line 30\n", replacement);
+    changed.replace("line 80\n", "second replacement\n");
+    if (removed) qSwap(original, changed);
+    SideBySideDiff view;
+    view.resize(1200, 400);
+    view.setContextLines(3);
+    view.setPatch(git::Patch::fromBuffers(original, changed, "unequal.txt", "unequal.txt", -1));
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto extended = view.findChild<DiffEditor *>(removed ? "DiffOld" : "DiffNew");
+    auto cursor = extended->document()->find("extra 12");
+    QVERIFY(!cursor.isNull());
+    extended->setTextCursor(cursor);
+    extended->centerCursor();
+    QApplication::processEvents();
+    const bool dark = view.palette().color(QPalette::Base).lightness() < 128;
+    const QColor expected(removed ? (dark ? "#63343c" : "#ffebed")
+                                 : (dark ? "#234d38" : "#eaffea"));
+    bool sourceHasExpectedColor = false;
+    for (const auto &selection : extended->extraSelections())
+      if (selection.cursor.blockNumber() == cursor.blockNumber() &&
+          selection.format.boolProperty(QTextFormat::FullWidthSelection))
+        sourceHasExpectedColor = selection.format.background().color() == expected;
+    QVERIFY(sourceHasExpectedColor);
+    auto connections = view.findChild<QWidget *>("DiffConnections");
+    const int y = qRound(extended->rowY(cursor.blockNumber()) + extended->viewport()->y()
+                         + extended->rowHeight() / 2);
+    QVERIFY(y >= 0 && y < connections->height());
+    const auto image = connections->grab().toImage();
+    const int x = removed ? 2 : connections->width() - 3;
+    const QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) QVERIFY(view.grab().save(QDir(shots).filePath(
+        removed ? "unequal-replacement-deletion.png" : "unequal-replacement-insertion.png")));
+    const qreal dpr = image.devicePixelRatio();
+    QCOMPARE(image.pixelColor(qRound(x * dpr), qRound(y * dpr)), expected);
+  }
   void revertOnlyOneBlock_data() {
     QTest::addColumn<QByteArray>("before");
     QTest::addColumn<QByteArray>("after");

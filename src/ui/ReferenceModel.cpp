@@ -139,7 +139,15 @@ void ReferenceModel::buildHierarchy() {
       if (!ref.isValid()) continue;
       if (ref.isStash()) {
         if (!stashes) stashes = append(mRoot.data(), tr("Stashes"), ":stashes", "archive");
-        append(stashes, tr("Latest stash"), ref.name(), "archive-restore", ref);
+        const auto commits = mRepo.stashes();
+        for (int i = 0; i < commits.size(); ++i) {
+          if (mCommit.isValid() && commits[i] != mCommit) continue;
+          const auto text = QString("stash@{%1}: %2").arg(i).arg(commits[i].summary());
+          auto node = append(stashes, text, text, "archive-restore", ref);
+          node->stash = commits[i];
+          node->stashIndex = i;
+          node->tooltip = text + "\n" + commits[i].id().toString();
+        }
         continue;
       }
       auto parent = root;
@@ -172,6 +180,7 @@ void ReferenceModel::buildHierarchy() {
   }
   std::function<int(Node *)> finish = [&finish](Node *node) {
       std::stable_sort(node->children.begin(), node->children.end(), [](const auto &a, const auto &b) {
+        if (a->stashIndex >= 0 && b->stashIndex >= 0) return a->stashIndex < b->stashIndex;
         if (a->children.isEmpty() != b->children.isEmpty()) return !a->children.isEmpty();
         return a->text.localeAwareCompare(b->text) < 0;
       });
@@ -224,7 +233,7 @@ void ReferenceModel::update() {
 
     // Add bottom references.
     const bool stashOnCommit =
-        !mCommit.isValid() ||
+        !mCommit.isValid() || mHierarchical ||
         (mRepo.stashRef().isValid() &&
          mRepo.stashRef().annotatedCommit().commit() == mCommit);
     if ((mKinds & ReferenceView::Stash) && stashOnCommit) {
@@ -398,7 +407,14 @@ QVariant ReferenceModel::data(const QModelIndex &index, int role) const {
           ? (node->ref.isValid() ? node->ref.name() : node->text) : node->tooltip;
       case Qt::DecorationRole: return node->icon.isEmpty() ? QVariant() : QVariant::fromValue(Icons::get(node->icon));
       case Qt::UserRole: return node->ref.isValid() ? QVariant::fromValue(node->ref) : QVariant();
-      case ReferenceView::QualifiedNameRole: return node->ref.isValid() ? QVariant(node->ref.qualifiedName()) : QVariant();
+      case ReferenceView::QualifiedNameRole:
+        if (node->stash.isValid()) return node->stashIndex == 0 ? QString("refs/stash")
+            : QString("stash@{%1}").arg(node->stashIndex);
+        return node->ref.isValid() ? QVariant(node->ref.qualifiedName()) : QVariant();
+      case ReferenceView::StashCommitRole:
+        return node->stash.isValid() ? QVariant::fromValue(node->stash) : QVariant();
+      case ReferenceView::StashIdRole:
+        return node->stash.isValid() ? QVariant(node->stash.id().toString()) : QVariant();
       case Qt::FontRole: {
         QFont font;
         font.setBold(node->parent == mRoot.data() || (node->ref.isValid() && node->ref.isHead()));

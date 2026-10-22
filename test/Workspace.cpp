@@ -12,6 +12,7 @@
 #include "ui/DiffView/FileWidget.h"
 #include "ui/GitFlowDialog.h"
 #include "ui/FileContextMenu.h"
+#include "ui/IgnoreDialog.h"
 #include "ui/TabWidget.h"
 #include "git/WorkingTreeFiles.h"
 #include <QDialog>
@@ -20,6 +21,8 @@
 #include "ui/TreeProxy.h"
 #include "ui/DiffTreeModel.h"
 #include "ui/ReferenceView.h"
+#include "ui/ReferenceWidget.h"
+#include "ui/ExpandButton.h"
 #include <QAbstractItemModelTester>
 #include "ui/ToolBar.h"
 #include "ui/Icons.h"
@@ -43,6 +46,8 @@
 #include <QScopeGuard>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QMenu>
+#include <QContextMenuEvent>
 #include <QToolBar>
 #include <QStandardItemModel>
 #include "ui/MenuBar.h"
@@ -855,6 +860,14 @@ private slots:
     Test::refresh(view, false);
     auto tree = view->navigationWidget()->findChild<ReferenceView *>();
     QVERIFY(tree);
+    auto references = qobject_cast<ReferenceWidget *>(tree->parentWidget());
+    QVERIFY(references);
+    auto expander = references->findChild<ExpandButton *>();
+    QVERIFY(expander && expander->isHidden() && !expander->isEnabled());
+    auto label = references->findChild<QLabel *>();
+    QVERIFY(label);
+    QTest::mouseClick(label, Qt::LeftButton);
+    QVERIFY(tree->isVisible());
     QAbstractItemModelTester tester(tree->model(), QAbstractItemModelTester::FailureReportingMode::QtTest);
     auto locate = [tree](const QString &name) {
       return tree->model()->match(tree->model()->index(0, 0), ReferenceView::QualifiedNameRole,
@@ -894,6 +907,281 @@ private slots:
         "work/ui/sidebar", 1, Qt::MatchFixedString | Qt::MatchRecursive);
     QVERIFY(!flat.isEmpty());
     QVERIFY(!flat.first().parent().parent().isValid());
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void localMenuStagesOnlySelectionAndReusesFileActions() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    const auto path = repo->workdir().path();
+    QFile neighbour(QDir(path).filePath("neighbour.txt"));
+    QVERIFY(neighbour.open(QIODevice::WriteOnly));
+    neighbour.write("Keep this independent staged content\n");
+    neighbour.close();
+    QCOMPARE(QProcess::execute("git", {"-C", path, "add", "neighbour.txt"}), 0);
+    auto show = [&path](const QString &revision) {
+      QProcess process;
+      process.start("git", {"-C", path, "show", revision});
+      if (!process.waitForFinished() || process.exitCode()) qFatal("Fixture Git show failed");
+      return process.readAllStandardOutput();
+    };
+    const auto original = show("HEAD:sample.cpp");
+    const auto separate = show(":neighbour.txt");
+    QFile source(QDir(path).filePath("sample.cpp"));
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    const auto working = source.readAll();
+    source.close();
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+    Test::refresh(view, true);
+    auto local = window->menuBar()->findChild<QMenu *>("LocalMenu");
+    QVERIFY(local);
+    QMenu *edit = nullptr;
+    for (auto action : window->menuBar()->actions()) {
+      QVERIFY(action->text() != "Tools");
+      if (action->text() == "Edit") edit = action->menu();
+    }
+    QVERIFY(edit);
+    auto preferences = edit->findChild<QAction *>("command.preferences");
+    QVERIFY(preferences);
+    QCOMPARE(preferences->menuRole(), QAction::PreferencesRole);
+    QStringList menuNames;
+    for (auto action : window->menuBar()->actions()) menuNames << action->text();
+    QVERIFY(menuNames.indexOf("Remote") < menuNames.indexOf("Local"));
+    QVERIFY(menuNames.indexOf("Local") < menuNames.indexOf("Branch"));
+    auto select = [view](const QString &treeName, const QString &file) {
+      auto tree = view->findChild<TreeView *>(treeName);
+      if (!tree) return false;
+      auto indexes = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+          file, 1, Qt::MatchFixedString | Qt::MatchRecursive);
+      if (indexes.isEmpty()) return false;
+      tree->selectionModel()->setCurrentIndex(indexes.first(), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+      return true;
+    };
+    auto open = [local, window] {
+      local->popup(window->mapToGlobal(QPoint(200, 100)));
+      QCoreApplication::processEvents();
+    };
+    QVERIFY(select("Unstaged", "sample.cpp"));
+    open();
+    auto stage = local->findChild<QAction *>("file.stage");
+    QVERIFY(stage && stage->isEnabled());
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) QVERIFY(local->grab().save(QDir(shots).filePath("local-menu.png")));
+    stage->trigger();
+    local->hide();
+    Test::refresh(view, true);
+    QCOMPARE(show(":sample.cpp"), working);
+    QCOMPARE(show(":neighbour.txt"), separate);
+    QVERIFY(select("Staged", "sample.cpp") || select("Unstaged", "sample.cpp"));
+    open();
+    auto unstage = local->findChild<QAction *>("file.unstage");
+    QVERIFY(unstage && unstage->isEnabled());
+    unstage->trigger();
+    local->hide();
+    Test::refresh(view, true);
+    QCOMPARE(show(":sample.cpp"), original);
+    QCOMPARE(show(":neighbour.txt"), separate);
+    QVERIFY(select("Unstaged", "sample.cpp"));
+    open();
+    auto flag = local->findChild<QAction *>("file.assumeUnchanged");
+    QVERIFY(flag && flag->isEnabled());
+    auto editor = local->findChild<QAction *>("file.indexEditor");
+    QVERIFY(editor && editor->isEnabled());
+    auto discard = local->findChild<QAction *>("file.discard");
+    QVERIFY(discard && discard->isEnabled());
+    discard->trigger();
+    local->hide();
+    auto confirmation = view->findChild<QMessageBox *>();
+    QVERIFY(confirmation);
+    QTest::mouseClick(confirmation->button(QMessageBox::Cancel), Qt::LeftButton);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    QCOMPARE(source.readAll(), working);
+    source.close();
+    QFile untracked(QDir(path).filePath("untracked.txt"));
+    QVERIFY(untracked.open(QIODevice::WriteOnly));
+    untracked.write("Leave this file unchanged\n");
+    untracked.close();
+    Test::refresh(view, true);
+    QVERIFY(select("Unstaged", "untracked.txt"));
+    open();
+    auto ignore = local->findChild<QAction *>("IgnoreAction");
+    QVERIFY(ignore && ignore->isEnabled());
+    ignore->trigger();
+    local->hide();
+    auto dialog = local->findChild<IgnoreDialog *>();
+    QVERIFY(dialog);
+    dialog->reject();
+    QCOMPARE(show(":neighbour.txt"), separate);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void stashNavigationPreviewsAndAppliesOlderEntries() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    const auto path = repo->workdir().path();
+    auto git = [&path](const QStringList &args) {
+      if (QProcess::execute("git", QStringList{"-C", path} + args)) qFatal("Fixture Git failed");
+    };
+    auto content = [](int value) { return QByteArray("// navigation variant ")
+        + QByteArray::number(value) + "\nint main() { return 0; }\n"; };
+    auto write = [&path](const QByteArray &bytes) {
+      QFile file(QDir(path).filePath("sample.cpp"));
+      if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()) qFatal("Fixture write failed");
+    };
+    git({"reset", "--hard", "HEAD"});
+    for (int i = 0; i < 12; ++i) {
+      write(content(i));
+      QVERIFY(repo->stash(QString("Navigation stash %1").arg(i)).isValid());
+    }
+    const auto head = repo->head().target().id();
+    const auto original = repo->stashes();
+    const auto older = original.last();
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, false);
+    auto tree = view->navigationWidget()->findChild<ReferenceView *>();
+    QVERIFY(tree);
+    QAbstractItemModelTester tester(tree->model(), QAbstractItemModelTester::FailureReportingMode::QtTest);
+    auto locate = [tree](const git::Commit &stash) {
+      return tree->model()->match(tree->model()->index(0, 0), ReferenceView::StashIdRole,
+          stash.id().toString(), 1, Qt::MatchFixedString | Qt::MatchRecursive).value(0);
+    };
+    auto oldest = locate(older);
+    QVERIFY(oldest.isValid());
+    const auto section = oldest.parent();
+    QCOMPARE(tree->model()->rowCount(section), 12);
+    for (int i = 0; i < original.size(); ++i) {
+      const auto index = tree->model()->index(i, 0, section);
+      QCOMPARE(index.data(ReferenceView::StashIdRole).toString(), original[i].id().toString());
+      QVERIFY(index.data().toString().startsWith(QString("stash@{%1}: ").arg(i)));
+    }
+    tree->scrollTo(oldest);
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualRect(oldest).center());
+    QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualRect(oldest).center());
+    QTRY_COMPARE(view->commits().value(0).id(), older.id());
+    QCOMPARE(repo->head().target().id(), head);
+    QVERIFY(repo->head().isLocalBranch());
+    QVERIFY(view->diff().print().contains("+// navigation variant 0"));
+    auto filter = tree->findChild<QLineEdit *>();
+    filter->setText("NAVIGATION STASH 0");
+    QVERIFY(locate(older).isValid());
+    QVERIFY(!locate(original.first()).isValid());
+    filter->clear();
+    tree->setCurrentIndex(locate(older));
+    QTRY_COMPARE(view->commits().value(0).id(), older.id());
+    for (auto layout : {RepoView::WorkingTreeLayout, RepoView::HistoryLayout}) {
+      view->setWorkspaceLayout(layout);
+      Test::refresh(view, false);
+      QTRY_COMPARE(tree->currentIndex().data(ReferenceView::StashIdRole).toString(), older.id().toString());
+      QTRY_COMPARE(view->commits().value(0).id(), older.id());
+      const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+      if (!shots.isEmpty()) {
+        QCoreApplication::processEvents();
+        QVERIFY(window->grab().save(QDir(shots).filePath(layout == RepoView::WorkingTreeLayout
+            ? "stash-main.png" : "stash-history.png")));
+      }
+    }
+    // An external save changes every stash@{n}; the menu must retain the selected object.
+    write(content(99));
+    git({"stash", "push", "-m", "External newest stash"});
+    oldest = locate(older);
+    tree->scrollTo(oldest);
+    const auto pos = tree->visualRect(oldest).center();
+    bool applied = false;
+    QTimer::singleShot(0, tree, [tree, &applied] {
+      if (auto menu = tree->findChild<QMenu *>("StashContextMenu")) {
+        for (auto action : menu->actions())
+          if (action->text() == "Apply Stash") { action->trigger(); applied = true; break; }
+        menu->close();
+      }
+    });
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, tree->viewport()->mapToGlobal(pos));
+    QApplication::sendEvent(tree->viewport(), &event);
+    QVERIFY(applied);
+    QFile file(QDir(path).filePath("sample.cpp"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), content(0));
+    QCOMPARE(repo->stashes().size(), 13);
+    QCOMPARE(repo->head().target().id(), head);
+    file.close();
+    git({"reset", "--hard", "HEAD"});
+    QVERIFY(view->runStashAction(older, RepoView::PopStash));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), content(0));
+    QCOMPARE(repo->stashes().size(), 12);
+    for (const auto &stash : repo->stashes()) QVERIFY(stash.id() != older.id());
+    QVERIFY(!view->runStashAction(older, RepoView::PopStash));
+    QCOMPARE(repo->stashes().size(), 12);
+    QCOMPARE(repo->head().target().id(), head);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void stashDropConfirmationRetainsObjectAcrossIndexChanges() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    const auto path = repo->workdir().path();
+    auto git = [&path](const QStringList &args) {
+      if (QProcess::execute("git", QStringList{"-C", path} + args)) qFatal("Fixture Git failed");
+    };
+    auto save = [&path, &repo](const QString &message) {
+      QFile file(QDir(path).filePath("sample.cpp"));
+      if (!file.open(QIODevice::WriteOnly)) qFatal("Fixture write failed");
+      file.write(message.toUtf8() + "\n");
+      file.close();
+      return repo->stash(message);
+    };
+    git({"reset", "--hard", "HEAD"});
+    const auto older = save("Older selected stash");
+    const auto newer = save("Keep this newer stash");
+    QVERIFY(older.isValid() && newer.isValid());
+    const auto head = repo->head().target().id();
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, false);
+    view->promptToDropStash(older);
+    auto prompt = view->findChild<QMessageBox *>("DropStashConfirmation");
+    QVERIFY(prompt);
+    QTest::mouseClick(prompt->button(QMessageBox::Cancel), Qt::LeftButton);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCOMPARE(repo->stashes().size(), 2);
+    view->promptToDropStash(older);
+    prompt = view->findChild<QMessageBox *>("DropStashConfirmation");
+    QVERIFY(prompt);
+    const auto external = save("External pushed while confirmation is open");
+    QVERIFY(external.isValid());
+    QTest::mouseClick(prompt->button(QMessageBox::Discard), Qt::LeftButton);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCOMPARE(repo->stashes().size(), 2);
+    QCOMPARE(repo->stashes()[0].id(), external.id());
+    QCOMPARE(repo->stashes()[1].id(), newer.id());
+    // A stale confirmation must report a missing target and leave its neighbours intact.
+    view->promptToDropStash(newer);
+    prompt = view->findChild<QMessageBox *>("DropStashConfirmation");
+    QVERIFY(prompt);
+    git({"stash", "drop", "stash@{1}"});
+    QTest::mouseClick(prompt->button(QMessageBox::Discard), Qt::LeftButton);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCOMPARE(repo->stashes().size(), 1);
+    QCOMPARE(repo->stashes().first().id(), external.id());
+    QCOMPARE(repo->head().target().id(), head);
+    view->promptToDropStash(external);
+    prompt = view->findChild<QMessageBox *>("DropStashConfirmation");
+    QVERIFY(prompt);
+    QTest::mouseClick(prompt->button(QMessageBox::Discard), Qt::LeftButton);
+    QTRY_VERIFY(repo->stashes().isEmpty());
+    QTRY_VERIFY(!view->reference().isStash());
+    QCOMPARE(repo->head().target().id(), head);
     window->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }
