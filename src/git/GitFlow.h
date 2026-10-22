@@ -28,11 +28,20 @@ public:
     QString remote = "origin";
   };
   struct Options {
+    enum Choice { Configured, Enabled, Disabled };
+    enum Strategy { ConfiguredStrategy, MergeStrategy, RebaseStrategy, SquashStrategy };
+    enum FastForward { ConfiguredFastForward, AllowFastForward, MergeCommit, FastForwardOnly };
     bool keep = true;
     bool squash = false;
     bool rebase = false;
     QString message;
     QString startPoint;
+    Strategy strategy = ConfiguredStrategy;
+    FastForward fastForward = ConfiguredFastForward;
+    Choice tag = Configured, sign = Configured, preserveMerges = Configured;
+    QString tagName, signingKey, tagMessage, squashMessage, mergeMessage, updateMessage;
+    bool keepWorktree = false;
+    bool skipHooks = false;
   };
   struct Recovery {
     bool active = false;
@@ -53,6 +62,7 @@ public:
                                         const QString &operation,
                                         const QString &name,
                                         const Options &options);
+  static QString finishOptionsError(const Options &options);
   Configuration configuration() const;
   QStringList branches(const QString &topic) const;
   QString currentName(const QString &topic) const;

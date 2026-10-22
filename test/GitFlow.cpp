@@ -332,6 +332,14 @@ private slots:
     git::GitFlow::Options options;
     options.keep = false;
     options.message = "Release completed after conflict";
+    options.strategy = git::GitFlow::Options::MergeStrategy;
+    options.fastForward = git::GitFlow::Options::MergeCommit;
+    options.tag = git::GitFlow::Options::Enabled;
+    options.sign = git::GitFlow::Options::Disabled;
+    options.tagName = "candidate-1.0";
+    options.mergeMessage = "release: %b into %p";
+    options.updateMessage = "sync: %b from %p";
+    options.keepWorktree = true;
     QVERIFY(run(flow, git::GitFlow::operationArguments("release", "start", "1.0", options)));
     write(directory.path(), "file.txt", "release\n");
     git(directory.path(), {"commit", "-am", "Release change"});
@@ -348,13 +356,20 @@ private slots:
     auto pending = reopened.recovery();
     QVERIFY(pending.active && pending.savedOptions);
     QCOMPARE(pending.options.message, options.message);
+    QCOMPARE(pending.options.strategy, options.strategy);
+    QCOMPARE(pending.options.fastForward, options.fastForward);
+    QCOMPARE(pending.options.tagName, options.tagName);
+    QCOMPARE(pending.options.sign, options.sign);
+    QCOMPARE(pending.options.mergeMessage, options.mergeMessage);
+    QCOMPARE(pending.options.updateMessage, options.updateMessage);
+    QVERIFY(pending.options.keepWorktree);
     QVERIFY(!pending.options.keep);
     write(directory.path(), "file.txt", "resolved release\n");
     git(directory.path(), {"add", "file.txt"});
     QVERIFY(run(reopened, reopened.recoveryArguments()));
     QCOMPARE(git(directory.path(), {"show", "main:file.txt"}), QByteArray("resolved release"));
     QCOMPARE(git(directory.path(), {"show", "develop:file.txt"}), QByteArray("resolved release"));
-    QCOMPARE(git(directory.path(), {"for-each-ref", "--format=%(contents:subject)", "refs/tags/v1.0"}),
+    QCOMPARE(git(directory.path(), {"for-each-ref", "--format=%(contents:subject)", "refs/tags/candidate-1.0"}),
              options.message.toUtf8());
     QCOMPARE(git(remote.path(), {"for-each-ref", "--format=%(refname) %(objectname)"}), remoteBefore);
     QVERIFY(!reopened.branches("release").contains("1.0"));

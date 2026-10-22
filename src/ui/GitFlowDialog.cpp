@@ -17,6 +17,8 @@
 #include <QHBoxLayout>
 #include <QStandardItemModel>
 #include <QTabWidget>
+#include <QToolButton>
+#include <QScrollArea>
 
 GitFlowDialog::GitFlowDialog(RepoView *view)
     : QDialog(view), mView(view), mFlow(view->repo().workdir().path(), this) {
@@ -142,10 +144,85 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   mStartPoint->lineEdit()->setPlaceholderText(tr("Configured default, branch, tag or commit"));
   mKeep = new QCheckBox(tr("Keep local branch after finish"), operations);
   mKeep->setChecked(true);
-  mSquash = new QCheckBox(tr("Squash commits"), operations);
+  mFinishStrategy = new QComboBox(operations);
+  mFinishStrategy->setObjectName("FlowFinishStrategy");
+  mFinishStrategy->addItem(tr("Repository configuration"), git::GitFlow::Options::ConfiguredStrategy);
+  mFinishStrategy->addItem(tr("Merge commits"), git::GitFlow::Options::MergeStrategy);
+  mFinishStrategy->addItem(tr("Rebase before merging"), git::GitFlow::Options::RebaseStrategy);
+  mFinishStrategy->addItem(tr("Squash commits"), git::GitFlow::Options::SquashStrategy);
   mRebase = new QCheckBox(tr("Rebase before merging"), operations);
   mMessage = new QLineEdit(operations);
-  mMessage->setPlaceholderText(tr("Tag or squash commit message"));
+  mMessage->setObjectName("FlowTagMessage");
+  mMessage->setPlaceholderText(tr("Optional tag message; empty uses configuration"));
+  mAdvancedFinish = new QToolButton(operations);
+  mAdvancedFinish->setObjectName("AdvancedFlowFinish");
+  mAdvancedFinish->setText(tr("Advanced finish options"));
+  mAdvancedFinish->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  mAdvancedFinish->setArrowType(Qt::RightArrow);
+  mAdvancedFinish->setCheckable(true);
+  auto advanced = new QWidget(operations);
+  auto advancedForm = new QFormLayout(advanced);
+  auto choice = [advanced](const char *name, const QString &yes, const QString &no) {
+    auto combo = new QComboBox(advanced);
+    combo->setObjectName(name);
+    combo->addItem(tr("Repository configuration"), git::GitFlow::Options::Configured);
+    combo->addItem(yes, git::GitFlow::Options::Enabled);
+    combo->addItem(no, git::GitFlow::Options::Disabled);
+    return combo;
+  };
+  mFastForward = new QComboBox(advanced);
+  mFastForward->setObjectName("FlowFastForward");
+  mFastForward->addItem(tr("Repository configuration"), git::GitFlow::Options::ConfiguredFastForward);
+  mFastForward->addItem(tr("Allow fast-forward"), git::GitFlow::Options::AllowFastForward);
+  mFastForward->addItem(tr("Always create a merge commit"), git::GitFlow::Options::MergeCommit);
+  mFastForward->addItem(tr("Fast-forward only"), git::GitFlow::Options::FastForwardOnly);
+  mFastForward->setToolTip(tr("Fast-forward only refuses to finish if the parent contains commits not included in the topic."));
+  mPreserveMerges = choice("FlowPreserveMerges", tr("Preserve merges during rebase"), tr("Flatten merges during rebase"));
+  mCreateTag = choice("FlowCreateTag", tr("Create a tag"), tr("Do not create a tag"));
+  mTagName = new QLineEdit(advanced);
+  mTagName->setObjectName("FlowFinishTagName");
+  mTagName->setPlaceholderText(tr("Configured tag prefix and branch name"));
+  mSignTag = choice("FlowSignTag", tr("Sign tag"), tr("Do not sign tag"));
+  mSigningKey = new QLineEdit(advanced);
+  mSigningKey->setObjectName("FlowSigningKey");
+  mSigningKey->setPlaceholderText(tr("Configured GPG signing key"));
+  mSquashMessage = new QLineEdit(advanced);
+  mSquashMessage->setObjectName("FlowSquashMessage");
+  mMergeMessage = new QLineEdit(advanced);
+  mMergeMessage->setObjectName("FlowMergeMessage");
+  mUpdateMessage = new QLineEdit(advanced);
+  mUpdateMessage->setObjectName("FlowUpdateMessage");
+  for (auto field : {mSquashMessage, mMergeMessage, mUpdateMessage})
+    field->setPlaceholderText(tr("Empty uses the repository configuration"));
+  for (auto field : {mMergeMessage, mUpdateMessage})
+    field->setToolTip(tr("Use %b for the branch name, %p for its parent, and %% for a literal percent sign."));
+  mKeepWorktree = new QCheckBox(tr("Keep the branch's worktree when deleting its local branch"), advanced);
+  mKeepWorktree->setObjectName("FlowKeepWorktree");
+  mKeepWorktree->setChecked(true);
+  mKeepWorktree->setToolTip(tr("Keep files in a linked worktree; detach it instead of removing its directory."));
+  mSkipHooks = new QCheckBox(tr("Skip commit hooks for this finish"), advanced);
+  mSkipHooks->setObjectName("FlowSkipHooks");
+  mSkipHooks->setToolTip(tr("When unchecked, the configured hook policy is used."));
+  advancedForm->addRow(tr("Fast-forward"), mFastForward);
+  advancedForm->addRow(tr("Rebase history"), mPreserveMerges);
+  advancedForm->addRow(tr("Tag creation"), mCreateTag);
+  advancedForm->addRow(tr("Tag name"), mTagName);
+  advancedForm->addRow(tr("Tag signing"), mSignTag);
+  advancedForm->addRow(tr("Signing key"), mSigningKey);
+  advancedForm->addRow(tr("Squash message"), mSquashMessage);
+  advancedForm->addRow(tr("Merge message"), mMergeMessage);
+  advancedForm->addRow(tr("Child update message"), mUpdateMessage);
+  advancedForm->addRow(mKeepWorktree);
+  advancedForm->addRow(mSkipHooks);
+  auto scroll = new QScrollArea(operations);
+  scroll->setObjectName("FlowAdvancedFinishOptions");
+  scroll->setWidget(advanced);
+  scroll->setWidgetResizable(true);
+  scroll->setMaximumHeight(250);
+  scroll->setMinimumHeight(180);
+  scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  mFinishOptions = scroll;
+  scroll->hide();
   mRun = new QPushButton(tr("Run Git Flow"), operations);
   mRun->setObjectName("RunGitFlow");
   opForm->addRow(tr("Branch type"), mTopic);
@@ -153,14 +230,23 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   opForm->addRow(tr("Name"), mName);
   opForm->addRow(tr("Start from"), mStartPoint);
   opForm->addRow(mKeep);
-  opForm->addRow(mSquash);
+  opForm->addRow(tr("Finish strategy"), mFinishStrategy);
   opForm->addRow(mRebase);
-  opForm->addRow(tr("Message"), mMessage);
+  opForm->addRow(tr("Tag message"), mMessage);
+  opForm->addRow(mAdvancedFinish);
+  opForm->addRow(mFinishOptions);
   opForm->addRow(mRun);
   mPages->addTab(operations, tr("Branch operations"));
   layout->addWidget(mControls);
   connect(mTopic, &QComboBox::currentIndexChanged, this, &GitFlowDialog::updateNames);
   connect(mOperation, &QComboBox::currentIndexChanged, this, &GitFlowDialog::updateNames);
+  connect(mFinishStrategy, &QComboBox::currentIndexChanged, this, &GitFlowDialog::updateNames);
+  connect(mCreateTag, &QComboBox::currentIndexChanged, this, &GitFlowDialog::updateNames);
+  connect(mSignTag, &QComboBox::currentIndexChanged, this, &GitFlowDialog::updateNames);
+  connect(mAdvancedFinish, &QToolButton::toggled, this, [this](bool expanded) {
+    mAdvancedFinish->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+    mFinishOptions->setVisible(expanded && mOperation->currentData() == "finish");
+  });
   connect(mRun, &QPushButton::clicked, this, &GitFlowDialog::execute);
   mOutput = new QPlainTextEdit(this);
   mOutput->setObjectName("FlowOutput");
@@ -290,11 +376,30 @@ void GitFlowDialog::updateNames() {
     mName->setEditText(name);
   bool finish = op == "finish";
   mKeep->setEnabled(finish);
-  mSquash->setEnabled(finish);
-  mRebase->setEnabled(finish || op == "update");
-  mRebase->setText(op == "update" ? tr("Force rebase") : tr("Rebase before merging"));
-  mRebase->setToolTip(op == "update" ? tr("When unchecked, use the repository's configured downstream strategy.") : QString());
-  mMessage->setEnabled(finish);
+  mKeep->setVisible(finish);
+  mRebase->setEnabled(op == "update");
+  mRebase->setVisible(op == "update");
+  mRebase->setText(tr("Force rebase"));
+  mRebase->setToolTip(tr("When unchecked, use the repository's configured downstream strategy."));
+  mFinishStrategy->setEnabled(finish);
+  auto form = static_cast<QFormLayout *>(mFinishStrategy->parentWidget()->layout());
+  auto visibility = [form](QWidget *field, bool visible) {
+    field->setVisible(visible);
+    if (auto label = form->labelForField(field)) label->setVisible(visible);
+  };
+  visibility(mFinishStrategy, finish);
+  visibility(mMessage, finish);
+  visibility(mStartPoint, op == "start");
+  mAdvancedFinish->setVisible(finish);
+  mFinishOptions->setVisible(finish && mAdvancedFinish->isChecked());
+  const auto strategy = mFinishStrategy->currentData().toInt();
+  mPreserveMerges->setEnabled(finish && (strategy == git::GitFlow::Options::ConfiguredStrategy ||
+                                      strategy == git::GitFlow::Options::RebaseStrategy));
+  const bool tag = mCreateTag->currentData().toInt() != git::GitFlow::Options::Disabled;
+  mMessage->setEnabled(finish && tag);
+  mTagName->setEnabled(finish && tag);
+  mSignTag->setEnabled(finish && tag);
+  mSigningKey->setEnabled(finish && tag && mSignTag->currentData().toInt() != git::GitFlow::Options::Disabled);
   mStartPoint->setEnabled(op == "start");
   mName->setEnabled(true);
 }
@@ -302,15 +407,32 @@ void GitFlowDialog::updateNames() {
 void GitFlowDialog::execute() {
   git::GitFlow::Options options;
   options.keep = mKeep->isChecked();
-  options.squash = mSquash->isChecked();
-  options.rebase = mRebase->isChecked();
-  options.message = mMessage->text().trimmed();
+  options.rebase = mOperation->currentData() == "update" && mRebase->isChecked();
+  options.strategy = static_cast<git::GitFlow::Options::Strategy>(mFinishStrategy->currentData().toInt());
+  options.fastForward = static_cast<git::GitFlow::Options::FastForward>(mFastForward->currentData().toInt());
+  options.tag = static_cast<git::GitFlow::Options::Choice>(mCreateTag->currentData().toInt());
+  options.sign = mSignTag->isEnabled()
+      ? static_cast<git::GitFlow::Options::Choice>(mSignTag->currentData().toInt()) : git::GitFlow::Options::Configured;
+  options.preserveMerges = mPreserveMerges->isEnabled()
+      ? static_cast<git::GitFlow::Options::Choice>(mPreserveMerges->currentData().toInt()) : git::GitFlow::Options::Configured;
+  if (mTagName->isEnabled()) options.tagName = mTagName->text().trimmed();
+  if (mSigningKey->isEnabled()) options.signingKey = mSigningKey->text().trimmed();
+  if (mMessage->isEnabled()) options.tagMessage = mMessage->text().trimmed();
+  options.squashMessage = mSquashMessage->text().trimmed();
+  options.mergeMessage = mMergeMessage->text().trimmed();
+  options.updateMessage = mUpdateMessage->text().trimmed();
+  options.keepWorktree = mKeepWorktree->isChecked();
+  options.skipHooks = mSkipHooks->isChecked();
   if (mStartPoint->isEnabled()) {
     int index = mStartPoint->currentIndex();
     options.startPoint = index >= 0 && mStartPoint->currentText() == mStartPoint->itemText(index)
         ? mStartPoint->itemData(index).toString() : mStartPoint->currentText().trimmed();
   }
   QString op = mOperation->currentData().toString();
+  if (op == "finish") {
+    const auto error = git::GitFlow::finishOptionsError(options);
+    if (!error.isEmpty()) { mStatus->setText(error); return; }
+  }
   auto args = git::GitFlow::operationArguments(mTopic->currentData().toString(), op,
                                                mName->currentText().trimmed(), options);
   if (args.isEmpty()) {
@@ -324,6 +446,8 @@ void GitFlowDialog::execute() {
         : op == "abort" ? tr("Abort the pending Git Flow finish?")
                          : tr("Finish %1 %2 by merging it into its configured parent branch(es)?")
                                .arg(mTopic->currentData().toString(), mName->currentText().trimmed());
+    if (op == "finish" && !options.keep) question += '\n' + tr("The local topic branch will be deleted after finishing.");
+    if (op == "finish" && options.skipHooks) question += '\n' + tr("Commit hooks will be skipped.");
     if (QMessageBox::question(this, tr("Git Flow"), question) != QMessageBox::Yes)
       return;
   }
