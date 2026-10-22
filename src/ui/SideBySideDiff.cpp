@@ -150,6 +150,14 @@ void SideBySideDiff::setRevertEnabled(bool enabled) {
   updateRevertButtons();
 }
 
+void SideBySideDiff::setBlockTransfer(BlockTransfer mode, bool enabled,
+                                     const QString &disabledReason) {
+  mTransferMode = mode;
+  mTransferEnabled = enabled;
+  mTransferDisabledReason = disabledReason;
+  updateRevertButtons();
+}
+
 void SideBySideDiff::resizeEvent(QResizeEvent *event) {
   QWidget::resizeEvent(event);
   QTimer::singleShot(0, this, [this] { updateRevertButtons(); });
@@ -158,6 +166,38 @@ void SideBySideDiff::resizeEvent(QResizeEvent *event) {
 void SideBySideDiff::updateRevertButtons() {
   // Allocate only viewport controls, not a widget for every change in a large
   // file. Reuse them while scrolling; each button keeps its current block ID.
+  int transfers = 0;
+  if (mTransferMode != NoTransfer && !mSyncingScroll) {
+    for (int i = 0; i < mBlocks.size(); ++i) {
+      const auto &block = mBlocks[i];
+      const int row = displayRowAt(1, block.row);
+      const qreal top = mNew->rowY(row) + mNew->viewport()->y();
+      const qreal bottom = mNew->rowY(row + block.newCount) + mNew->viewport()->y();
+      if (bottom < 0 || top > mConnections->height() - 18) continue;
+      if (transfers == mTransferButtons.size()) {
+        auto button = new QToolButton(mConnections);
+        button->setAutoRaise(true);
+        button->setFixedSize(18, 18);
+        connect(button, &QToolButton::clicked, this, [this, button] {
+          emit transferBlockRequested(button->property("changeBlock").toInt());
+        });
+        mTransferButtons << button;
+      }
+      const bool stage = mTransferMode == StageToIndex;
+      auto button = mTransferButtons[transfers++];
+      button->setObjectName(stage ? "StageDiffBlock" : "UnstageDiffBlock");
+      button->setText(QString::fromUtf8(stage ? "‹" : "›"));
+      const auto description = stage ? tr("Stage this block from Working Tree into Index")
+                                     : tr("Unstage this block; restore Index from HEAD");
+      button->setAccessibleName(stage ? tr("Stage change block") : tr("Unstage change block"));
+      button->setToolTip(mTransferEnabled ? description : description + "\n" + mTransferDisabledReason);
+      button->setEnabled(mTransferEnabled);
+      button->setProperty("changeBlock", i);
+      button->move(2, qMax(0, int(top)));
+      button->show();
+    }
+  }
+  for (int i = transfers; i < mTransferButtons.size(); ++i) mTransferButtons[i]->hide();
   int used = 0;
   if (mRevertEnabled && !mSyncingScroll) {
     for (int i = 0; i < mBlocks.size(); ++i) {
@@ -216,6 +256,7 @@ void SideBySideDiff::setPatch(const git::Patch &patch) {
           QList<QPair<int, QString>> deleted, added;
           while (l < patch.lineCount(h)) {
             char kind = patch.lineOrigin(h, l);
+            if (kind == '<' || kind == '>' || kind == '=') { ++l; continue; }
             if (kind != '-' && kind != '+') break;
             if (kind == '-') deleted << qMakePair(patch.lineNumber(h, l, git::Diff::OldFile), text(patch.lineContent(h, l)));
             else added << qMakePair(patch.lineNumber(h, l), text(patch.lineContent(h, l)));

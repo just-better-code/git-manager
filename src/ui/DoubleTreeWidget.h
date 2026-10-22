@@ -14,6 +14,7 @@
 #include "DetailView.h"
 #include "git/Index.h"
 #include "git/Patch.h"
+#include "git/IndexEditorState.h"
 #include <QModelIndexList>
 #include "conf/Settings.h"
 
@@ -40,6 +41,7 @@ class DoubleTreeWidget : public ContentWidget {
 
 public:
   DoubleTreeWidget(const git::Repository &repo, QWidget *parent = nullptr);
+  ~DoubleTreeWidget() override;
   QModelIndex selectedIndex() const override;
   QList<QModelIndex> selectedIndices() const;
   QString selectedFile() const override;
@@ -84,6 +86,10 @@ private:
   void toggleCollapseUnstagedFiles();
   QAction *setupAppearanceAction(const char *name, Setting::Id id,
                                  bool defaultValue = false);
+  void resetBlockTransfer();
+  void prepareBlockTransfer(const git::Patch &display, bool stage);
+  void transferBlock(int block);
+  void updateBlockTransferAvailability();
 
   DiffTreeModel *mDiffTreeModel{nullptr};
   TreeView *stagedFiles{nullptr};
@@ -135,6 +141,11 @@ private:
   QLabel *mDiffTitle{nullptr};
   git::Patch mWorkdirPatch;
   QByteArray mWorkdirSnapshot;
+  git::IndexEditorSnapshot mBlockSnapshot;
+  git::IndexEditorState::BlockAction mBlockAction = git::IndexEditorState::StageBlock;
+  quint64 mBlockGeneration = 0;
+  bool mBlockCandidate = false, mBlockReady = false, mBlockBusy = false;
+  QString mBlockDisabledReason;
   QLabel *mInventoryNotice{nullptr};
   quint64 mInventoryGeneration = 0;
   int mRequestedView = 2;

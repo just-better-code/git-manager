@@ -28,6 +28,7 @@ add_library(
   Tag.cpp
   TagRef.cpp
   Tree.cpp
+  UndoLastCommit.cpp
   WorkingTreeFiles.cpp)
 
 if(USE_SYSTEM_LIBGIT2)

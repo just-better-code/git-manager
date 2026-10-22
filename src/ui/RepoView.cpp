@@ -24,6 +24,7 @@
 #include "SearchField.h"
 #include "DoubleTreeWidget.h"
 #include "IndexEditorDialog.h"
+#include "git/UndoLastCommit.h"
 #include "ToolBar.h"
 #include "Debug.h"
 #include "app/Application.h"
@@ -632,6 +633,80 @@ void RepoView::openIndexEditor(const QString &selectedPath) {
   dialog->setAttribute(Qt::WA_DeleteOnClose);
   connect(dialog, &IndexEditorDialog::fileSaved, this, [this] { refresh(); });
   dialog->show();
+}
+
+void RepoView::undoLastCommit() {
+  if (mUndoLastCommitBusy || mRepo.isBare() || (mWatcher && mWatcher->isRunning()))
+    return;
+  mUndoLastCommitBusy = true;
+  const auto workdir = mRepo.workdir().path();
+  auto inspected = new QFutureWatcher<git::UndoLastCommitResult>(this);
+  connect(inspected, &QFutureWatcher<git::UndoLastCommitResult>::finished,
+          this, [this, inspected] {
+    const auto result = inspected->result();
+    inspected->deleteLater();
+    if (!result.ok()) {
+      mUndoLastCommitBusy = false;
+      auto message = new QMessageBox(QMessageBox::Warning, tr("Undo Last Commit"),
+                                    result.error, QMessageBox::Ok, this);
+      message->setAttribute(Qt::WA_DeleteOnClose);
+      message->open();
+      return;
+    }
+    const auto snapshot = result.snapshot;
+    const auto target = snapshot.parent.isEmpty()
+        ? tr("The branch will have no commits after this operation.")
+        : snapshot.merge
+            ? tr("This is a merge commit. The branch will return to its first parent, %1.")
+                  .arg(QString::fromLatin1(snapshot.parent.left(12)))
+            : tr("The branch will return to %1.").arg(QString::fromLatin1(snapshot.parent.left(12)));
+    auto confirm = new QMessageBox(QMessageBox::Warning, tr("Undo Last Commit"),
+        tr("Remove the last local commit from %1?\n\n%2")
+            .arg(snapshot.branch.mid(11), snapshot.summary), QMessageBox::Cancel, this);
+    confirm->setObjectName("UndoLastCommitConfirmation");
+    confirm->setAttribute(Qt::WA_DeleteOnClose);
+    confirm->setInformativeText(target + "\n\n" +
+        tr("The index will be reset to the new HEAD, clearing current staging. "
+           "Working files and untracked files will keep their exact current content. "
+           "The removed commit's content will be compared with those working files. "
+           "Any current staging will be kept in a separate recovery backup. "
+           "No remote will be changed."));
+    auto undo = confirm->addButton(tr("Undo Last Commit"), QMessageBox::AcceptRole);
+    undo->setObjectName("ConfirmUndoLastCommit");
+    confirm->setDefaultButton(QMessageBox::Cancel);
+    connect(confirm, &QMessageBox::finished, this, [this, confirm, undo, snapshot] {
+      if (confirm->clickedButton() != undo) {
+        mUndoLastCommitBusy = false;
+        return;
+      }
+      auto applied = new QFutureWatcher<git::UndoLastCommitResult>(this);
+      connect(applied, &QFutureWatcher<git::UndoLastCommitResult>::finished,
+              this, [this, applied] {
+        const auto result = applied->result();
+        applied->deleteLater();
+        mUndoLastCommitBusy = false;
+        refresh();
+        if (!result.ok()) {
+          auto message = new QMessageBox(QMessageBox::Warning, tr("Undo Last Commit"),
+                                        result.error, QMessageBox::Ok, this);
+          message->setAttribute(Qt::WA_DeleteOnClose);
+          message->open();
+        } else if (!result.recoveryPath.isEmpty()) {
+          auto message = new QMessageBox(QMessageBox::Information, tr("Undo Last Commit"),
+              tr("The commit was removed and staging was cleared. Working files were unchanged. "
+                 "A backup keeps your previous staged content; see Details for its location."),
+              QMessageBox::Ok, this);
+          message->setObjectName("UndoLastCommitStagingBackup");
+          message->setDetailedText(result.recoveryPath);
+          message->setAttribute(Qt::WA_DeleteOnClose);
+          message->open();
+        }
+      });
+      applied->setFuture(QtConcurrent::run([snapshot] { return git::UndoLastCommit::apply(snapshot); }));
+    });
+    confirm->open();
+  });
+  inspected->setFuture(QtConcurrent::run([workdir] { return git::UndoLastCommit::inspect(workdir); }));
 }
 
 void RepoView::clean(const QStringList &untracked) {

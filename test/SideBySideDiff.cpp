@@ -2,6 +2,7 @@
 #include "Test.h"
 #include "ui/SideBySideDiff.h"
 #include "ui/DiffEditor.h"
+#include "git/IndexEditorState.h"
 #include <QPlainTextEdit>
 #include <QFile>
 #include <QScrollBar>
@@ -17,6 +18,48 @@
 class TestSideBySideDiff : public QObject {
   Q_OBJECT
 private slots:
+  void blockTransfersUseLogicalBlocksAndKeepDisabledReasons() {
+    SideBySideDiff view;
+    view.resize(1000, 400);
+    view.setPatch(git::Patch::fromBuffers("old\ncontext\n", "new\nextra\ncontext\n",
+                                         "transfer.txt", "transfer.txt", -1));
+    view.setBlockTransfer(SideBySideDiff::StageToIndex);
+    view.setRevertEnabled(true);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    QCOMPARE(view.changeCount(), 1);
+    auto button = view.findChild<QToolButton *>("StageDiffBlock");
+    QVERIFY(button && button->isVisible() && button->isEnabled());
+    QCOMPARE(button->property("changeBlock").toInt(), 0);
+    QSignalSpy requested(&view, &SideBySideDiff::transferBlockRequested);
+    QTest::mouseClick(button, Qt::LeftButton);
+    QCOMPARE(requested.size(), 1);
+    QCOMPARE(requested.first().first().toInt(), 0);
+    QVERIFY(view.findChild<QToolButton *>("RevertDiffBlock")->isVisible());
+    view.setBlockTransfer(SideBySideDiff::UnstageFromIndex, false, "Turn off Ignore WS");
+    QCOMPARE(button->objectName(), QString("UnstageDiffBlock"));
+    QVERIFY(button->isVisible() && !button->isEnabled());
+    QVERIFY(button->toolTip().contains("Ignore WS"));
+    QVERIFY(button->accessibleName().contains("Unstage"));
+    view.setBlockTransfer(SideBySideDiff::NoTransfer);
+    QVERIFY(!button->isVisible());
+  }
+  void eofAnnotationsStayInOneLogicalBlock_data() {
+    QTest::addColumn<QByteArray>("before");
+    QTest::addColumn<QByteArray>("after");
+    QTest::newRow("old EOF missing") << QByteArray("old") << QByteArray("new\n");
+    QTest::newRow("new EOF missing") << QByteArray("old\n") << QByteArray("new");
+    QTest::newRow("both EOF missing") << QByteArray("old") << QByteArray("new");
+    QTest::newRow("newline only") << QByteArray("old") << QByteArray("old\n");
+  }
+  void eofAnnotationsStayInOneLogicalBlock() {
+    QFETCH(QByteArray, before);
+    QFETCH(QByteArray, after);
+    SideBySideDiff view;
+    view.setPatch(git::Patch::fromBuffers(before, after, "eof.txt", "eof.txt", -1));
+    QCOMPARE(view.changeCount(), 1);
+    QCOMPARE(git::IndexEditorState::blocks(before, after).size(), 1);
+  }
   void offscreenReplacementDoesNotPaintPastItsNativeEnd_data() {
     QTest::addColumn<bool>("removed");
     QTest::newRow("insertion") << false;

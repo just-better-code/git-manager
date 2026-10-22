@@ -19,6 +19,9 @@ public:
   void setPatch(const git::Patch &patch);
   void setMessage(const QString &message);
   void setRevertEnabled(bool enabled);
+  enum BlockTransfer { NoTransfer, StageToIndex, UnstageFromIndex };
+  void setBlockTransfer(BlockTransfer mode, bool enabled = true,
+                        const QString &disabledReason = QString());
   void setHighlightWords(bool enabled) { mHighlightWords = enabled; }
   void setContextLines(int lines) { mContextLines = lines; }
   void navigateChange(bool previous = false);
@@ -26,6 +29,7 @@ public:
   int changeCount() const { return mBlocks.size(); }
 signals:
   void revertBlockRequested(int block);
+  void transferBlockRequested(int block);
 protected:
   void resizeEvent(QResizeEvent *event) override;
 private:
@@ -48,6 +52,10 @@ private:
   DiffEditor *mNew;
   QWidget *mConnections = nullptr;
   QList<QToolButton *> mRevertButtons;
+  QList<QToolButton *> mTransferButtons;
+  BlockTransfer mTransferMode = NoTransfer;
+  bool mTransferEnabled = false;
+  QString mTransferDisabledReason;
   bool mRevertEnabled = false;
   QList<Row> mRows;
   QList<Change> mBlocks;

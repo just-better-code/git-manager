@@ -87,6 +87,9 @@ static Hotkey cloneHotkey = HotkeyManager::registerHotkey(
 static Hotkey initHotkey = HotkeyManager::registerHotkey(
     "Ctrl+Alt+N", "file/init", "File/Initialize New Repository");
 
+static Hotkey undoLastCommitHotkey = HotkeyManager::registerHotkey(
+    "Ctrl+Alt+R", "local/undoLastCommit", "Local/Undo Last Commit");
+
 static Hotkey openHotkey = HotkeyManager::registerHotkey(
     QKeySequence::Open, "file/open", "File/Open Repository");
 
@@ -606,6 +609,14 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   amendCommitHotkey.use(mAmendCommit);
   connect(mAmendCommit, &QAction::triggered, [this] { view()->amendCommit(); });
 
+  mUndoLastCommit = new QAction(tr("Undo Last Commit…"), this);
+  mUndoLastCommit->setObjectName("command.undoLastCommit");
+  undoLastCommitHotkey.use(mUndoLastCommit);
+  window()->addAction(mUndoLastCommit);
+  connect(mUndoLastCommit, &QAction::triggered, this, [this] {
+    if (auto current = view()) current->undoLastCommit();
+  });
+
   repository->addSeparator();
 
   QMenu *lfs = repository->addMenu(tr("Git LFS"));
@@ -649,6 +660,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     if (!local->isEmpty()) local->addSeparator();
     local->addAction(mCommit);
     local->addAction(mAmendCommit);
+    local->addAction(mUndoLastCommit);
     if (files) {
       local->addSeparator();
       take("file.discard");
@@ -1234,6 +1246,7 @@ void MenuBar::updateRepository() {
   mUnstageAll->setEnabled(view && view->isUnstageEnabled());
   mIndexEditor->setEnabled(view && !view->repo().isBare());
   mAmendCommit->setEnabled(view);
+  mUndoLastCommit->setEnabled(view && !view->repo().isBare() && view->repo().head().isValid());
 
   bool lfs = view && view->repo().lfsIsInitialized();
   mLfsUnlock->setEnabled(lfs);
