@@ -110,10 +110,12 @@ private:
   QAction *mFetch;
   QAction *mFetchAll;
   QAction *mFetchFrom;
+  QAction *mFetchMore;
   QAction *mPull;
   QAction *mPullFrom;
   QAction *mPush;
   QAction *mPushTo;
+  QAction *mSynchronize;
 
   // Branch
   QAction *mConfigureBranches;
@@ -137,6 +139,7 @@ private:
   QAction *mShowStashes;
   QAction *mStash;
   QAction *mStashPop;
+  QAction *mStashApply;
 
   // History
   QAction *mPrev;

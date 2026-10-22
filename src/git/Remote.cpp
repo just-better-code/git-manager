@@ -16,6 +16,7 @@
 #include "git2/buffer.h"
 #include "git2/clone.h"
 #include "git2/remote.h"
+#include "git2/version.h"
 #include "git2/signature.h"
 #include "git2/sys/errors.h"
 #include <libssh2.h>
@@ -534,8 +535,28 @@ void Remote::setUrl(const QString &url) {
   git_remote_set_url(repo, git_remote_name(d.data()), url.toUtf8());
 }
 
-Result Remote::fetch(Callbacks *callbacks, bool tags, bool prune) {
+bool Remote::supportsFetchDepth() {
+#if LIBGIT2_VERSION_MAJOR > 1 || (LIBGIT2_VERSION_MAJOR == 1 && LIBGIT2_VERSION_MINOR >= 9)
+  return true;
+#else
+  return false;
+#endif
+}
+
+bool Remote::isShallow() const {
+  return isValid() && git_repository_is_shallow(git_remote_owner(d.data())) == 1;
+}
+
+Result Remote::fetch(Callbacks *callbacks, bool tags, bool prune, int depth) {
   git_fetch_options opts = GIT_FETCH_OPTIONS_INIT;
+#if LIBGIT2_VERSION_MAJOR > 1 || (LIBGIT2_VERSION_MAJOR == 1 && LIBGIT2_VERSION_MINOR >= 9)
+  opts.depth = depth;
+#else
+  if (depth) {
+    git_error_set_str(GIT_ERROR_NET, "This libgit2 version does not support shallow fetch.");
+    return GIT_ENOTSUPPORTED;
+  }
+#endif
 #ifndef USE_SYSTEM_LIBGIT2
   opts.callbacks.connected = &Remote::Callbacks::connected;
   opts.callbacks.about_to_disconnect = &Remote::Callbacks::about_to_disconnect;

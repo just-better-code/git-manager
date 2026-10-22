@@ -12,6 +12,7 @@
 #include "MainWindow.h"
 #include "qtsupport.h"
 #include "RepoView.h"
+#include "RemoteActions.h"
 #include "GitFlowDialog.h"
 #include "MenuBar.h"
 #include "Icons.h"
@@ -48,7 +49,7 @@
 namespace {
 
 QStringList defaultCommands() {
-  return {"pull", "fetch", "push", "separator", "commit", "separator", "stage", "unstage",
+  return {"pull", "sync", "push", "separator", "commit", "separator", "stage", "unstage",
           "separator", "stash", "applyStash", "separator", "perspective", "gitFlow", "merge",
           "rebase", "spacer", "search"};
 }
@@ -1051,14 +1052,30 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   mCommands.insert("stage", mStageAction);
   mCommands.insert("unstage", mUnstageAction);
   mCommands.insert("commit", mCommitAction);
+  const RemoteActions::Provider provider = [this] { return currentView(); };
+  mCommandMenus.insert("pull", RemoteActions::pullMenu(this, provider));
+  mCommandMenus.insert("sync", RemoteActions::syncMenu(this, provider));
+  mCommandMenus.insert("applyStash", RemoteActions::applyStashMenu(this, provider));
+  if (auto apply = mCommands.value("applyStash")) apply->setProperty("toolbarLabel", tr("Apply"));
+  if (auto sync = mCommands.value("sync")) {
+    sync->setProperty("toolbarLabel", tr("Sync"));
+    const auto updateHint = [sync] {
+      sync->setToolTip(RemoteActions::pushFirst() ? tr("Synchronize: Push, then Pull")
+                                                 : tr("Synchronize: Pull, then Push"));
+    };
+    updateHint();
+    for (auto choice : mCommandMenus.value("sync")->actions())
+      connect(choice, &QAction::triggered, this, updateHint);
+  }
   const QMap<QString, QString> icons{
       {"fetch", "cloud-download"}, {"fetchAll", "cloud-download"},
       {"pull", "arrow-down-to-line"}, {"push", "cloud-upload"},
+      {"sync", "refresh-cw"}, {"fetchMore", "cloud-download"},
       {"commit", "git-commit-horizontal"}, {"amend", "git-commit-vertical"},
       {"stage", "plus"}, {"stageAll", "plus"},
       {"indexEditor", "git-compare-arrows"},
       {"unstage", "minus"}, {"unstageAll", "minus"},
-      {"stash", "archive"}, {"applyStash", "archive-restore"},
+      {"stash", "archive"}, {"applyStash", "archive-restore"}, {"popStash", "archive-restore"},
       {"refresh", "refresh-cw"}, {"merge", "git-merge"},
       {"rebase", "git-compare-arrows"}, {"gitFlow", "git-branch"},
       {"checkout", "git-pull-request-arrow"}, {"newBranch", "git-branch"},
@@ -1075,6 +1092,11 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   if (settings.value("toolbar/configVersion", 0).toInt() < 2 && !commands.contains("search")) {
     if (!commands.contains("spacer")) commands << "spacer";
     commands << "search";
+  }
+  if (settings.value("toolbar/configVersion", 0).toInt() < 3) {
+    auto legacyDefaults = defaultCommands();
+    legacyDefaults.replace(legacyDefaults.indexOf("sync"), "fetch");
+    if (commands == legacyDefaults) commands = defaultCommands();
   }
   applyCommands(commands, settings.value("toolbar/textBelowIcons", true).toBool());
 }
@@ -1099,6 +1121,19 @@ void ToolBar::applyCommands(const QStringList &ids, bool textBelowIcons) {
       mCommandIds << id;
     } else if (mCommands.contains(id) && !mCommandIds.contains(id)) {
       addAction(mCommands.value(id));
+      if (auto button = qobject_cast<QToolButton *>(widgetForAction(mCommands.value(id)))) {
+        const auto label = mCommands.value(id)->property("toolbarLabel");
+        if (label.isValid() && (id == "sync" || id == "applyStash")) {
+          button->setText(label.toString());
+          connect(mCommands.value(id), &QAction::changed, button, [button, label] {
+            button->setText(label.toString());
+          });
+        }
+        if (auto menu = mCommandMenus.value(id)) {
+          button->setMenu(menu);
+          button->setPopupMode(QToolButton::MenuButtonPopup);
+        }
+      }
       if (id == "gitFlow") {
         if (auto button = qobject_cast<QToolButton *>(widgetForAction(mFlowAction)))
           button->setPopupMode(QToolButton::MenuButtonPopup);
@@ -1112,7 +1147,7 @@ void ToolBar::applyCommands(const QStringList &ids, bool textBelowIcons) {
     mGeneratedActions << addWidget(space);
   }
   if (!mCommandIds.contains("search")) mSearchField->clear();
-  QSettings().setValue("toolbar/configVersion", 2);
+  QSettings().setValue("toolbar/configVersion", 3);
   QSettings().setValue("toolbar/commands", mCommandIds);
   QSettings().setValue("toolbar/textBelowIcons", textBelowIcons);
 }

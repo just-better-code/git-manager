@@ -93,6 +93,7 @@ private:
   QAction *mPerspectiveAction;
   QAction *mSearchAction;
   QMap<QString, QAction *> mCommands;
+  QMap<QString, QMenu *> mCommandMenus;
   QStringList mCommandIds;
   QList<QAction *> mGeneratedActions;
 

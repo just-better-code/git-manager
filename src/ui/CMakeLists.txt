@@ -43,6 +43,7 @@ add_library(
   ReferenceWidget.cpp
   RepoView.cpp
   RemoteCallbacks.cpp
+  RemoteActions.cpp
   SearchField.cpp
   SideBar.cpp
   SideBySideDiff.cpp
