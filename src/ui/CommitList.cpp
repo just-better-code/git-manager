@@ -102,10 +102,11 @@ public:
     connect(&mReset, &QFutureWatcher<ResetResult>::finished, [this] {
       ResetResult result = mReset.result();
       bool emitStatusFinished = result.emitStatusFinished;
+      const auto currentStatus = status();
+      const bool dirty = currentStatus.isValid() && currentStatus.count() > 0;
       applyResetResult(std::move(result));
       if (emitStatusFinished)
-        emit statusFinished(!mRows.isEmpty() &&
-                            !mRows.first().commit.isValid());
+        emit statusFinished(dirty);
     });
 
     resetSettings();
@@ -251,8 +252,8 @@ public:
         if (!status)
           return QVariant();
 
-        return mStatus.isFinished() ? tr("Uncommitted changes")
-                                    : tr("Checking for uncommitted changes");
+        return !mStatus.isFinished() ? tr("Checking for uncommitted changes")
+            : this->status().isValid() ? tr("Uncommitted changes") : tr("Working Tree — clean");
 
       case Qt::FontRole: {
         if (!status)
@@ -576,7 +577,7 @@ private:
     // Update status row.
     bool head = (!ctx.ref.isValid() || ctx.ref.isHead());
     bool valid = (!ctx.statusCheckFinished || ctx.statusDiff.isValid());
-    if (ctx.showCleanStatus && head && valid && ctx.pathspec.isEmpty()) {
+    if (head && (ctx.showCleanStatus || valid) && ctx.pathspec.isEmpty()) {
       QVector<Column> row;
       if (ctx.graphVisible && ctx.ref.isValid() && ctx.statusCheckFinished) {
         row.append({Segment(Bottom, kTaintedColor), Segment(Dot, QColor())});

@@ -13,6 +13,7 @@
 #include "git/Repository.h"
 #include <QObject>
 #include <QTimer>
+#include <QFileSystemWatcher>
 
 class RepositoryWatcher : public QObject {
 public:
@@ -29,7 +30,15 @@ protected:
   void scheduleNotification();
 
 private:
+  void updateGitWatches();
+  QByteArray gitFingerprint() const;
+  git::Repository mRepo;
   QTimer mTimer;
+  QTimer mGitTimer;
+  QFileSystemWatcher mGitWatcher;
+  QStringList mGitFiles;
+  QString mCommonDir;
+  QByteArray mGitFingerprint;
 };
 
 #endif

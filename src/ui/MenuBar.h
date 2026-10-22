@@ -98,6 +98,7 @@ private:
   QAction *mConfigureRepository;
   QAction *mStageAll;
   QAction *mUnstageAll;
+  QAction *mIndexEditor;
   QAction *mCommit;
   QAction *mAmendCommit;
   QAction *mLfsUnlock;

@@ -1023,6 +1023,7 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
       {"pull", "arrow-down-to-line"}, {"push", "cloud-upload"},
       {"commit", "git-commit-horizontal"}, {"amend", "git-commit-vertical"},
       {"stage", "plus"}, {"stageAll", "plus"},
+      {"indexEditor", "git-compare-arrows"},
       {"unstage", "minus"}, {"unstageAll", "minus"},
       {"stash", "archive"}, {"applyStash", "archive-restore"},
       {"refresh", "refresh-cw"}, {"merge", "git-merge"},

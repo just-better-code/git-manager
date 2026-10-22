@@ -23,6 +23,7 @@
 #include "RemoteCallbacks.h"
 #include "SearchField.h"
 #include "DoubleTreeWidget.h"
+#include "IndexEditorDialog.h"
 #include "ToolBar.h"
 #include "Debug.h"
 #include "app/Application.h"
@@ -606,6 +607,27 @@ void RepoView::navigateChange(bool previous) {
 void RepoView::stageSelection(bool staged) {
   if (auto files = mDetails->findChild<DoubleTreeWidget *>())
     files->stageSelection(staged);
+}
+
+void RepoView::openIndexEditor(const QString &selectedPath) {
+  if (mRepo.isBare()) return;
+  QString path = selectedPath;
+  if (path.isEmpty()) {
+    const auto files = mDetails->findChild<DoubleTreeWidget *>();
+    const auto indexes = files ? files->selectedIndices() : QModelIndexList();
+    if (indexes.size() == 1) path = indexes.first().data(Qt::EditRole).toString();
+  }
+  if (path.isEmpty()) {
+    auto message = new QMessageBox(QMessageBox::Information, tr("Index Editor"),
+        tr("Select one working-tree file to edit its index content."), QMessageBox::Ok, this);
+    message->setAttribute(Qt::WA_DeleteOnClose);
+    message->open();
+    return;
+  }
+  auto dialog = new IndexEditorDialog(mRepo, path, this);
+  dialog->setAttribute(Qt::WA_DeleteOnClose);
+  connect(dialog, &IndexEditorDialog::fileSaved, this, [this] { refresh(); });
+  dialog->show();
 }
 
 void RepoView::clean(const QStringList &untracked) {

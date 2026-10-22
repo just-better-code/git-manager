@@ -97,6 +97,14 @@ FileContextMenu::FileContextMenu(RepoView *view, const QStringList &files,
   git::Diff diff = view->diff();
   git::Repository repo = view->repo();
 
+  if (view->commits().isEmpty() && files.size() == 1 && !repo.isBare() &&
+      !QFileInfo(repo.workdir().filePath(files.first())).isDir()) {
+    auto editor = addAction(tr("Index Editor…"), this, [view, path = files.first()] {
+      view->openIndexEditor(path);
+    });
+    editor->setObjectName("file.indexEditor");
+  }
+
   if (view->commits().isEmpty()) addIndexFlagsActions(files);
   const bool supplemental = std::any_of(files.begin(), files.end(), [&diff](const auto &file) {
     if (!diff.isValid()) return true;
