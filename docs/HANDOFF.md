@@ -2,6 +2,10 @@
 
 Користувач відновив ціль після релізу Alpha 1. Загальна ціль активна й не завершена: користувач ще має особисто перевірити та схвалити реалізацію.
 
+Цільовий фінальний реліз гола — **0.3** (останнє уточнення користувача). Після revision 4 код наступного етапу зафіксований: `673a5bdc` groups/search, `a64b9782` Flow finish options/recovery, `f95311ad` selective/rename stash, `47d0af65` Index Editor navigation/overview. До наступного проміжного пакета залишаються прямі B013 External Tools та B014 branch-name space replacement, вони в роботі паралельно. Новий пакет поки не створений; останній перевірений — revision 4 нижче.
+
+Докази нового етапу: `/tmp/git-manager-revision5-build.log` — gittyup і цільові tests зібрані; RepositoryGroups 4 pass (`RepositoryGroups-final.log`), IndexEditorNavigation 5 pass + фінальний screenshot slot 3 pass (`IndexEditorNavigation.log`, `navigation-final.log`), FlowFinishOptions 9 pass решти сценаріїв + виправлений UI slot 3 pass (`FlowFinishOptions.log`, `FlowFinishOptions-final.log`), legacy GitFlow 14 pass (`GitFlow.log`), SelectiveStash 13 pass (`SelectiveStash-final.log`), Workspace 7 pass (`Workspace.log`). Усі назви журналів мають префікс `/tmp/git-manager-revision5-`. Початкові failures: Qt proxy drop використовував fixture coordinates -1/0 замість -1/-1; Flow UI підтверджував done(Yes) замість actual button click; native apply --index поверх unrelated partial dirty state не підтримується — roundtrip тепер у clean sibling зі збереженими exact assertions оригінальних bytes. Зміст stash/його index parent підтверджений до apply. Наявні заповнені Main/History, групи, Flow compact/advanced та фінальний navigation screenshot у `build/verification/revision5/` переглянуті. Повний CTest не повторювався.
+
 Початкова **Alpha 1** (`0.2.0-alpha.1`, Ubuntu `0.2.0~alpha.1`) зафіксована в `e242cae0`, дзеркальні scrollbars/номери та ширина назви diff — у `db56f9cc` (revision 1). Поточний завершений етап коду — **Ubuntu revision 4**, `0.2.0~alpha.1-4`. Нові репорти вести в [BACKLOG.md](BACKLOG.md), не перериваючи поточний етап; користувач дозволив делегування, збірки координуються централізовано.
 
 ## Зафіксований стан
