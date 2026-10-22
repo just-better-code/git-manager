@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
 #include "git/IndexEditorState.h"
+#include "git/Patch.h"
 #include <QProcess>
 #include <QFile>
 
@@ -33,6 +34,201 @@ class TestIndexEditorState : public QObject {
     return path;
   }
 private slots:
+  void blockStageAndUnstagePreserveIndependentChanges_data() {
+    QTest::addColumn<QByteArray>("eol");
+    QTest::addColumn<QByteArray>("bom");
+    QTest::addColumn<QString>("kind");
+    QTest::addColumn<bool>("split");
+    QTest::newRow("replacement LF") << QByteArray("\n") << QByteArray() << QString("replace") << false;
+    QTest::newRow("insertion BOM CRLF split-index") << QByteArray("\r\n") << QByteArray::fromHex("efbbbf") << QString("insert") << true;
+    QTest::newRow("deletion CRLF") << QByteArray("\r\n") << QByteArray() << QString("delete") << false;
+  }
+  void blockStageAndUnstagePreserveIndependentChanges() {
+    QFETCH(QByteArray, eol);
+    QFETCH(QByteArray, bom);
+    QFETCH(QString, kind);
+    QFETCH(bool, split);
+    Test::ScratchRepository repo;
+    const auto path = repo->workdir().path();
+    const QString name("odd [1]\tline\n.txt");
+    const auto file = QDir(path).filePath(name);
+    const auto bytes = [&](const QByteArray &first, const QByteArray &middle, const QByteArray &last) {
+      return bom + first + eol + "anchor one" + eol + "anchor two" + eol + middle
+          + "anchor three" + eol + "anchor four" + eol + last;
+    };
+    const QByteArray oldMiddle = "old B" + eol;
+    const QByteArray changedMiddle = kind == "insert" ? "inserted" + eol + oldMiddle
+        : kind == "delete" ? QByteArray() : "working B" + eol;
+    const auto head = bytes("old A", oldMiddle, "old C");
+    const auto staged = bytes("staged A", oldMiddle, "old C");
+    const auto working = bytes("staged A", changedMiddle, "working C");
+    write(QDir(path).filePath(".gitattributes"), "*.txt -text\n");
+    write(file, head);
+    git(path, {"add", "."});
+    git(path, {"-c", "commit.gpgsign=false", "commit", "-m", "Block staging base"});
+    write(file, staged);
+    git(path, {"add", "--", name});
+    git(path, {"update-index", "--chmod=+x", "--", name});
+    write(file, working);
+    git(path, {"update-index", "--assume-unchanged", "--", name});
+    git(path, {"update-index", "--skip-worktree", "--", name});
+    if (split) git(path, {"update-index", "--split-index"});
+    const auto originalIndexBytes = read(repo->dir().filePath("index"));
+    auto result = git::IndexEditorState::load(path, name);
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QVERIFY2(result.snapshot.workingCleanError.isEmpty(), qPrintable(result.snapshot.workingCleanError));
+    QCOMPARE(read(result.snapshot.indexPath), originalIndexBytes);
+    QCOMPARE(result.snapshot.index, staged);
+    QCOMPARE(result.snapshot.workingClean, working);
+    QCOMPARE(git::IndexEditorState::blocks(result.snapshot.index, result.snapshot.workingClean).size(), 2);
+    // A later change to another entry must survive the selected-file transaction.
+    write(QDir(path).filePath("other.txt"), "newer independent staging\n");
+    git(path, {"add", "other.txt"});
+    result = git::IndexEditorState::applyBlock(result.snapshot, git::IndexEditorState::StageBlock, 0);
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QCOMPARE(git(path, {"show", ":" + name}), bytes("staged A", changedMiddle, "old C"));
+    QCOMPARE(read(file), working);
+    QCOMPARE(git(path, {"show", ":other.txt"}), QByteArray("newer independent staging\n"));
+    QVERIFY(git(path, {"ls-files", "--stage", "-v", "--", name}).startsWith("s 100755 "));
+    // Unstage operates on HEAD/index even if the working file changed since preview.
+    write(file, working + eol + "a newer external working edit");
+    result = git::IndexEditorState::applyBlock(result.snapshot, git::IndexEditorState::UnstageBlock, 0);
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    const auto expected = bytes("old A", changedMiddle, "old C");
+    QCOMPARE(git(path, {"show", ":" + name}), expected);
+    QCOMPARE(read(file), working + eol + "a newer external working edit");
+    QVERIFY(git(path, {"ls-files", "--stage", "-v", "--", name}).startsWith("s 100755 "));
+    git(path, {"-c", "commit.gpgsign=false", "commit", "-m", "Commit selected block only"});
+    QCOMPARE(git(path, {"show", "HEAD:" + name}), expected);
+    QCOMPARE(git(path, {"show", "HEAD:other.txt"}), QByteArray("newer independent staging\n"));
+    QCOMPARE(read(file), working + eol + "a newer external working edit");
+  }
+  void blockStagingHandlesEofAnnotationsAndEntryLifecycle() {
+    Test::ScratchRepository repo;
+    const auto path = repo->workdir().path();
+    const auto file = QDir(path).filePath("new.txt");
+    const QByteArray raw("new file without final newline");
+    write(file, raw);
+    auto result = git::IndexEditorState::load(path, "new.txt");
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    result = git::IndexEditorState::applyBlock(result.snapshot, git::IndexEditorState::StageBlock, 0);
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QCOMPARE(git(path, {"show", ":new.txt"}), raw);
+    result = git::IndexEditorState::applyBlock(result.snapshot, git::IndexEditorState::UnstageBlock, 0);
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QVERIFY(!result.snapshot.indexExists);
+    QVERIFY(result.snapshot.indexRecord.isEmpty());
+    QVERIFY(git(path, {"ls-files", "--stage", "--", "new.txt"}).isEmpty());
+    QCOMPARE(read(file), raw);
+    git(path, {"add", "new.txt"});
+    git(path, {"-c", "commit.gpgsign=false", "commit", "-m", "Existing file"});
+    write(file, "replacement with final newline\n");
+    result = git::IndexEditorState::load(path, "new.txt");
+    QVERIFY(result.ok());
+    const auto changes = git::IndexEditorState::blocks(result.snapshot.index, result.snapshot.workingClean);
+    QCOMPARE(changes.size(), 1);
+    QCOMPARE(changes.first().indexCount, 1);
+    QCOMPARE(changes.first().sourceCount, 1);
+    result = git::IndexEditorState::applyBlock(result.snapshot, git::IndexEditorState::StageBlock, 0);
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QCOMPARE(git(path, {"show", ":new.txt"}), QByteArray("replacement with final newline\n"));
+    result = git::IndexEditorState::applyBlock(result.snapshot, git::IndexEditorState::UnstageBlock, 0);
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QCOMPARE(git(path, {"show", ":new.txt"}), raw);
+    QCOMPARE(read(file), QByteArray("replacement with final newline\n"));
+    QVERIFY(QFile::remove(file));
+    result = git::IndexEditorState::load(path, "new.txt");
+    QVERIFY(result.ok());
+    result = git::IndexEditorState::applyBlock(result.snapshot, git::IndexEditorState::StageBlock, 0);
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QVERIFY(!result.snapshot.indexExists);
+    QVERIFY(git(path, {"ls-files", "--stage", "--", "new.txt"}).isEmpty());
+    QVERIFY(!QFile::exists(file));
+    result = git::IndexEditorState::applyBlock(result.snapshot, git::IndexEditorState::UnstageBlock, 0);
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QCOMPARE(git(path, {"show", ":new.txt"}), raw);
+    QVERIFY(!QFile::exists(file));
+  }
+  void blockStagingGuardsRawWorkingHeadIndexAndLock() {
+    Test::ScratchRepository repo;
+    const auto path = prepare(repo);
+    auto opened = git::IndexEditorState::load(path, "file.txt");
+    QVERIFY(opened.ok());
+    const auto initialIndex = read(opened.snapshot.indexPath);
+    const auto lock = opened.snapshot.indexPath + ".lock";
+    write(lock, "owned by another process");
+    QVERIFY(!git::IndexEditorState::applyBlock(opened.snapshot, git::IndexEditorState::StageBlock, 0).ok());
+    QCOMPARE(read(lock), QByteArray("owned by another process"));
+    QCOMPARE(read(opened.snapshot.indexPath), initialIndex);
+    QVERIFY(QFile::remove(lock));
+    write(QDir(path).filePath("file.txt"), "new external bytes");
+    auto result = git::IndexEditorState::applyBlock(opened.snapshot, git::IndexEditorState::StageBlock, 0);
+    QVERIFY(!result.ok());
+    QVERIFY(result.error.contains("working file changed"));
+    QCOMPARE(read(opened.snapshot.indexPath), initialIndex);
+    git(path, {"add", "file.txt"});
+    const auto externalIndex = read(opened.snapshot.indexPath);
+    result = git::IndexEditorState::applyBlock(opened.snapshot, git::IndexEditorState::StageBlock, 0);
+    QVERIFY(!result.ok());
+    QVERIFY(result.error.contains("index entry changed"));
+    QCOMPARE(read(opened.snapshot.indexPath), externalIndex);
+    write(QDir(path).filePath("file.txt"), "next working snapshot");
+    opened = git::IndexEditorState::load(path, "file.txt");
+    QVERIFY(opened.ok());
+    git(path, {"-c", "commit.gpgsign=false", "commit", "-m", "External HEAD change"});
+    result = git::IndexEditorState::applyBlock(opened.snapshot, git::IndexEditorState::StageBlock, 0);
+    QVERIFY(!result.ok());
+    QVERIFY(result.error.contains("HEAD changed"));
+    QCOMPARE(read(QDir(path).filePath("file.txt")), QByteArray("next working snapshot"));
+    write(QDir(path).filePath("file.txt"), QByteArray("binary\0bytes", 12));
+    opened = git::IndexEditorState::load(path, "file.txt");
+    QVERIFY(opened.ok());
+    result = git::IndexEditorState::applyBlock(opened.snapshot, git::IndexEditorState::StageBlock, 0);
+    QVERIFY(!result.ok());
+    QVERIFY(result.error.contains("text files"));
+    write(QDir(path).filePath("file.txt"), "ASCII content in a binary-marked file\n");
+    write(QDir(path).filePath(".gitattributes"), "file.txt -diff\n");
+    opened = git::IndexEditorState::load(path, "file.txt");
+    QVERIFY(opened.ok());
+    const auto binaryIndex = read(opened.snapshot.indexPath);
+    result = git::IndexEditorState::applyBlock(opened.snapshot, git::IndexEditorState::StageBlock, 0);
+    QVERIFY(!result.ok());
+    QVERIFY(result.error.contains("binary"));
+    QCOMPARE(read(opened.snapshot.indexPath), binaryIndex);
+    write(QDir(path).filePath(".gitattributes"), "file.txt diff=custom-binary\n");
+    git(path, {"config", "diff.custom-binary.binary", "true"});
+    result = git::IndexEditorState::applyBlock(opened.snapshot, git::IndexEditorState::UnstageBlock, 0);
+    QVERIFY(!result.ok());
+    QVERIFY(result.error.contains("binary"));
+    QCOMPARE(read(opened.snapshot.indexPath), binaryIndex);
+  }
+  void blockStagingCleansCrlfAndRejectsChangedFilters() {
+    Test::ScratchRepository repo;
+    const auto path = repo->workdir().path();
+    const auto file = QDir(path).filePath("file.txt");
+    const auto attrs = QDir(path).filePath(".gitattributes");
+    const QByteArray bom = QByteArray::fromHex("efbbbf");
+    write(attrs, "*.txt text eol=crlf\n");
+    write(file, bom + "old A\r\nanchor\r\nold B");
+    git(path, {"add", "."});
+    git(path, {"-c", "commit.gpgsign=false", "commit", "-m", "CRLF filter base"});
+    const auto before = git(path, {"show", ":file.txt"});
+    const auto raw = bom + "new A\r\nanchor\r\nnew B";
+    write(file, raw);
+    auto result = git::IndexEditorState::load(path, "file.txt");
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QCOMPARE(result.snapshot.workingClean, bom + "new A\nanchor\nnew B");
+    write(attrs, "*.txt -text\n");
+    auto rejected = git::IndexEditorState::applyBlock(result.snapshot, git::IndexEditorState::StageBlock, 0);
+    QVERIFY(!rejected.ok());
+    QVERIFY(rejected.error.contains("clean filters changed"));
+    QCOMPARE(git(path, {"show", ":file.txt"}), before);
+    write(attrs, "*.txt text eol=crlf\n");
+    result = git::IndexEditorState::applyBlock(result.snapshot, git::IndexEditorState::StageBlock, 0);
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QCOMPARE(git(path, {"show", ":file.txt"}), bom + "new A\nanchor\nold B");
+    QCOMPARE(read(file), raw);
+  }
   void independentIndexAndWorkingSavesCommitExactBytes() {
     Test::ScratchRepository repo;
     const auto path = prepare(repo);

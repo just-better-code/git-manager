@@ -101,6 +101,7 @@ private:
   QAction *mIndexEditor;
   QAction *mCommit;
   QAction *mAmendCommit;
+  QAction *mUndoLastCommit;
   QAction *mLfsUnlock;
   QAction *mLfsInitialize;
 

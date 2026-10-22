@@ -6,6 +6,8 @@
 
 Discover виключений за прямою вказівкою користувача. Локалізація також поза поточною ціллю; наповнення перекладів відкладене.
 
+Оновлення референсів 20:07–20:14: контекстна кнопка Git Flow (`200729`, `201158`), Apply зі списком stash (`200813`), порядок Sync (`200835`), Fetch dropdown (`200849`), граф і Select Branches у Rebase/Merge (`201001`, `201116`). Зафіксовано в B009–B011 [BACKLOG.md](BACKLOG.md); точна поведінка непідписаних команд зі скриншотів ще потребує перевірки.
+
 | Напрям | Реалізація | Залишок / перевірки |
 | --- | --- | --- |
 | Основна перспектива | Файли, зміни, журнал вертикально; без смуги деталей історичного коміту; screenshot заповненого репозиторію перевірений | Візуальне схвалення користувачем, тонке налаштування пропорцій |
@@ -13,21 +15,23 @@ Discover виключений за прямою вказівкою корист�
 | Репозиторії/гілки | Іконки й акцент активного репозиторію; дерево гілок за `/` з іконками типів Flow, наскрізний пошук, усі stash newest-first з OID-based preview/Apply/Pop/Drop; верхні вкладки та provider Remote приховані, expander постійного дерева прибрано | Групування репозиторіїв, пошук репозиторіїв, вибірковий stash і rename stash |
 | Іконки | Єдині монохромні Lucide SVG для toolbar/menu commands, welcome actions та cloud/error; колір поточної палітри | Решта upstream dialog icons і логотипи провайдерів ще збережені; оцінка користувачем |
 | Файли | Статуси, список/дерево, фільтр шляху, index разом/окремо, unchanged/ignored/unversioned/assume-unchanged/skip-worktree, підкаталоги й index flags | Rename source, вміст підмодулів, продуктивність на великих репозиторіях |
-| Diff | Side-by-side: окремі номери рядків, native syntax styles, word highlights, Ignore WS, локальне розгортання контексту 0/3/10/whole file, пошук прихованого тексту, криві між блоками; untracked-текст; для binary/conflicts — автоматичний Unified | Overview-смуги, staging блоків у центрі, візуальна перевірка rename, налаштування Unified, продуктивність великих файлів |
+| Diff | Side-by-side: окремі номери рядків, native syntax styles, word highlights, Ignore WS, локальне розгортання контексту 0/3/10/whole file, пошук прихованого тексту, криві між блоками; guarded Stage/Unstage та відкат окремого блока; untracked-текст; для binary/conflicts — автоматичний Unified | Overview-смуги, візуальна перевірка rename, налаштування Unified, продуктивність великих файлів |
 | Навігація | F6/Shift+F6, пошук side-by-side | Переходи у всіх режимах |
-| Staging/commit | Unified staging рядків/блоків, діалог Commit з amend та Commit & Push; Index Editor із незалежними editable Index/Working, перенесенням блоків і рядків, guarded saves | Окремі staged/local commit modes, Undo Last Commit, синхронізація прокрутки й overview у three-way Index Editor, операції видалення index entry |
+| Staging/commit | Unified staging рядків/блоків, side-by-side Stage/Unstage блоків, діалог Commit з amend та Commit & Push; Index Editor із незалежними editable Index/Working, перенесенням блоків і рядків, guarded saves; Undo Last Commit зі збереженням Working та staging backup | Окремі staged/local commit modes, синхронізація прокрутки й overview у three-way Index Editor, явні операції видалення index entry у редакторі; UI відновлення Undo backup |
 | Git Flow Full | Feature/release/hotfix start/finish/update; support від вибраного release-тега з custom prefix, publish/track; support залишається довготривалою гілкою без Finish за референсом | Додаткові finish-параметри, ширший набір merge-стратегій |
 | Git Flow Light | Одна основна гілка, feature, власний префікс, remote; round trip та інтеграція main у feature перевірені | Огляд UX користувачем |
 | Flow recovery | Journal-based Continue/Abort для finish/update, detached HEAD, збережені finish options; Full/Light × merge/rebase × continue/abort; linked worktree; release-тег після конфлікту без push | Повторні конфлікти на послідовних етапах finish, зовнішні редактори та hooks |
 | Flow remote | Publish/track і вибраний custom remote перевірені на локальному bare repository | Реальні SSH/HTTPS credentials і помилки мережі |
 | Remote | Upstream fetch/pull/push і налаштування | Synchronize, Fetch More, Set Depth, subtree |
-| Local | Окреме меню з selection-based Stage/Unstage, Index Editor, Ignore, index flags, native Discard/Remove та File Tools; Commit/Amend/Stash/Pop. Options перенесено в Edit, верхній Tools прибрано | Rename/move, fix line endings, розширений reset/Undo Last Commit, вибірковий stash та cleanup UX |
-| Branch | Upstream checkout/merge/rebase/cherry-pick/revert, branch/tag | Bisect, інтерактивне редагування/перестановка історії, tracking UX |
+| Local | Окреме меню з selection-based Stage/Unstage, Index Editor, Ignore, index flags, native Discard/Remove та File Tools; Commit/Amend/Undo Last Commit/Stash/Pop. Options перенесено в Edit, верхній Tools прибрано | Rename/move, fix line endings, інші режими reset, вибірковий stash та cleanup UX |
+| Branch | Upstream checkout/merge/rebase/cherry-pick/revert, branch/tag | Graph picker і Select Branches у Merge/Rebase, merge modes із нових референсів, bisect, інтерактивне редагування/перестановка історії, tracking UX |
 | Панелі | Окрема геометрія двох перспектив; 7 команд фокусу; Maximize/Restore View; F11; Reset Perspective; Output зберігає всі секції | Hide View, окреме вікно Output, додаткові perspectives, ручне схвалення UX |
-| Toolbar | Два списки команд, drag reorder, розділювачі/spacers, текст під іконками, reset; одна кнопка перспективи, конфігурований Search; міграція й збереження після повторного відкриття | Огляд діалогу та зручності користувачем |
+| Toolbar | Два списки команд, drag reorder, розділювачі/spacers, текст під іконками, reset; одна кнопка перспективи, конфігурований Search; міграція й збереження після повторного відкриття | Контекстна кнопка Git Flow, dropdown Apply/Sync/Fetch з нових референсів; огляд зручності користувачем |
 | Документація | Власний README, походження, development notes | Оновлювати після фактичних перевірок |
 
 Це перелік незавершеної роботи, а не заява про досягнення повного паритету.
+
+**Alpha 1 revision 3 (`0.2.0~alpha.1-3`)**: partial Stage/Unstage у центрі side-by-side, canonical snapshot і clean-filter guards, EOF block mapping та підтримка split index при читанні атрибутів. Local → Undo Last Commit має mixed reset semantics, Cancel, standalone backup старого staging та захист stale/locks/pending/published/detached/shallow; initial/merge/linked-worktree перевірені. Цільові перевірки: IndexEditorState 16 pass, UndoLastCommit 17, SideBySideDiff 34, Workspace 9; повний CTest не повторювався. Main/History і блокові контроли переглянуті. Нові побажання з референсів залишаються B009–B011.
 
 **Alpha 1 revision 2 (`0.2.0~alpha.1-2`)**: усі stash, OID-based preview/mutations, Local, Options у Edit, Compact Mode, persistent branches без expander, активація Detected Diff/Merge, credentials без зайвого modal, однорядковий shortcut `gm` у General. Виправлено колір і native endpoint довгих offscreen diff spans. Цільові перевірки: renderer 29 pass, Workspace 8, SettingsDialog 7, ExternalToolsDialog 5; повний CTest не повторювався. Переглянуто Main/History, Local, General, External Tools та точний сценарій overlay. `.deb` пройшов справжній запуск і simulated apt upgrade revision 1→2. Докази й залишки — у [HANDOFF.md](HANDOFF.md), історія репортів — у [BACKLOG.md](BACKLOG.md).
 

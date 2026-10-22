@@ -95,6 +95,7 @@ public:
   void navigateChange(bool previous = false);
   void stageSelection(bool staged);
   void openIndexEditor(const QString &path = QString());
+  void undoLastCommit();
 
   Repository *remoteRepo();
 
@@ -423,6 +424,7 @@ private:
   WorkspaceLayout mWorkspaceLayout = WorkingTreeLayout;
   bool mWorkspaceReady = false;
   bool mFocusCommitRequested = false;
+  bool mUndoLastCommitBusy = false;
   void saveWorkspaceState() const;
 
   LogEntry *mLogRoot;

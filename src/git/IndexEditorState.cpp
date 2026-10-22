@@ -10,7 +10,10 @@
 #include <QScopeGuard>
 #include <QTemporaryFile>
 #include "git2/filter.h"
+#include "git2/index.h"
 #include "git2/repository.h"
+#include "git2/sys/repository.h"
+#include "git2/sys/errors.h"
 #include "git2/errors.h"
 
 namespace {
@@ -92,6 +95,36 @@ QString checkIndex(const git::IndexEditorSnapshot &snapshot) {
     error = QObject::tr("This file's index entry changed outside Index Editor. Reload before saving; your draft is still open.");
   return error;
 }
+QString checkWorking(const git::IndexEditorSnapshot &snapshot) {
+  QByteArray bytes;
+  bool exists = false;
+  auto error = readWorking(snapshot, bytes, exists);
+  if (error.isEmpty() && (bytes != snapshot.working || exists != snapshot.workingExists))
+    error = QObject::tr("The working file changed. Refresh the comparison before staging this block.");
+  QByteArray cleaned;
+  if (error.isEmpty() && exists && !git::IndexEditorState::cleanWorking(snapshot.workdir, snapshot.path, bytes, cleaned, error))
+    return error;
+  if (error.isEmpty() && cleaned != snapshot.workingClean)
+    error = QObject::tr("This file's Git clean filters changed. Refresh the comparison before staging this block.");
+  return error;
+}
+QString checkTextDiff(const git::IndexEditorSnapshot &snapshot) {
+  QByteArray out;
+  auto error = run(snapshot.workdir, {"check-attr", "-z", "diff", "--", snapshot.path}, out);
+  if (!error.isEmpty()) return error;
+  const auto fields = out.split('\0');
+  if (fields.size() != 4 || fields[1] != "diff")
+    return QObject::tr("Unable to read this file's Git diff attributes.");
+  const auto driver = fields[2];
+  bool binary = driver == "unset";
+  if (!binary && driver != "set" && driver != "unspecified") {
+    error = run(snapshot.workdir, {"config", "--bool", "--get",
+        "diff." + QString::fromUtf8(driver) + ".binary"}, out, {}, {}, true);
+    if (!error.isEmpty()) return error;
+    binary = out.trimmed() == "true";
+  }
+  return binary ? QObject::tr("Partial staging is unavailable for files Git marks as binary.") : QString();
+}
 QList<QByteArray> lines(const QByteArray &bytes) {
   QList<QByteArray> result;
   int start = 0;
@@ -112,8 +145,26 @@ QList<git::IndexEditorState::Block> git::IndexEditorState::blocks(const QByteArr
   if (!patch.isValid() || patch.isBinary()) return result;
   for (int h = 0; h < patch.count(); ++h) {
     const auto header = patch.header_struct(h);
-    result << Block{header->old_start - (header->old_lines ? 1 : 0), header->old_lines,
-                     header->new_start - (header->new_lines ? 1 : 0), header->new_lines};
+    int oldRow = header->old_start - (header->old_lines ? 1 : 0);
+    int newRow = header->new_start - (header->new_lines ? 1 : 0);
+    Block block{-1, 0, -1, 0};
+    const auto flush = [&] {
+      if (block.indexStart >= 0) result << block;
+      block = {-1, 0, -1, 0};
+    };
+    for (int line = 0; line < patch.lineCount(h); ++line) {
+      const auto origin = patch.lineOrigin(h, line);
+      if (origin == '+' || origin == '-') {
+        if (block.indexStart < 0) block = {oldRow, 0, newRow, 0};
+        if (origin == '-') { ++oldRow; ++block.indexCount; }
+        else { ++newRow; ++block.sourceCount; }
+      } else if (origin == ' ') {
+        flush();
+        ++oldRow;
+        ++newRow;
+      }
+    }
+    flush();
   }
   return result;
 }
@@ -122,14 +173,47 @@ bool git::IndexEditorState::cleanWorking(const QString &workdir, const QString &
                                          const QByteArray &bytes, QByteArray &cleaned, QString &error) {
   git_repository *repo = nullptr;
   git_filter_list *filters = nullptr;
+  git_index *expandedIndex = nullptr;
+  QTemporaryFile expanded;
   git_buf buffer = GIT_BUF_INIT;
   const auto cleanup = qScopeGuard([&] {
     git_buf_dispose(&buffer);
     git_filter_list_free(filters);
+    git_index_free(expandedIndex);
     git_repository_free(repo);
+    if (!expanded.fileName().isEmpty()) QFile::remove(expanded.fileName() + ".lock");
   });
   int code = git_repository_open_ext(&repo, workdir.toUtf8(), GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr);
   if (!code) code = git_filter_list_load(&filters, repo, nullptr, path.toUtf8(), GIT_FILTER_TO_ODB, GIT_FILTER_DEFAULT);
+  const auto detail = code ? git_error_last() : nullptr;
+  if (detail && detail->klass == GIT_ERROR_INDEX &&
+      QByteArray(detail->message).contains("unsupported mandatory extension: 'link'")) {
+    // libgit2's attribute lookup reads the index even when attributes are in
+    // the worktree. Expand only a private copy for repositories using Git's
+    // split-index extension; leave the real index and shared index untouched.
+    QByteArray out;
+    error = run(workdir, {"rev-parse", "--path-format=absolute", "--git-path", "index"}, out);
+    if (!error.isEmpty()) return false;
+    QFile original(QString::fromUtf8(out).trimmed());
+    if (!original.open(QIODevice::ReadOnly)) { error = original.errorString(); return false; }
+    const auto indexBytes = original.readAll();
+    if (original.error() != QFileDevice::NoError) { error = original.errorString(); return false; }
+    expanded.setFileTemplate(QFileInfo(original).dir().filePath("git-manager-clean-index-XXXXXX"));
+    if (!expanded.open() || expanded.write(indexBytes) != indexBytes.size()) {
+      error = expanded.errorString();
+      return false;
+    }
+    const auto alternate = expanded.fileName();
+    expanded.close();
+    error = run(workdir, {"update-index", "--no-split-index"}, out, {}, alternate);
+    if (!error.isEmpty()) return false;
+    git_filter_list_free(filters);
+    filters = nullptr;
+    git_error_clear();
+    code = git_index_open(&expandedIndex, alternate.toUtf8());
+    if (!code) code = git_repository_set_index(repo, expandedIndex);
+    if (!code) code = git_filter_list_load(&filters, repo, nullptr, path.toUtf8(), GIT_FILTER_TO_ODB, GIT_FILTER_DEFAULT);
+  }
   if (!code && filters) code = git_filter_list_apply_to_buffer(&buffer, filters, bytes.constData(), bytes.size());
   if (code) {
     const auto detail = git_error_last();
@@ -229,13 +313,15 @@ git::IndexEditorResult git::IndexEditorState::load(const QString &workdir, const
         return result;
       }
       s.headExists = true;
-      if (!s.indexExists) s.mode = QString::fromLatin1(header[0]);
+      s.headMode = QString::fromLatin1(header[0]);
+      if (!s.indexExists) s.mode = s.headMode;
       error = run(s.workdir, {"cat-file", "blob", QString::fromLatin1(header[2])}, s.head);
       if (!error.isEmpty()) return result;
     }
   }
   error = readWorking(s, s.working, s.workingExists);
   if (!error.isEmpty()) return result;
+  if (s.workingExists) cleanWorking(s.workdir, s.path, s.working, s.workingClean, s.workingCleanError);
   if (!s.headExists && !s.indexExists && !s.workingExists) {
     error = QObject::tr("This file no longer exists in HEAD, the index or the working tree.");
     return result;
@@ -249,6 +335,12 @@ git::IndexEditorResult git::IndexEditorState::load(const QString &workdir, const
 
 git::IndexEditorResult git::IndexEditorState::saveIndex(const IndexEditorSnapshot &s,
                                                        const QByteArray &bytes) {
+  return saveIndexEntry(s, bytes, true, false);
+}
+
+git::IndexEditorResult git::IndexEditorState::saveIndexEntry(const IndexEditorSnapshot &s,
+                                                            const QByteArray &bytes, bool entryExists,
+                                                            bool guardWorking) {
   IndexEditorResult result{s, validatePath(s)};
   auto &error = result.error;
   if (!error.isEmpty()) return result;
@@ -262,6 +354,7 @@ git::IndexEditorResult git::IndexEditorState::saveIndex(const IndexEditorSnapsho
   const auto unlock = qScopeGuard([&lock] { lock.close(); lock.remove(); });
   error = checkHead(s);
   if (error.isEmpty()) error = checkIndex(s);
+  if (error.isEmpty() && guardWorking) error = checkWorking(s);
   if (!error.isEmpty()) return result;
   QTemporaryFile alternate(QFileInfo(s.indexPath).dir().filePath("git-manager-index-XXXXXX"));
   if (!alternate.open()) { error = alternate.errorString(); return result; }
@@ -283,14 +376,19 @@ git::IndexEditorResult git::IndexEditorState::saveIndex(const IndexEditorSnapsho
     error = run(s.workdir, {"read-tree", "--empty"}, out, {}, temporaryPath);
     if (!error.isEmpty()) return result;
   }
-  error = run(s.workdir, {"hash-object", "-w", "--stdin"}, out, bytes);
-  if (!error.isEmpty()) return result;
-  const auto record = s.mode.toLatin1() + ' ' + out.trimmed() + '\t' + s.path.toUtf8() + '\0';
-  error = run(s.workdir, {"update-index", "-z", "--index-info"}, out, record, temporaryPath);
+  if (entryExists) {
+    error = run(s.workdir, {"hash-object", "-w", "--stdin"}, out, bytes);
+    if (!error.isEmpty()) return result;
+    const auto record = s.mode.toLatin1() + ' ' + out.trimmed() + '\t' + s.path.toUtf8() + '\0';
+    error = run(s.workdir, {"update-index", "-z", "--index-info"}, out, record, temporaryPath);
+  } else {
+    error = run(s.workdir, {"update-index", "--force-remove", "-z", "--stdin"},
+                out, s.path.toUtf8() + '\0', temporaryPath);
+  }
   if (!error.isEmpty()) return result;
   for (const auto &flag : {s.assumeUnchanged ? "--assume-unchanged" : "",
                             s.skipWorktree ? "--skip-worktree" : ""}) {
-    if (flag[0]) error = run(s.workdir, {"update-index", flag, "-z", "--stdin"},
+    if (entryExists && flag[0]) error = run(s.workdir, {"update-index", flag, "-z", "--stdin"},
                               out, s.path.toUtf8() + '\0', temporaryPath);
     if (!error.isEmpty()) return result;
   }
@@ -307,12 +405,64 @@ git::IndexEditorResult git::IndexEditorState::saveIndex(const IndexEditorSnapsho
   error = run(s.workdir, {"ls-files", "--stage", "-v", "-z", "--", s.path},
               result.snapshot.indexRecord, {}, temporaryPath);
   if (error.isEmpty()) error = checkHead(s);
+  if (error.isEmpty() && guardWorking) error = checkWorking(s);
   if (!error.isEmpty()) return result;
   if (!save.commit()) { error = save.errorString(); return result; }
   auto &updated = result.snapshot;
-  updated.index = bytes;
-  updated.indexExists = true;
+  updated.index = entryExists ? bytes : QByteArray();
+  updated.indexExists = entryExists;
+  if (!entryExists) {
+    updated.assumeUnchanged = updated.skipWorktree = false;
+    updated.mode = s.headExists ? s.headMode
+        : QFileInfo(QDir(s.workdir).filePath(s.path)).isExecutable() ? "100755" : "100644";
+  }
   return result;
+}
+
+git::Patch git::IndexEditorState::blockPatch(const IndexEditorSnapshot &s, BlockAction action,
+                                            QString *error) {
+  if (error) error->clear();
+  QString failure = validatePath(s);
+  if (failure.isEmpty()) failure = checkTextDiff(s);
+  QByteArray before = action == StageBlock ? s.index : s.head;
+  QByteArray after = s.index;
+  if (failure.isEmpty() && action == StageBlock) {
+    failure = s.workingCleanError;
+    after = s.workingClean;
+  }
+  if (failure.isEmpty() && (before.contains('\0') || after.contains('\0')))
+    failure = QObject::tr("Partial staging is available for text files only.");
+  Patch patch;
+  if (failure.isEmpty()) {
+    patch = Patch::fromBuffers(before, after, s.path, s.path, -1, false);
+    if (!patch.isValid() || patch.isBinary())
+      failure = QObject::tr("Unable to create a text comparison for partial staging.");
+  }
+  if (!failure.isEmpty()) {
+    if (error) *error = failure;
+    return {};
+  }
+  return patch;
+}
+
+git::IndexEditorResult git::IndexEditorState::applyBlock(const IndexEditorSnapshot &s,
+                                                        BlockAction action, int block) {
+  IndexEditorResult result{s, {}};
+  blockPatch(s, action, &result.error);
+  if (!result.ok()) return result;
+  const QByteArray source = action == StageBlock ? s.workingClean : s.head;
+  const auto changes = action == StageBlock ? blocks(s.index, source) : blocks(s.head, s.index);
+  if (block < 0 || block >= changes.size()) {
+    result.error = QObject::tr("This change block no longer exists. Refresh the comparison.");
+    return result;
+  }
+  auto change = changes[block];
+  if (action == UnstageBlock)
+    change = {change.sourceStart, change.sourceCount, change.indexStart, change.indexCount};
+  const auto bytes = takeBlock(s.index, source, change);
+  const bool sourceExists = action == StageBlock ? s.workingExists : s.headExists;
+  const bool exists = sourceExists || !bytes.isEmpty();
+  return saveIndexEntry(s, bytes, exists, action == StageBlock);
 }
 
 git::IndexEditorResult git::IndexEditorState::saveWorking(const IndexEditorSnapshot &s,
@@ -344,5 +494,6 @@ git::IndexEditorResult git::IndexEditorState::saveWorking(const IndexEditorSnaps
   if (!save.commit()) { error = save.errorString(); return result; }
   result.snapshot.working = bytes;
   result.snapshot.workingExists = true;
+  cleanWorking(s.workdir, s.path, bytes, result.snapshot.workingClean, result.snapshot.workingCleanError);
   return result;
 }

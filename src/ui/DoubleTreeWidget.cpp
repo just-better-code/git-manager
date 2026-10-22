@@ -44,6 +44,7 @@
 #include <QFile>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPointer>
 #include <qnamespace.h>
 #include <qtreeview.h>
 
@@ -75,6 +76,24 @@ QString stagedFilesText() { return QObject::tr("Staged Files"); }
 QString unstagedFilesText() { return QObject::tr("Unstaged Files"); }
 QString committedFilesText() { return QObject::tr("Committed Files"); }
 QString allFilesText() { return QObject::tr("Workdir Files"); }
+
+QByteArray patchSignature(const git::Patch &patch) {
+  QByteArray result;
+  for (int h = 0; h < patch.count(); ++h)
+    for (int l = 0; l < patch.lineCount(h); ++l) {
+      const auto content = patch.lineContent(h, l);
+      result += patch.lineOrigin(h, l);
+      result += QByteArray::number(patch.lineNumber(h, l, git::Diff::OldFile)) + ':';
+      result += QByteArray::number(patch.lineNumber(h, l)) + ':';
+      result += QByteArray::number(content.size()) + ':' + content;
+    }
+  return result;
+}
+
+struct BlockPreparation {
+  git::IndexEditorResult state;
+  QByteArray signature;
+};
 
 } // namespace
 
@@ -247,6 +266,8 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
   mFileView->addWidget(mDiffView);
   mSideBySide = new SideBySideDiff(this);
   mSideBySide->setTitleVisible(false);
+  connect(mSideBySide, &SideBySideDiff::transferBlockRequested,
+          this, &DoubleTreeWidget::transferBlock);
   connect(mSideBySide, &SideBySideDiff::revertBlockRequested, this, [this](int block) {
     const auto patch = mWorkdirPatch;
     const auto snapshot = mWorkdirSnapshot;
@@ -448,6 +469,14 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
 
   RepoView *view = RepoView::parentView(this);
   connect(mEditor, &BlameEditor::linkActivated, view, &RepoView::visitLink);
+  connect(view, &RepoView::workspaceLayoutChanged, this,
+          [this] { loadEditorContent(selectedIndices()); });
+}
+
+DoubleTreeWidget::~DoubleTreeWidget() {
+  ++mBlockGeneration;
+  for (auto child : findChildren<QObject *>())
+    disconnect(child, nullptr, this, nullptr);
 }
 
 QModelIndex DoubleTreeWidget::selectedIndex() const {
@@ -574,6 +603,7 @@ QString DoubleTreeWidget::selectedFile() const {
 }
 
 void DoubleTreeWidget::setLoading() {
+  resetBlockTransfer();
   ++mInventoryGeneration;
   mWorkdirPatch = git::Patch();
   mSideBySide->setRevertEnabled(false);
@@ -707,7 +737,11 @@ void DoubleTreeWidget::findPrevious() {
   else mEditor->findPrevious();
 }
 
-void DoubleTreeWidget::cancelBackgroundTasks() { ++mInventoryGeneration; mEditor->cancelBlame(); }
+void DoubleTreeWidget::cancelBackgroundTasks() {
+  ++mInventoryGeneration;
+  resetBlockTransfer();
+  mEditor->cancelBlame();
+}
 
 void DoubleTreeWidget::storeSelection() {
   QModelIndexList indexes = stagedFiles->selectionModel()->selectedIndexes();
@@ -793,7 +827,105 @@ void DoubleTreeWidget::filesSelected(const QModelIndexList &indexes) {
   loadEditorContent(indexes);
 }
 
+void DoubleTreeWidget::resetBlockTransfer() {
+  ++mBlockGeneration;
+  mBlockCandidate = mBlockReady = false;
+  mBlockSnapshot = {};
+  mBlockDisabledReason.clear();
+  mSideBySide->setBlockTransfer(SideBySideDiff::NoTransfer);
+}
+
+void DoubleTreeWidget::updateBlockTransferAvailability() {
+  const auto mode = !mBlockCandidate ? SideBySideDiff::NoTransfer
+      : mBlockAction == git::IndexEditorState::StageBlock ? SideBySideDiff::StageToIndex
+                                                       : SideBySideDiff::UnstageFromIndex;
+  mSideBySide->setBlockTransfer(mode, mBlockReady && !mBlockBusy,
+      mBlockBusy ? tr("Updating Index; wait for this operation to finish.") : mBlockDisabledReason);
+}
+
+void DoubleTreeWidget::prepareBlockTransfer(const git::Patch &display, bool stage) {
+  mBlockCandidate = true;
+  mBlockAction = stage ? git::IndexEditorState::StageBlock : git::IndexEditorState::UnstageBlock;
+  if (mIgnoreWhitespace->isChecked()) {
+    mBlockDisabledReason = tr("Turn off Ignore WS before staging or unstaging individual blocks.");
+    updateBlockTransferAvailability();
+    return;
+  }
+  mBlockDisabledReason = tr("Checking this comparison against HEAD, Index and Working Tree…");
+  updateBlockTransferAvailability();
+  const auto generation = mBlockGeneration;
+  const auto expected = patchSignature(display);
+  const auto workdir = RepoView::parentView(this)->repo().workdir().path();
+  const auto path = display.name();
+  const auto action = mBlockAction;
+  auto watcher = new QFutureWatcher<BlockPreparation>(this);
+  connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, expected] {
+    auto result = watcher->result();
+    watcher->deleteLater();
+    if (generation != mBlockGeneration) return;
+    mBlockReady = result.state.ok() && result.signature == expected;
+    if (mBlockReady) {
+      mBlockSnapshot = result.state.snapshot;
+      mBlockDisabledReason.clear();
+    } else {
+      mBlockDisabledReason = result.state.ok()
+          ? tr("This comparison changed. Refresh before staging or unstaging a block.")
+          : result.state.error;
+    }
+    updateBlockTransferAvailability();
+  });
+  watcher->setFuture(QtConcurrent::run([workdir, path, action] {
+    BlockPreparation result;
+    result.state = git::IndexEditorState::load(workdir, path);
+    if (result.state.ok()) {
+      const auto patch = git::IndexEditorState::blockPatch(result.state.snapshot, action,
+                                                         &result.state.error);
+      if (result.state.ok()) result.signature = patchSignature(patch);
+    }
+    return result;
+  }));
+}
+
+void DoubleTreeWidget::transferBlock(int block) {
+  if (!mBlockReady || !mBlockCandidate || mBlockBusy) return;
+  const auto generation = mBlockGeneration;
+  const auto snapshot = mBlockSnapshot;
+  const auto action = mBlockAction;
+  QPointer<RepoView> view = RepoView::parentView(this);
+  mBlockBusy = true;
+  updateBlockTransferAvailability();
+  mSideBySide->setRevertEnabled(false);
+  auto watcher = new QFutureWatcher<git::IndexEditorResult>(this);
+  connect(watcher, &QFutureWatcherBase::finished, this,
+      [this, watcher, generation, snapshot, action, view] {
+    const auto result = watcher->result();
+    watcher->deleteLater();
+    mBlockBusy = false;
+    if (generation == mBlockGeneration) {
+      mBlockReady = false;
+      mBlockDisabledReason = tr("Refresh this comparison before another block operation.");
+    }
+    updateBlockTransferAvailability();
+    if (result.ok()) {
+      if (view) view->refresh();
+    } else {
+      mSideBySide->setRevertEnabled(mWorkdirPatch.isValid());
+      const auto title = action == git::IndexEditorState::StageBlock
+          ? tr("Unable to stage block in '%1'").arg(snapshot.path)
+          : tr("Unable to unstage block in '%1'").arg(snapshot.path);
+      auto failure = new QMessageBox(QMessageBox::Warning, title, result.error, QMessageBox::Ok, this);
+      failure->setObjectName("BlockTransferFailure");
+      failure->setAttribute(Qt::WA_DeleteOnClose);
+      failure->open();
+    }
+  });
+  watcher->setFuture(QtConcurrent::run([snapshot, action, block] {
+    return git::IndexEditorState::applyBlock(snapshot, action, block);
+  }));
+}
+
 void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
+  resetBlockTransfer();
   mSideBySide->setRevertEnabled(false);
   mWorkdirPatch = git::Patch();
   mWorkdirSnapshot.clear();
@@ -821,6 +953,7 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
 
   git::Diff comparison = mDiff;
   bool workingComparison = false;
+  bool indexComparison = false;
   if (mRequestedView == 2 && mDiff.isValid() && mDiff.isStatusDiff() && paths.size() == 1) {
     auto repo = RepoView::parentView(this)->repo();
     bool staged = indexes.first().data(Qt::CheckStateRole).toInt() == Qt::Checked;
@@ -828,6 +961,7 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
     int mode = mComparison;
     if (mode == 0) mode = staged ? 2 : 1;
     workingComparison = mode == 1;
+    indexComparison = mode == 2;
     if (mode == 2)
       comparison = repo.diffTreeToIndex(head.isValid() ? head.tree() : git::Tree(),
                                         git::Index(), false, {name});
@@ -865,10 +999,14 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
     }
   }
   if (actualView == 2) {
+    const bool allowWrites = RepoView::parentView(this)->workspaceLayout() == RepoView::WorkingTreeLayout;
     mSideBySide->setHighlightWords(mHighlightWords->isChecked());
     mSideBySide->setContextLines(mContextLines);
     mSideBySide->setPatch(patch);
-    if (workingComparison && !mIgnoreWhitespace->isChecked() && patch.isValid() &&
+    if (allowWrites && (workingComparison || indexComparison) && patch.isValid() &&
+        !patch.isBinary() && !patch.isConflicted() && mSideBySide->changeCount() > 0)
+      prepareBlockTransfer(patch, workingComparison);
+    if (allowWrites && !mBlockBusy && workingComparison && !mIgnoreWhitespace->isChecked() && patch.isValid() &&
         !patch.isBinary() && !patch.isConflicted()) {
       auto repo = RepoView::parentView(this)->repo();
       QFile file(repo.workdir().filePath(name));

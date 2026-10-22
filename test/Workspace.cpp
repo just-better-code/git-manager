@@ -88,6 +88,158 @@ class TestWorkspace : public QObject {
     write("// Workspace\nint main() {\n  return 2;\n}\n");
   }
 private slots:
+  void staleBlockTransferReportsFailureAndKeepsContent() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    const auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+        "sample.cpp", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+    QVERIFY(!matches.isEmpty());
+    tree->setCurrentIndex(matches.first());
+    view->findChild<QAction *>("comparison.1")->trigger();
+    auto side = view->findChild<SideBySideDiff *>();
+    QTRY_VERIFY_WITH_TIMEOUT(side->findChild<QToolButton *>("StageDiffBlock") &&
+        side->findChild<QToolButton *>("StageDiffBlock")->isEnabled(), 10000);
+    const auto content = side->findChild<QPlainTextEdit *>("DiffNew")->toPlainText();
+    QFile file(repo->workdir().filePath("sample.cpp"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const QByteArray external("external working draft\n");
+    QCOMPARE(file.write(external), external.size());
+    file.close();
+    QTest::mouseClick(side->findChild<QToolButton *>("StageDiffBlock"), Qt::LeftButton);
+    QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("BlockTransferFailure"), 10000);
+    auto failure = view->findChild<QMessageBox *>("BlockTransferFailure");
+    QVERIFY(!failure->text().isEmpty());
+    QCOMPARE(side->findChild<QPlainTextEdit *>("DiffNew")->toPlainText(), content);
+    QProcess show;
+    show.start("git", {"-C", repo->workdir().path(), "show", ":sample.cpp"});
+    QVERIFY(show.waitForFinished());
+    QCOMPARE(show.exitCode(), 0);
+    QCOMPARE(show.readAllStandardOutput(), QByteArray("// Workspace\nint main() {\n  return 1;\n}\n"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), external);
+    failure->reject();
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void partialBlockControlsPreserveOtherChanges_data() {
+    QTest::addColumn<bool>("unstage");
+    QTest::addColumn<bool>("missingNewline");
+    QTest::newRow("stage") << false << false;
+    QTest::newRow("unstage") << true << false;
+    QTest::newRow("stage EOF") << false << true;
+    QTest::newRow("unstage EOF") << true << true;
+  }
+  void partialBlockControlsPreserveOtherChanges() {
+    QFETCH(bool, unstage);
+    QFETCH(bool, missingNewline);
+    Test::ScratchRepository repo;
+    const auto path = repo->workdir().path();
+    auto write = [&repo](const QString &name, const QByteArray &bytes) {
+      QFile file(repo->workdir().filePath(name));
+      if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()) qFatal("Fixture write failed");
+    };
+    auto indexed = [&path](const QString &name) {
+      QProcess git;
+      git.start("git", {"-C", path, "show", ":" + name});
+      if (!git.waitForFinished() || git.exitCode()) qFatal("Fixture index read failed");
+      return git.readAllStandardOutput();
+    };
+    const QByteArray base = "first old\nkeep1\nkeep2\nkeep3\nlast old" +
+                            QByteArray(missingNewline ? "" : "\n");
+    const QByteArray changed("first new\nkeep1\nkeep2\nkeep3\nlast new\n");
+    write("block.txt", base);
+    write("other.txt", "other original\n");
+    repo->index().setStaged({"block.txt", "other.txt"}, true);
+    QVERIFY(repo->commit("Block controls fixture"));
+    write("other.txt", "other staged\n");
+    repo->index().setStaged({"other.txt"}, true);
+    write("block.txt", changed);
+    if (unstage) {
+      repo->index().setStaged({"block.txt"}, true);
+      write("block.txt", "independent working draft\n");
+    }
+    QFile working(repo->workdir().filePath("block.txt"));
+    QVERIFY(working.open(QIODevice::ReadOnly));
+    const auto workingBytes = working.readAll();
+    working.close();
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    const auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+        "block.txt", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+    QVERIFY(!matches.isEmpty());
+    tree->setCurrentIndex(matches.first());
+    view->findChild<QAction *>(unstage ? "comparison.2" : "comparison.1")->trigger();
+    auto side = view->findChild<SideBySideDiff *>();
+    const QString control = unstage ? "UnstageDiffBlock" : "StageDiffBlock";
+    auto target = [side, control]() -> QToolButton * {
+      for (auto button : side->findChildren<QToolButton *>(control))
+        if (button->isVisible() && button->isEnabled() && button->property("changeBlock").toInt() == 1)
+          return button;
+      return nullptr;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(target(), 10000);
+    QCOMPARE(side->changeCount(), 2);
+    QTest::mouseClick(target(), Qt::LeftButton);
+    QByteArray expected;
+    if (unstage) {
+      expected = changed;
+      expected.replace("last new\n", missingNewline ? "last old" : "last old\n");
+    } else {
+      expected = base;
+      expected.replace(missingNewline ? "last old" : "last old\n", "last new\n");
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(indexed("block.txt"), expected, 10000);
+    QCOMPARE(indexed("other.txt"), QByteArray("other staged\n"));
+    QVERIFY(working.open(QIODevice::ReadOnly));
+    QCOMPARE(working.readAll(), workingBytes);
+    working.close();
+    Test::refresh(view, true);
+    const auto current = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+        "block.txt", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+    QVERIFY(!current.isEmpty());
+    tree->setCurrentIndex(current.first());
+    view->findChild<QAction *>(unstage ? "comparison.2" : "comparison.1")->trigger();
+    auto ignore = view->findChild<QAction *>("IgnoreWhitespace");
+    ignore->setChecked(true);
+    QTRY_VERIFY(side->findChild<QToolButton *>(control));
+    QVERIFY(!side->findChild<QToolButton *>(control)->isEnabled());
+    QVERIFY(side->findChild<QToolButton *>(control)->toolTip().contains("Ignore WS"));
+    ignore->setChecked(false);
+    view->findChild<QAction *>("comparison.3")->trigger();
+    for (auto button : side->findChildren<QToolButton *>())
+      if (button->objectName() == "StageDiffBlock" || button->objectName() == "UnstageDiffBlock")
+        QVERIFY(!button->isVisible());
+    view->findChild<QAction *>(unstage ? "comparison.2" : "comparison.1")->trigger();
+    view->setWorkspaceLayout(RepoView::HistoryLayout);
+    QTest::qWait(100);
+    for (auto button : side->findChildren<QToolButton *>())
+      if (button->objectName() == "StageDiffBlock" || button->objectName() == "UnstageDiffBlock")
+        QVERIFY(!button->isVisible());
+    const QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+      QTRY_VERIFY_WITH_TIMEOUT(side->findChild<QToolButton *>(control) &&
+          side->findChild<QToolButton *>(control)->isVisible() &&
+          side->findChild<QToolButton *>(control)->isEnabled(), 10000);
+      QVERIFY(window->grab().save(QDir(shots).filePath(unstage ? "unstage-block-workspace.png" : "stage-block-workspace.png")));
+    }
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
   void indexEditorSavesDraftsIndependentlyAndGuardsCancel() {
     Test::ScratchRepository repo;
     prepare(repo);

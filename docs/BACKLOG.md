@@ -4,6 +4,10 @@
 
 Завершений етап: усі stash у дереві й погоджені B001–B007; доставлено Alpha 1 revision 2. Користувач окремо дозволив паралельну роботу субагентів. Збірки, перевірки та пакування координуються централізовано, без одночасного запису кількох збірок у `build/release`. Загальна ціль лишається активною; завершення цих пунктів не є схваленням усього продукту.
 
+Етап після `83f81023` завершений у Alpha 1 revision 3: частковий Stage/Unstage блоків безпосередньо в side-by-side та B008 Undo Last Commit. Збереження решти staging, working bytes і staging інших файлів підтверджене цільовими temp-repo перевірками. Display patch не використовується для запису index.
+
+Під час етапу користувач явно пріоритезував B008 — Undo Last Commit. Його реалізовано третім субагентом паралельно зі Stage/Unstage. Пакет `build/packages/git-manager_0.2.0~alpha.1-3_amd64.deb` пройшов runtime/launcher/engine та simulated apt upgrade revision 2→3. Наступна черга — нові B009–B011; весь продукт ще не схвалений користувачем.
+
 Пакет `build/packages/git-manager_0.2.0~alpha.1-2_amd64.deb` пройшов runtime/launcher/engine та simulated apt upgrade revision 1→2. Усі B001–B007 увійшли до цього пакета.
 
 ## B001 — Некоректне жовте накладання в side-by-side diff
@@ -65,3 +69,33 @@
 - Введення тексту не застосовує конфігурацію. Apply має зберегти її й створити shortcut із перевіркою фактичного результату; сторонній файл не перезаписувати. Уже збережені власні name/path не мігрувати примусово.
 - Сторінку Plugins користувач вирішив залишити в конфігурації як є; її не ховати й не переносити.
 - Результат: один рядок General; default `gm` підтверджений безпосередньо в пакеті. `SettingsDialog`: 7 pass, включно з реальним temp shortcut Apply, незмінністю draft/settings до Apply і захистом стороннього файла; `/tmp/git-manager-delivery-settings.log`.
+
+## B008 — Undo Last Commit у Local
+
+- Статус: реалізовано, перевірено, включено до revision 3.
+- Семантика користувача: скасувати останній локальний коміт, додати його зміни до поточних незакомічених змін.
+- Робочі файли й untracked bytes залишаються незмінними; HEAD переходить до попереднього коміту, index відповідає новому HEAD, staging очищується. Правки, наявні лише в index і вже відсутні у Working, зберігаються в окремому standalone index backup; не обіцяти, що вони буквально стануть unstaged без зміни Working. Це має бути явно описано в підтвердженні.
+- Зберегти захист від stale HEAD/branch/index, блокувань і незавершених Git-операцій. Remote не змінювати. Поведінка першого/merge-коміту, detached HEAD і відомого опублікованого коміту має бути явною.
+- Готовність: реальні temp-repo перевірки HEAD/index та byte-exact working/untracked content, наявні staged/dirty changes, stale/lock/cancel/error; доступна команда Local з актуальними enabled states й оновленням панелей.
+- Результат: UndoLastCommit 17 pass, включно зі standalone recovery для staging, split index, initial/merge/linked worktree, Cancel/Accept та shallow boundary. `/tmp/git-manager-revision3-undo-final.log`; деталі в HANDOFF/DEVELOPMENT.
+
+## B009 — Контекстний Git Flow у toolbar
+
+- Нові референси: `.reference/Screenshot_20261022_200729.png`, `Screenshot_20261022_201158.png`.
+- Видима вимога з анотації: основна дія кнопки залежить від поточної гілки й Flow-контексту; без активної feature пропонується Start, для feature — Finish. У меню показані Start Feature / Integrate Develop / Finish Feature / Configure. Точну матрицю Integrate/Finish для основних гілок не вважати доведеною лише цим скріном.
+- Не підміняти перевірену Full/Light engine-логіку припущенням зі скріна: окремо визначити доступність дій для кожного preset, release/hotfix/support і pending recovery.
+- Статус: новий референс, наступний етап після поточних Stage/Unstage та Undo.
+
+## B010 — Dropdown Apply / Sync / Fetch
+
+- Нові референси: `.reference/Screenshot_20261022_200813.png`, `Screenshot_20261022_200835.png`, `Screenshot_20261022_200849.png`.
+- Apply показує список stash; Sync дає вибрати Push then Pull або Pull then Push; dropdown Pull містить Fetch / Fetch All / Fetch More.
+- Скріни підтверджують склад і вигляд команд, не точну поведінку Sync/Fetch More. Узгодити її з реальними Git-сценаріями; не запускати наступну мережеву дію після помилки попередньої.
+- Статус: нові референси, наступний етап.
+
+## B011 — Граф і вибір видимих гілок у Merge / Rebase
+
+- Нові референси: `.reference/Screenshot_20261022_201001.png`, `Screenshot_20261022_201116.png`.
+- Вибір коміту/гілки через граф із фільтром; окремий Select Branches із групами refs, множинним вибором і Include tracked remote branches.
+- Merge показує Create Merge-Commit / Merge to Working Tree / Squash-Merge. Rebase має вибір commit target. Семантику підтвердити окремими тимчасовими Git-фікстурами.
+- Статус: нові референси, наступний етап; поточну роботу не переривати.
