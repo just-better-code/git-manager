@@ -3,6 +3,9 @@
 #include "ui/SideBySideDiff.h"
 #include <QPlainTextEdit>
 #include <QFile>
+#include <QScrollBar>
+#include <QTextBlock>
+#include <QTextLayout>
 #include "git/Commit.h"
 #include "git/Reference.h"
 #include "git/Tree.h"
@@ -10,6 +13,125 @@
 class TestSideBySideDiff : public QObject {
   Q_OBJECT
 private slots:
+  void selectedPathDiffIsLiteralAndKeepsComparisonSides() {
+    Test::ScratchRepository repo;
+    auto write = [&repo](const QString &name, const QByteArray &bytes) {
+      QFile file(repo->workdir().filePath(name));
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      QCOMPARE(file.write(bytes), bytes.size());
+    };
+    const QString name = "literal[1].cpp";
+    write(name, "head\n");
+    write("literal1.cpp", "other head\n");
+    repo->index().setStaged({name, "literal1.cpp"}, true);
+    QVERIFY(repo->commit("Path filtering fixture"));
+    write(name, "index\n");
+    repo->index().setStaged({name}, true);
+    write(name, "working\n");
+    write("literal1.cpp", "other working\n");
+    auto working = repo->diffIndexToWorkdir(git::Index(), nullptr, false, {name});
+    QCOMPARE(working.count(), 1);
+    QCOMPARE(working.name(0), name);
+    auto staged = repo->diffTreeToIndex(repo->head().target().tree(), git::Index(), false, {name});
+    QCOMPARE(staged.count(), 1);
+    SideBySideDiff view;
+    view.setPatch(working.patch(0).forDisplay(-1, false));
+    QCOMPARE(view.findChild<QPlainTextEdit *>("DiffOld")->toPlainText(), QString("index"));
+    QCOMPARE(view.findChild<QPlainTextEdit *>("DiffNew")->toPlainText(), QString("working"));
+    view.setPatch(staged.patch(0).forDisplay(-1, false));
+    QCOMPARE(view.findChild<QPlainTextEdit *>("DiffOld")->toPlainText(), QString("head"));
+    QCOMPARE(view.findChild<QPlainTextEdit *>("DiffNew")->toPlainText(), QString("index"));
+  }
+  void foldsSearchesAndLexesSource() {
+    QByteArray original = "#include <string>\nconst std::string title = \"Hello\";\n";
+    for (int i = 0; i < 70; ++i) original += "int value_" + QByteArray::number(i) + " = " + QByteArray::number(i) + ";\n";
+    QByteArray changed = original;
+    changed.replace("int value_4 = 4;", "bool enabled = true;\nint value_4 = 4;");
+    changed.replace("int value_20 = 20;", "int value_20 = 21;\n// More context\nint additional = 42;");
+    changed.replace("int value_40 = 40;\n", "");
+    SideBySideDiff view;
+    view.resize(1400, 700);
+    view.setContextLines(3);
+    view.setPatch(git::Patch::fromBuffers(original, changed, "sample.cpp", "sample.cpp", -1));
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto before = view.findChild<QPlainTextEdit *>("DiffOld");
+    auto after = view.findChild<QPlainTextEdit *>("DiffNew");
+    QVERIFY(before->findChild<QWidget *>("DiffLineNumbers"));
+    QVERIFY(view.findChild<QWidget *>("DiffConnections"));
+    QVERIFY(!before->toPlainText().contains("@@"));
+    QVERIFY(before->toPlainText().contains("lines hidden"));
+    QVERIFY(!before->toPlainText().contains("value_60"));
+    QCOMPARE(before->blockCount(), after->blockCount());
+    QCOMPARE(view.changeCount(), 3);
+    // Search expands context on either side, including text absent from the
+    // visible document, then selects actual source text.
+    after->setFocus();
+    after->moveCursor(QTextCursor::Start);
+    view.find("value_");
+    auto firstMatch = after->textCursor();
+    firstMatch.select(QTextCursor::LineUnderCursor);
+    QCOMPARE(firstMatch.selectedText(), QString("int value_0 = 0;"));
+    // Repeated matches include hidden sections in file order.
+    for (int i = 1; i < 20; ++i) {
+      view.find("value_");
+      auto match = after->textCursor();
+      match.select(QTextCursor::LineUnderCursor);
+      QCOMPARE(match.selectedText(), QString("int value_%1 = %1;").arg(i));
+    }
+    // Start fresh so the following assertions exercise a still-closed fold.
+    view.setPatch(git::Patch::fromBuffers(original, changed, "sample.cpp", "sample.cpp", -1));
+    after->setFocus();
+    view.find("value_60");
+    QVERIFY(after->toPlainText().contains("value_60"));
+    QCOMPARE(after->textCursor().selectedText(), QString("value_60"));
+    before->moveCursor(QTextCursor::Start);
+    QVERIFY(before->find("Collapse"));
+    before->setFocus();
+    QTest::keyClick(before, Qt::Key_Return);
+    QVERIFY(!before->toPlainText().contains("value_60"));
+    QCOMPARE(before->blockCount(), after->blockCount());
+    after->setFocus();
+    view.find("value_10");
+    QVERIFY(after->toPlainText().contains("value_10"));
+    auto selection = after->textCursor();
+    selection.select(QTextCursor::LineUnderCursor);
+    QCOMPARE(selection.selectedText(), QString("int value_10 = 10;"));
+    // The current native lexer/theme must produce actual text formats, rather
+    // than coloring the entire line with a handwritten approximation.
+    QSet<QRgb> colors;
+    for (auto block = after->document()->begin(); block.isValid(); block = block.next())
+      for (const auto &format : block.layout()->formats()) colors.insert(format.format.foreground().color().rgb());
+    QVERIFY(colors.size() >= 3);
+    for (int i = 0; i < 4; ++i) {
+      view.navigateChange();
+      QCOMPARE(before->textCursor().blockNumber(), after->textCursor().blockNumber());
+      QCOMPARE(before->verticalScrollBar()->value(), after->verticalScrollBar()->value());
+    }
+    const QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) QVERIFY(view.grab().save(QDir(shots).filePath("reference-diff.png")));
+  }
+  void sourceStylesKeepUnicodeAndMultilineState() {
+    const QByteArray before = QString::fromUtf8("/* Початок 🐧\nкоментар триває\n*/\nauto text = \"Привіт 🐧\";\nreturn 1;\n").toUtf8();
+    auto after = before;
+    after.replace("return 1", "return 2");
+    SideBySideDiff view;
+    view.setPatch(git::Patch::fromBuffers(before, after, "unicode.cpp", "unicode.cpp", -1));
+    auto editor = view.findChild<QPlainTextEdit *>("DiffNew");
+    auto formatAt = [editor](int row, int column) {
+      const auto block = editor->document()->findBlockByNumber(row);
+      for (const auto &range : block.layout()->formats())
+        if (column >= range.start && column < range.start + range.length) return range.format;
+      return QTextCharFormat();
+    };
+    auto comment = formatAt(1, 2);
+    auto keyword = formatAt(3, 1);
+    auto string = formatAt(3, 17);
+    QVERIFY(comment.foreground().style() != Qt::NoBrush);
+    QVERIFY(keyword.foreground().color() != comment.foreground().color());
+    QCOMPARE(string.foreground().color(), formatAt(3, 21).foreground().color());
+    QVERIFY(editor->toPlainText().contains(QString::fromUtf8("Привіт 🐧")));
+  }
   void alignsInsertionsAndRemovals() {
     SideBySideDiff view;
     view.setPatch(git::Patch::fromBuffers("first\nold\nlast\n", "first\nnew\nextra\nlast\n",
@@ -85,6 +207,11 @@ private slots:
     view.setPatch(patch.forDisplay(-1, false));
     QVERIFY(before->toPlainText().contains("line 0"));
     QVERIFY(before->toPlainText().contains("line 29"));
+    view.setContextLines(3);
+    view.setPatch(patch.forDisplay(-1, false));
+    QVERIFY(!before->toPlainText().contains("line 0"));
+    view.find("line 0");
+    QVERIFY(before->toPlainText().contains("line 0"));
 
     QByteArray whitespace = original;
     whitespace.replace("line 15", "line   15  ");

@@ -1,0 +1,184 @@
+// Copyright (c) 2026 Git Manager contributors. MIT License.
+#include "DiffEditor.h"
+#include "editor/TextEditor.h"
+#include "conf/Settings.h"
+#include <QApplication>
+#include <QFontDatabase>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QSyntaxHighlighter>
+#include <QTextBlock>
+
+class DiffSyntaxHighlighter : public QSyntaxHighlighter {
+public:
+  explicit DiffSyntaxHighlighter(DiffEditor *editor)
+      : QSyntaxHighlighter(editor->document()), mLexer(new TextEditor(editor)) {
+    mLexer->hide();
+    connect(mLexer, &TextEditor::settingsChanged, this, [this] {
+      if (mLoading) return;
+      mFormats.clear();
+      rehighlight();
+    });
+  }
+  void configure(const QString &path, const QString &source,
+                   const QList<DiffEditor::Line> &lines) {
+    mLines = lines;
+    if (mLoaded && path == mPath && source == mSource) return;
+    mLoaded = true;
+    mPath = path;
+    mSource = source;
+    mFormats.clear();
+    // Avoid running a source lexer on generated/minified megabytes. The text
+    // comparison remains usable; ordinary files use the existing Scintilla /
+    // Lexilla / Scintillua language definitions and the current application theme.
+    mEnabled = source.size() <= 2 * 1024 * 1024;
+    if (mEnabled) {
+      mLoading = true;
+      mLexer->load(path, source);
+      mLexer->colourise(0, -1);
+      mLoading = false;
+    }
+  }
+protected:
+  void highlightBlock(const QString &text) override {
+    const int row = currentBlock().blockNumber();
+    if (row >= mLines.size()) return;
+    const auto line = mLines[row];
+    if (line.fold >= 0) {
+      QTextCharFormat format;
+      format.setForeground(QApplication::palette().color(QPalette::PlaceholderText));
+      format.setFontItalic(true);
+      setFormat(0, text.size(), format);
+      return;
+    }
+    if (!mEnabled || line.sourceOffset < 0) return;
+    int byte = line.sourceOffset;
+    int start = 0, previous = -1;
+    for (int i = 0; i < text.size();) {
+      const auto character = text[i];
+      const int units = character.isHighSurrogate() && i + 1 < text.size() ? 2 : 1;
+      const int bytes = units == 2 ? 4 : character.unicode() < 0x80 ? 1
+          : character.unicode() < 0x800 ? 2 : 3;
+      const int style = mLexer->styleAt(byte);
+      if (style != previous) {
+        if (previous >= 0) setFormat(start, i - start, format(previous));
+        start = i;
+        previous = style;
+      }
+      byte += bytes;
+      i += units;
+    }
+    if (previous >= 0) setFormat(start, text.size() - start, format(previous));
+  }
+private:
+  QTextCharFormat format(int style) {
+    if (mFormats.contains(style)) return mFormats.value(style);
+    const auto color = mLexer->styleFore(style);
+    QTextCharFormat value;
+    value.setForeground(QColor(color & 0xff, (color >> 8) & 0xff, (color >> 16) & 0xff));
+    value.setFontWeight(mLexer->styleBold(style) ? QFont::Bold : QFont::Normal);
+    value.setFontItalic(mLexer->styleItalic(style));
+    mFormats.insert(style, value);
+    return value;
+  }
+  TextEditor *mLexer;
+  QList<DiffEditor::Line> mLines;
+  QHash<int, QTextCharFormat> mFormats;
+  bool mEnabled = true;
+  bool mLoading = false;
+  bool mLoaded = false;
+  QString mPath, mSource;
+};
+
+namespace {
+class NumberGutter : public QWidget {
+public:
+  explicit NumberGutter(DiffEditor *editor) : QWidget(editor), mEditor(editor) {
+    setObjectName("DiffLineNumbers");
+  }
+  void paintEvent(QPaintEvent *event) override { mEditor->paintNumbers(event); }
+private:
+  DiffEditor *mEditor;
+};
+}
+
+DiffEditor::DiffEditor(QWidget *parent) : QPlainTextEdit(parent) {
+  setReadOnly(true);
+  setLineWrapMode(QPlainTextEdit::NoWrap);
+  setFrameShape(QFrame::NoFrame);
+  auto settings = Settings::instance();
+  QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+  const auto family = settings->value(Setting::Id::FontFamily).toString();
+  const int size = settings->value(Setting::Id::FontSize).toInt();
+  if (!family.isEmpty()) font.setFamily(family);
+  if (size > 0) font.setPointSize(size);
+  setFont(font);
+  mGutter = new NumberGutter(this);
+  mSyntax = new DiffSyntaxHighlighter(this);
+  connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect &rect, int dy) {
+    if (dy) mGutter->scroll(0, dy);
+    else mGutter->update(0, rect.y(), mGutter->width(), rect.height());
+  });
+}
+
+int DiffEditor::gutterWidth() const {
+  int largest = 1;
+  for (const auto &line : mLines) largest = qMax(largest, line.number);
+  return 12 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * QString::number(largest).size();
+}
+
+void DiffEditor::setContent(const QString &path, const QString &source,
+                            const QStringList &text, const QList<Line> &lines) {
+  mLines = lines;
+  mSyntax->configure(path, source, lines);
+  setPlainText(text.join('\n'));
+  mSyntax->rehighlight();
+  setViewportMargins(gutterWidth(), 0, 0, 0);
+  mGutter->setGeometry(0, 0, gutterWidth(), height());
+  mGutter->update();
+}
+
+qreal DiffEditor::rowY(int row) const {
+  const auto block = document()->findBlockByNumber(row);
+  return block.isValid() ? blockBoundingGeometry(block).translated(contentOffset()).top() : 0;
+}
+qreal DiffEditor::rowHeight() const { return blockBoundingRect(document()->firstBlock()).height(); }
+
+void DiffEditor::resizeEvent(QResizeEvent *event) {
+  QPlainTextEdit::resizeEvent(event);
+  mGutter->setGeometry(0, 0, gutterWidth(), height());
+}
+
+void DiffEditor::paintNumbers(QPaintEvent *event) {
+  QPainter painter(mGutter);
+  painter.fillRect(event->rect(), palette().color(QPalette::AlternateBase));
+  painter.setPen(palette().color(QPalette::PlaceholderText));
+  painter.setFont(font());
+  auto block = firstVisibleBlock();
+  while (block.isValid()) {
+    const int row = block.blockNumber();
+    const auto top = rowY(row);
+    if (top > event->rect().bottom()) break;
+    if (row < mLines.size() && mLines[row].number > 0)
+      painter.drawText(QRectF(0, top, mGutter->width() - 5, rowHeight()), Qt::AlignRight | Qt::AlignVCenter,
+                       QString::number(mLines[row].number));
+    block = block.next();
+  }
+}
+
+void DiffEditor::mouseReleaseEvent(QMouseEvent *event) {
+  const int row = cursorForPosition(event->position().toPoint()).blockNumber();
+  const int fold = row < mLines.size() ? mLines[row].fold : -1;
+  QPlainTextEdit::mouseReleaseEvent(event);
+  if (event->button() == Qt::LeftButton && fold >= 0) emit foldActivated(fold);
+}
+
+void DiffEditor::keyPressEvent(QKeyEvent *event) {
+  const int row = textCursor().blockNumber();
+  if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Space) &&
+      row < mLines.size() && mLines[row].fold >= 0) {
+    emit foldActivated(mLines[row].fold);
+    event->accept();
+  } else QPlainTextEdit::keyPressEvent(event);
+}

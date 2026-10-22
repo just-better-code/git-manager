@@ -489,12 +489,12 @@ QList<QModelIndex> DoubleTreeWidget::selectedIndices() const {
   TreeProxy *proxy = static_cast<TreeProxy *>(stagedFiles->model());
   QModelIndexList indexes = stagedFiles->selectionModel()->selectedIndexes();
   for (auto index : indexes)
-    list.append(proxy->mapToSource(index));
+    if (index.column() == 0) list.append(proxy->mapToSource(index));
 
   proxy = static_cast<TreeProxy *>(unstagedFiles->model());
   indexes = unstagedFiles->selectionModel()->selectedIndexes();
   for (auto index : indexes)
-    list.append(proxy->mapToSource(index));
+    if (index.column() == 0) list.append(proxy->mapToSource(index));
 
   return list;
 }
@@ -616,6 +616,7 @@ void DoubleTreeWidget::setDiff(const git::Diff &diff, const QString &file,
   // Clear editor.
   mEditor->clear();
 
+  mDiffView->enable(mRequestedView == Diff);
   mDiffView->setDiff(diff);
 
   // Restore selection.
@@ -736,7 +737,7 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
 
   QSet<QString> paths;
   for (const auto &index : indexes) paths.insert(index.data(Qt::EditRole).toString());
-  if (paths.size() == 1) {
+  if (mRequestedView == Blame && paths.size() == 1) {
     RepoView *view = RepoView::parentView(this);
     name = indexes.first().data(Qt::EditRole).toString();
     QList<git::Commit> commits = view->commits();
@@ -746,22 +747,27 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
                    : view->repo().lookupBlob(mDiff.id(idx, git::Diff::NewFile));
   }
 
-  mEditor->load(name, blob, std::move(commit));
+  if (mRequestedView == Blame) mEditor->load(name, blob, std::move(commit));
+  else {
+    if (!mEditor->path().isEmpty()) mEditor->clear();
+    if (paths.size() == 1) name = indexes.first().data(Qt::EditRole).toString();
+  }
 
   git::Diff comparison = mDiff;
-  if (mDiff.isValid() && mDiff.isStatusDiff() && paths.size() == 1) {
+  if (mRequestedView == 2 && mDiff.isValid() && mDiff.isStatusDiff() && paths.size() == 1) {
     auto repo = RepoView::parentView(this)->repo();
     bool staged = indexes.first().data(Qt::CheckStateRole).toInt() == Qt::Checked;
     auto head = repo.head().isValid() ? repo.head().target() : git::Commit();
     int mode = mComparison;
     if (mode == 0) mode = staged ? 2 : 1;
     if (mode == 2)
-      comparison = repo.diffTreeToIndex(head.isValid() ? head.tree() : git::Tree());
+      comparison = repo.diffTreeToIndex(head.isValid() ? head.tree() : git::Tree(),
+                                        git::Index(), false, {name});
     else if (mode == 1)
-      comparison = repo.diffIndexToWorkdir();
+      comparison = repo.diffIndexToWorkdir(git::Index(), nullptr, false, {name});
   }
   int patchIndex = comparison.isValid() ? comparison.indexOf(name) : -1;
-  auto patch = patchIndex >= 0 ? comparison.patch(patchIndex) : git::Patch();
+  auto patch = mRequestedView == 2 && patchIndex >= 0 ? comparison.patch(patchIndex) : git::Patch();
   int actualView = mRequestedView;
   QString notice, error;
   if (mRequestedView == 2) {
@@ -781,7 +787,7 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
         actualView = Diff;
         notice = tr("Large untracked file — Unified view");
       } else {
-        patch = patch.forDisplay(mContextLines,
+        patch = patch.forDisplay(-1,
                                   mIgnoreWhitespace->isChecked(), &error);
         if (patch.isValid() && patch.isBinary()) {
           actualView = Diff;
@@ -790,11 +796,14 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
       }
     }
   }
-  mSideBySide->setHighlightWords(mHighlightWords->isChecked());
-  mSideBySide->setPatch(patch);
-  if (!patch.isValid() && paths.size() == 1 && !name.isEmpty() && error.isEmpty())
-    mSideBySide->setMessage(tr("%1 — No changes in the selected comparison").arg(name));
-  if (!error.isEmpty()) mSideBySide->setMessage(tr("Unable to compare %1: %2").arg(name, error));
+  if (actualView == 2) {
+    mSideBySide->setHighlightWords(mHighlightWords->isChecked());
+    mSideBySide->setContextLines(mContextLines);
+    mSideBySide->setPatch(patch);
+    if (!patch.isValid() && paths.size() == 1 && !name.isEmpty() && error.isEmpty())
+      mSideBySide->setMessage(tr("%1 — No changes in the selected comparison").arg(name));
+    if (!error.isEmpty()) mSideBySide->setMessage(tr("Unable to compare %1: %2").arg(name, error));
+  }
   mFileView->setCurrentIndex(actualView);
   mViewActions.value(actualView)->setChecked(true);
   mDiffContext->setEnabled(actualView == 2);
@@ -806,8 +815,8 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
   mDiffTitle->setText(name.isEmpty() ? tr("Changes") : QFileInfo(name).fileName());
   mDiffTitle->setToolTip(name + (notice.isEmpty() ? QString() : " — " + notice));
 
-  mDiffView->enable(true);
-  mDiffView->updateFiles();
+  mDiffView->enable(actualView == Diff);
+  if (actualView == Diff) mDiffView->updateFiles();
 }
 
 void DoubleTreeWidget::navigateChange(bool previous) {

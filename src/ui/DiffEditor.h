@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Git Manager contributors. MIT License.
+#pragma once
+#include <QPlainTextEdit>
+
+class DiffSyntaxHighlighter;
+
+// A read-only comparison surface. Line numbers and fold controls never become
+// part of copied source text. Syntax comes from the application's native lexer.
+class DiffEditor : public QPlainTextEdit {
+  Q_OBJECT
+public:
+  struct Line {
+    int number = 0;
+    int sourceOffset = -1;
+    int fold = -1;
+  };
+  explicit DiffEditor(QWidget *parent = nullptr);
+  void setContent(const QString &path, const QString &source,
+                   const QStringList &text, const QList<Line> &lines);
+  qreal rowY(int row) const;
+  qreal rowHeight() const;
+  void paintNumbers(QPaintEvent *event);
+signals:
+  void foldActivated(int id);
+protected:
+  void resizeEvent(QResizeEvent *event) override;
+  void mouseReleaseEvent(QMouseEvent *event) override;
+  void keyPressEvent(QKeyEvent *event) override;
+private:
+  int gutterWidth() const;
+  QWidget *mGutter;
+  DiffSyntaxHighlighter *mSyntax;
+  QList<Line> mLines;
+};
