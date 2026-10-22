@@ -24,6 +24,7 @@ add_library(
   RemoteDialog.cpp
   RemoteTableModel.cpp
   RenameBranchDialog.cpp
+  ResetDialog.cpp
   SettingsDialog.cpp
   StartDialog.cpp
   SubmoduleDelegate.cpp

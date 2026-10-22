@@ -643,9 +643,22 @@ Result Remote::push(Callbacks *callbacks, const Reference &src,
 }
 
 Result Remote::clone(Callbacks *callbacks, const QString &url,
-                     const QString &path, bool bare) {
+                     const QString &path, bool bare, int depth) {
+  if (depth < 0) {
+    git_error_set_str(GIT_ERROR_INVALID, "Clone history depth must not be negative.");
+    return GIT_EINVALID;
+  }
   git_repository *repo = nullptr;
   git_clone_options opts = GIT_CLONE_OPTIONS_INIT;
+#if LIBGIT2_VERSION_MAJOR > 1 || (LIBGIT2_VERSION_MAJOR == 1 && LIBGIT2_VERSION_MINOR >= 9)
+  opts.fetch_opts.depth = depth;
+  if (depth) opts.local = GIT_CLONE_NO_LOCAL;
+#else
+  if (depth) {
+    git_error_set_str(GIT_ERROR_NET, "This libgit2 version does not support shallow clone.");
+    return GIT_ENOTSUPPORTED;
+  }
+#endif
 #ifndef USE_SYSTEM_LIBGIT2
   opts.fetch_opts.callbacks.connected = &Remote::Callbacks::connected;
   opts.fetch_opts.callbacks.about_to_disconnect =
@@ -663,7 +676,9 @@ Result Remote::clone(Callbacks *callbacks, const QString &url,
   QByteArray proxy = proxyUrl(url, opts.fetch_opts.proxy_opts.type);
   opts.fetch_opts.proxy_opts.url = proxy;
 
-  return git_clone(&repo, url.toUtf8(), path.toUtf8(), &opts);
+  Result result = git_clone(&repo, url.toUtf8(), path.toUtf8(), &opts);
+  git_repository_free(repo);
+  return result;
 }
 
 QByteArray Remote::proxyUrl(const QString &url, git_proxy_t &type) {

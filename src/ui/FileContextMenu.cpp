@@ -16,6 +16,8 @@
 #include "git/Diff.h"
 #include "git/Index.h"
 #include "git/WorkingTreeFiles.h"
+#include "git/WorkingFileOperations.h"
+#include "log/LogEntry.h"
 #include <QFutureWatcher>
 #include <QtConcurrent>
 #include <algorithm>
@@ -31,9 +33,135 @@
 #include <QFileDialog>
 #include <QDesktopServices>
 #include <QFileInfo>
+#include <QInputDialog>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QLabel>
+#include <QListWidget>
+#include <QLineEdit>
+#include <QVBoxLayout>
 #include <qfileinfo.h>
 
 namespace {
+
+using WorkingSnapshot = git::WorkingFileSnapshot;
+using WorkingResult = git::WorkingFileResult;
+struct PreparedWorkingFiles { QList<WorkingSnapshot> snapshots; QString error; };
+
+void workingFileError(RepoView *view, const QString &title, const QString &error) {
+  view->addLogEntry(FileContextMenu::tr("Working files"), title)->addEntry(LogEntry::Error, error);
+  auto message = new QMessageBox(QMessageBox::Warning, title, error, QMessageBox::Ok, view);
+  message->setAttribute(Qt::WA_DeleteOnClose);
+  message->setTextFormat(Qt::PlainText);
+  message->open();
+}
+
+void inspectWorkingFiles(QPointer<RepoView> view, const QStringList &paths, const QString &title,
+                         const std::function<void(const QList<WorkingSnapshot> &)> &ready) {
+  if (!view) return;
+  const auto root = view->repo().workdir().path();
+  auto watcher = new QFutureWatcher<PreparedWorkingFiles>(view);
+  QObject::connect(watcher, &QFutureWatcher<PreparedWorkingFiles>::finished, view, [view, watcher, title, ready] {
+    const auto prepared = watcher->result(); watcher->deleteLater();
+    if (!view) return;
+    if (!prepared.error.isEmpty()) { workingFileError(view, title, prepared.error); return; }
+    ready(prepared.snapshots);
+  });
+  watcher->setFuture(QtConcurrent::run([root, paths] {
+    PreparedWorkingFiles result;
+    for (const auto &path : paths) {
+      const auto inspected = git::WorkingFileOperations::inspect(root, path);
+      if (!inspected.ok()) { result.error = path + ": " + inspected.error; return result; }
+      result.snapshots << inspected.snapshot;
+    }
+    return result;
+  }));
+}
+
+void applyWorkingOperation(QPointer<RepoView> view, const QString &title, bool indexChanged,
+                            const std::function<WorkingResult()> &operation) {
+  if (!view) return;
+  QPointer<LogEntry> entry = view->addLogEntry(FileContextMenu::tr("Working files"), title);
+  entry->setBusy(true);
+  auto watcher = new QFutureWatcher<WorkingResult>(view);
+  QObject::connect(watcher, &QFutureWatcher<WorkingResult>::finished, view, [view, watcher, entry, title, indexChanged] {
+    const auto result = watcher->result(); watcher->deleteLater();
+    if (entry) entry->setBusy(false);
+    if (!view) return;
+    if (!result.ok()) {
+      auto description = result.failedPath.isEmpty() ? result.error : result.failedPath + ": " + result.error;
+      if (!result.changedPaths.isEmpty()) description += '\n' + FileContextMenu::tr("Successfully changed paths:\n%1").arg(result.changedPaths.join('\n'));
+      if (!result.recoveryPath.isEmpty()) description += '\n' + FileContextMenu::tr("The moved file remains at '%1'; its original index entry was kept. Review both paths before staging.").arg(result.recoveryPath);
+      workingFileError(view, title, description);
+    } else if (entry) entry->addEntry(FileContextMenu::tr("Completed. %n path(s) changed.", nullptr, result.changedPaths.size()));
+    if (!result.changedPaths.isEmpty()) {
+      if (indexChanged) emit view->repo().notifier()->indexChanged(result.changedPaths, false);
+      emit view->repo().notifier()->workdirChanged();
+      view->refresh(true);
+    }
+  });
+  watcher->setFuture(QtConcurrent::run(operation));
+}
+
+void promptMove(QPointer<RepoView> view, const QString &path) {
+  const auto title = FileContextMenu::tr("Move or Rename");
+  inspectWorkingFiles(view, {path}, title, [view, title](const QList<WorkingSnapshot> &snapshots) {
+    if (!view || snapshots.isEmpty()) return;
+    const auto snapshot = snapshots.first();
+    auto dialog = new QInputDialog(view);
+    dialog->setObjectName("MoveRenameDialog");
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(title);
+    dialog->setLabelText(snapshot.tracked
+        ? FileContextMenu::tr("New path relative to this repository:\nThe working file and its staged version move separately. Other staging is kept; existing targets are never overwritten.")
+        : FileContextMenu::tr("New path relative to this repository:\nThis untracked file will move without staging. Existing targets are never overwritten."));
+    dialog->setTextValue(snapshot.path);
+    if (auto input = dialog->findChild<QLineEdit *>()) input->setObjectName("MoveRenameTarget");
+    dialog->setOkButtonText(FileContextMenu::tr("Move"));
+    QObject::connect(dialog, &QInputDialog::textValueSelected, view, [view, title, snapshot](const QString &target) {
+      applyWorkingOperation(view, title, snapshot.tracked, [snapshot, target] { return git::WorkingFileOperations::move(snapshot, target); });
+    });
+    dialog->open();
+  });
+}
+
+void promptLineEndings(QPointer<RepoView> view, const QStringList &paths) {
+  const auto title = FileContextMenu::tr("Fix Line-Endings");
+  inspectWorkingFiles(view, paths, title, [view, title](const QList<WorkingSnapshot> &snapshots) {
+    if (!view || snapshots.isEmpty()) return;
+    for (const auto &s : snapshots) {
+      QByteArray converted; QString error;
+      if (!git::WorkingFileOperations::convertedLineEndings(s, git::WorkingFileOperations::LF, converted, error)) {
+        workingFileError(view, title, error); return;
+      }
+    }
+    auto dialog = new QDialog(view);
+    dialog->setObjectName("FixLineEndingsDialog");
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(title);
+    auto layout = new QVBoxLayout(dialog);
+    auto explanation = new QLabel(FileContextMenu::tr("Only working-file line endings will change. BOM, encoding, other content and the final-newline state are preserved. The index stays unchanged; stage these changes separately."), dialog);
+    explanation->setWordWrap(true); layout->addWidget(explanation);
+    auto files = new QListWidget(dialog);
+    for (const auto &s : snapshots) files->addItem(s.path);
+    files->setSelectionMode(QAbstractItemView::NoSelection); layout->addWidget(files);
+    auto ending = new QComboBox(dialog);
+    ending->setObjectName("LineEndingMode");
+    ending->addItem(FileContextMenu::tr("LF (Unix)"), int(git::WorkingFileOperations::LF));
+    ending->addItem(FileContextMenu::tr("CRLF (Windows)"), int(git::WorkingFileOperations::CRLF));
+    layout->addWidget(ending);
+    auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(FileContextMenu::tr("Convert Working Files"));
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    QObject::connect(dialog, &QDialog::accepted, view, [view, title, snapshots, ending] {
+      const auto mode = static_cast<git::WorkingFileOperations::LineEnding>(ending->currentData().toInt());
+      applyWorkingOperation(view, title, false, [snapshots, mode] { return git::WorkingFileOperations::fixLineEndings(snapshots, mode); });
+    });
+    dialog->resize(560, 300); dialog->open();
+  });
+}
 
 void warnRevisionNotFound(QWidget *parent, const QString &fragment,
                           const QString &file) {
@@ -96,6 +224,16 @@ FileContextMenu::FileContextMenu(RepoView *view, const QStringList &files,
   // Show diff and merge tools for the currently selected diff.
   git::Diff diff = view->diff();
   git::Repository repo = view->repo();
+
+  if (view->commits().isEmpty() && !repo.isBare() && !files.isEmpty()) {
+    QPointer<RepoView> owner(view);
+    if (files.size() == 1) {
+      auto move = addAction(tr("Move or Rename…"), this, [owner, path = files.first()] { promptMove(owner, path); });
+      move->setObjectName("file.moveRename");
+    }
+    auto endings = addAction(tr("Fix Line-Endings…"), this, [owner, files] { promptLineEndings(owner, files); });
+    endings->setObjectName("file.fixLineEndings");
+  }
 
   if (view->commits().isEmpty() && files.size() == 1 && !repo.isBare() &&
       !QFileInfo(repo.workdir().filePath(files.first())).isDir()) {

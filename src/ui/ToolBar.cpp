@@ -1074,6 +1074,7 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
       {"commit", "git-commit-horizontal"}, {"amend", "git-commit-vertical"},
       {"stage", "plus"}, {"stageAll", "plus"},
       {"indexEditor", "git-compare-arrows"},
+      {"reset", "git-commit-vertical"},
       {"unstage", "minus"}, {"unstageAll", "minus"},
       {"stash", "archive"}, {"applyStash", "archive-restore"}, {"popStash", "archive-restore"},
       {"stashSelection", "archive"}, {"renameStash", "tag"},

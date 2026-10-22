@@ -148,7 +148,7 @@ public:
               bool tags = false);
 
   static Result clone(Callbacks *callbacks, const QString &url,
-                      const QString &path, bool bare = false);
+                      const QString &path, bool bare = false, int depth = 0);
 
   static QByteArray proxyUrl(const QString &url, git_proxy_t &type);
 

@@ -37,6 +37,7 @@
 #include "dialogs/DeleteTagDialog.h"
 #include "dialogs/NewBranchDialog.h"
 #include "dialogs/RemoteDialog.h"
+#include "dialogs/ResetDialog.h"
 #include "dialogs/RenameBranchDialog.h"
 #include "dialogs/SettingsDialog.h"
 #include "dialogs/TagDialog.h"
@@ -2843,6 +2844,24 @@ void RepoView::amend(const git::Commit &commit, const git::Signature &author,
         tr("%1 to %2", "update ref").arg(head.name(), head.target().link());
     addLogEntry(text, title);
   }
+}
+
+void RepoView::promptToReset() {
+  if (auto existing = findChild<ResetDialog *>()) {
+    existing->show(); existing->raise(); existing->activateWindow(); return;
+  }
+  if (mRepo.isBare() || mUndoLastCommitBusy || mSelectiveStashBusy || mWatcher)
+    return;
+  auto dialog = new ResetDialog(mRepo, this);
+  const auto selected = commits();
+  if (selected.size() == 1 && selected.first().isValid())
+    dialog->setCommit(selected.first());
+  connect(dialog, &ResetDialog::resetFinished, this, [this](const QString &error, bool attempted) {
+    if (attempted) refresh(true);
+    auto entry = addLogEntry(tr("Reset current branch"), tr("Reset"));
+    if (!error.isEmpty()) entry->addEntry(LogEntry::Error, error);
+  });
+  dialog->show();
 }
 
 void RepoView::promptToReset(const git::Commit &commit, git_reset_t type) {

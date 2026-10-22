@@ -19,6 +19,94 @@
 class TestSideBySideDiff : public QObject {
   Q_OBJECT
 private slots:
+  void overviewNavigatesIndependentSourceLinesWithFolds_data() {
+    QTest::addColumn<bool>("removed");
+    QTest::newRow("insertion") << false;
+    QTest::newRow("deletion") << true;
+  }
+  void overviewNavigatesIndependentSourceLinesWithFolds() {
+    QFETCH(bool, removed);
+    QByteArray original, inserted;
+    for (int line = 0; line < 240; ++line) original += "line " + QByteArray::number(line) + '\n';
+    for (int line = 0; line < 80; ++line) inserted += "added " + QByteArray::number(line) + '\n';
+    auto changed = original;
+    changed.replace("line 39\n", "line 39\n" + inserted);
+    changed.replace("line 199\n", "second changed\n");
+    if (removed) qSwap(original, changed);
+    const auto patch = git::Patch::fromBuffers(original, changed, "overview.txt", "overview.txt", -1);
+    SideBySideDiff view;
+    view.resize(1200, 440);
+    view.setContextLines(3);
+    view.setPatch(patch);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto before = view.findChild<DiffEditor *>("DiffOld");
+    auto after = view.findChild<DiffEditor *>("DiffNew");
+    auto compact = removed ? after : before;
+    auto extended = removed ? before : after;
+    auto oldMap = view.findChild<QWidget *>("DiffOverviewOld");
+    auto newMap = view.findChild<QWidget *>("DiffOverviewNew");
+    QVERIFY(oldMap && newMap && oldMap->isVisible() && newMap->isVisible());
+    QCOMPARE(oldMap->width(), 6);
+    QCOMPARE(newMap->width(), 6);
+    QCOMPARE(oldMap->cursor().shape(), Qt::PointingHandCursor);
+    QVERIFY(oldMap->geometry().right() < before->geometry().left());
+    QVERIFY(newMap->geometry().left() > after->geometry().right());
+    QCOMPARE(view.changeCount(), 2);
+    QVERIFY(compact->toPlainText().contains("lines hidden"));
+    const auto compactText = compact->toPlainText(), extendedText = extended->toPlainText();
+    auto clickAtSource = [](QWidget *map, DiffEditor *editor, int line, int total) {
+      const int y = editor->viewport()->y() + qRound(line * (editor->viewport()->height() - 2.) / total) + 1;
+      QTest::mouseClick(map, Qt::LeftButton, Qt::NoModifier, QPoint(map->width() / 2, y));
+    };
+    for (int side = 0; side < 2; ++side) {
+      auto editor = side ? after : before;
+      auto map = side ? newMap : oldMap;
+      const bool longSide = editor == extended;
+      clickAtSource(map, editor, 40, longSide ? 320 : 240);
+      QCOMPARE(compact->textCursor().block().text(), QString("line 40"));
+      QCOMPARE(extended->textCursor().block().text(), QString("added 0"));
+      clickAtSource(map, editor, longSide ? 279 : 199, longSide ? 320 : 240);
+      QCOMPARE(compact->textCursor().block().text(), QString("line 199"));
+      QCOMPARE(extended->textCursor().block().text(), QString("second changed"));
+      view.navigateChange(true);
+      QCOMPARE(extended->textCursor().block().text(), QString("added 0"));
+    }
+    QCOMPARE(compact->toPlainText(), compactText);
+    QCOMPARE(extended->toPlainText(), extendedText);
+    // Expand a distant unchanged interval, then expose a known source line.
+    // The overview must follow source 150, not its compressed scrollbar value.
+    compact->setFocus();
+    view.find("line 150");
+    auto cursor = compact->textCursor();
+    QCOMPARE(cursor.block().text(), QString("line 150"));
+    compact->verticalScrollBar()->setValue(cursor.blockNumber());
+    QTRY_COMPARE(compact->firstVisibleRow(), cursor.blockNumber());
+    auto map = compact == before ? oldMap : newMap;
+    const auto highlight = map->palette().color(QPalette::Highlight).rgb();
+    auto outlineTop = [map, highlight] {
+      const auto image = map->grab().toImage();
+      for (int y = 0; y < image.height(); ++y)
+        if (image.pixelColor(0, y).rgb() == highlight) return y;
+      return -1;
+    };
+    const int expected = compact->viewport()->y() + int(150 * (compact->viewport()->height() - 2.) / 240);
+    QTRY_VERIFY(qAbs(outlineTop() - expected) <= 1);
+    auto center = view.findChild<QWidget *>("DiffConnections");
+    QCOMPARE(center->cursor().shape(), Qt::ArrowCursor);
+    QVERIFY(qAbs(before->width() - after->width()) <= 1);
+    const QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QVERIFY(QDir().mkpath(shots));
+      QVERIFY(view.grab().save(QDir(shots).filePath(removed ? "overview-deletion.png" : "overview-insertion.png")));
+    }
+    view.setContextLines(-1);
+    view.setPatch(patch);
+    QCOMPARE(before->toPlainText(), QString::fromUtf8(original.chopped(1)));
+    QCOMPARE(after->toPlainText(), QString::fromUtf8(changed.chopped(1)));
+    QCOMPARE(compact->blockCount(), 240);
+    QCOMPARE(extended->blockCount(), 320);
+  }
   void canonicalBlockActionsFollowSourceAndTarget_data() {
     QTest::addColumn<int>("mode");
     QTest::addColumn<QByteArray>("before");

@@ -90,6 +90,8 @@ static Hotkey initHotkey = HotkeyManager::registerHotkey(
 
 static Hotkey undoLastCommitHotkey = HotkeyManager::registerHotkey(
     "Ctrl+Alt+R", "local/undoLastCommit", "Local/Undo Last Commit");
+static Hotkey resetLocalHotkey = HotkeyManager::registerHotkey(
+    nullptr, "local/reset", "Local/Reset");
 
 static Hotkey openHotkey = HotkeyManager::registerHotkey(
     QKeySequence::Open, "file/open", "File/Open Repository");
@@ -618,6 +620,14 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     if (auto current = view()) current->undoLastCommit();
   });
 
+  mReset = new QAction(tr("Reset…"), this);
+  mReset->setObjectName("command.reset");
+  resetLocalHotkey.use(mReset);
+  window()->addAction(mReset);
+  connect(mReset, &QAction::triggered, this, [this] {
+    if (auto current = view()) current->promptToReset();
+  });
+
   repository->addSeparator();
 
   QMenu *lfs = repository->addMenu(tr("Git LFS"));
@@ -657,11 +667,12 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
         return;
       }
     };
-    for (const auto &name : {"file.stage", "file.unstage", "file.indexEditor", "IgnoreAction", "file.indexFlags"})
+    for (const auto &name : {"file.fixLineEndings", "file.stage", "file.unstage", "file.indexEditor", "IgnoreAction", "file.indexFlags", "file.moveRename"})
       take(QString::fromLatin1(name));
     if (!local->isEmpty()) local->addSeparator();
     local->addAction(mCommit);
     local->addAction(mAmendCommit);
+    local->addAction(mReset);
     local->addAction(mUndoLastCommit);
     if (files) {
       local->addSeparator();
@@ -1287,6 +1298,7 @@ void MenuBar::updateRepository() {
   mIndexEditor->setEnabled(view && !view->repo().isBare());
   mAmendCommit->setEnabled(view);
   mUndoLastCommit->setEnabled(view && !view->repo().isBare() && view->repo().head().isValid());
+  mReset->setEnabled(view && !view->repo().isBare() && view->repo().head().isValid());
 
   bool lfs = view && view->repo().lfsIsInitialized();
   mLfsUnlock->setEnabled(lfs);
@@ -1458,7 +1470,7 @@ QList<QPair<QString, QAction *>> MenuBar::toolbarCommands() const {
           {"push", mPush}, {"checkout", mCheckout}, {"newBranch", mNewBranch},
           {"merge", mMerge}, {"rebase", mRebase}, {"stageAll", mStageAll},
           {"unstageAll", mUnstageAll}, {"amend", mAmendCommit},
-          {"indexEditor", mIndexEditor},
+          {"indexEditor", mIndexEditor}, {"reset", mReset},
           {"stash", mStash}, {"applyStash", mStashApply}, {"popStash", mStashPop},
           {"stashSelection", mStashSelection}, {"renameStash", mStashRename},
           {"sync", mSynchronize}, {"fetchMore", mFetchMore}, {"refresh", mRefresh},
