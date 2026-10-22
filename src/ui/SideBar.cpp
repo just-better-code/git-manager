@@ -11,902 +11,397 @@
 #include "Icons.h"
 #include "Footer.h"
 #include "MainWindow.h"
-#include "ProgressIndicator.h"
 #include "RepoView.h"
 #include "TabWidget.h"
-#include "app/Application.h"
-#include "conf/Settings.h"
 #include "conf/RecentRepositories.h"
 #include "conf/RecentRepository.h"
+#include "conf/RepositoryGroups.h"
 #include "dialogs/AccountDialog.h"
 #include "dialogs/CloneDialog.h"
-#include "host/Accounts.h"
-#include <QAbstractItemModel>
+#include "host/Account.h"
 #include <QFileDialog>
+#include <QFileInfo>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
-#include <QPushButton>
+#include <QMimeData>
 #include <QSettings>
-#include <QStyledItemDelegate>
+#include <QSortFilterProxyModel>
+#include <QStandardItemModel>
+#include <QTabBar>
+#include <QTimer>
 #include <QTreeView>
 #include <QVBoxLayout>
 
 namespace {
+enum Role { PathRole = Qt::UserRole, KindRole, GroupRole, KeyRole, SearchRole };
+enum Kind { Section, Open, Recent, Group, Member };
+const QString kMime = "application/x-git-manager-repository-paths";
+const QString kCollapsed = "repositories/collapsed";
 
-const QString kRemoteExpandedGroup = "remote/expanded";
+int tabForPath(TabWidget *tabs, const QString &path) {
+  const auto normalized = RepositoryGroups::normalizedPath(path);
+  for (int i = 0; i < tabs->count(); ++i)
+    if (auto repo = qobject_cast<RepoView *>(tabs->widget(i)))
+      if (RepositoryGroups::normalizedPath(repo->repo().dir(false).path()) == normalized) return i;
+  return -1;
+}
 
-const QString kStyleSheet = "QTreeView {"
-#ifdef Q_OS_MAC
-                            "  background: palette(midlight);"
-#endif
-                            "  border: none"
-                            "}"
-                            "Footer {"
-                            "  border-left: none;"
-                            "  border-right: none"
-                            "}";
-
-enum Role {
-  PathRole = Qt::UserRole,
-  TabRole,
-  RecentRole,
-  AccountRole,
-  AccountKindRole,
-  RepositoryRole
-};
-
-class ProgressDelegate : public QStyledItemDelegate {
+class RepositoryModel : public QStandardItemModel {
 public:
-  ProgressDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
+  RepositoryModel(TabWidget *tabs, QObject *parent) : QStandardItemModel(parent), mTabs(tabs) {}
 
-  void paint(QPainter *painter, const QStyleOptionViewItem &option,
-             const QModelIndex &index) const override {
-    QStyleOptionViewItem opt = option;
-    initStyleOption(&opt, index);
-
-    // Draw background.
-    QStyledItemDelegate::paint(painter, opt, index);
-
-    // Draw busy indicator.
-    QVariant progress = index.data(Qt::DecorationRole);
-    if (!progress.canConvert<int>())
-      return;
-
-    QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
-    QStyle::SubElement se = QStyle::SE_ItemViewItemDecoration;
-    QRect rect = style->subElementRect(se, &opt, opt.widget);
-    ProgressIndicator::paint(painter, rect, "#808080", progress.toInt());
-  }
-
-protected:
-  void initStyleOption(QStyleOptionViewItem *option,
-                       const QModelIndex &index) const override {
-    QStyledItemDelegate::initStyleOption(option, index);
-    if (index.data(Qt::DecorationRole).canConvert<int>()) {
-      option->decorationSize = ProgressIndicator::size();
-    } else if (index.data(RepositoryRole).isValid()) {
-      option->features |= QStyleOptionViewItem::HasDecoration;
-      option->decorationSize = QSize(20, 20);
+  void rebuild() {
+    clear();
+    auto opened = section(tr("Open"), "open");
+    for (int i = 0; i < mTabs->count(); ++i) {
+      auto repo = qobject_cast<RepoView *>(mTabs->widget(i));
+      if (!repo) continue;
+      auto item = repository(repo->repo().dir(false).path(), mTabs->tabText(i), Open);
+      opened->appendRow(item);
     }
-  }
-};
-
-class RepoModel : public QAbstractItemModel {
-  Q_OBJECT
-
-public:
-  enum RootRow { Repo, Recent, Remote };
-
-  RepoModel(TabWidget *tabs, QObject *parent = nullptr)
-      : QAbstractItemModel(parent), mTabs(tabs), mCloudIcon(Icons::get("cloud")),
-        mErrorIcon(Icons::get("circle-alert")) {
-    connect(tabs, &TabWidget::tabAboutToBeInserted, this,
-            &RepoModel::beginResetModel);
-    connect(tabs, &TabWidget::tabAboutToBeRemoved, this,
-            &RepoModel::beginResetModel);
-    connect(tabs, QOverload<>::of(&TabWidget::tabInserted), this,
-            &RepoModel::endResetModel);
-    connect(tabs, QOverload<>::of(&TabWidget::tabRemoved), this,
-            &RepoModel::endResetModel);
-    connect(tabs->tabBar(), &QTabBar::tabMoved, [this] {
-      beginResetModel();
-      endResetModel();
-    });
-    connect(tabs, &QTabWidget::currentChanged, this, [this] {
-      const auto root = index(Repo, 0);
-      if (rowCount(root)) emit dataChanged(index(0, 0, root),
-          index(rowCount(root) - 1, 0, root), {Qt::DecorationRole, Qt::FontRole});
-    });
-
-    RecentRepositories *repos = RecentRepositories::instance();
-    connect(repos, &RecentRepositories::repositoryAboutToBeAdded, this,
-            &RepoModel::beginResetModel);
-    connect(repos, &RecentRepositories::repositoryAboutToBeRemoved, this,
-            &RepoModel::beginResetModel);
-    connect(repos, &RecentRepositories::repositoryAdded, this,
-            &RepoModel::endResetModel);
-    connect(repos, &RecentRepositories::repositoryRemoved, this,
-            &RepoModel::endResetModel);
-
-    Accounts *accounts = Accounts::instance();
-    connect(accounts, &Accounts::accountAboutToBeAdded, this,
-            &RepoModel::beginResetModel);
-    connect(accounts, &Accounts::accountAdded, this, &RepoModel::endResetModel);
-    connect(accounts, &Accounts::accountAboutToBeRemoved, this,
-            &RepoModel::beginResetModel);
-    connect(accounts, &Accounts::accountRemoved, this,
-            &RepoModel::endResetModel);
-
-    connect(accounts, &Accounts::progress, this, [this](int accountIndex) {
-      QModelIndex idx = index(0, 0, index(accountIndex, 0, index(Remote, 0)));
-      emit dataChanged(idx, idx, {Qt::DisplayRole});
-    });
-    connect(accounts, &Accounts::started, this, [this](int accountIndex) {
-      beginResetModel();
-      endResetModel();
-    });
-    connect(accounts, &Accounts::finished, this, [this](int accountIndex) {
-      beginResetModel();
-      endResetModel();
-    });
-
-    connect(accounts, &Accounts::repositoryAboutToBeAdded, this,
-            &RepoModel::beginResetModel);
-    connect(accounts, &Accounts::repositoryAdded, this,
-            &RepoModel::endResetModel);
-    connect(accounts, &Accounts::repositoryPathChanged, this,
-            [this](int accountIndex, int repoIndex) {
-              QModelIndex idx =
-                  index(repoIndex, 0, index(accountIndex, 0, index(Remote, 0)));
-              emit dataChanged(idx, idx, {Qt::DisplayRole});
-            });
-  }
-
-  QModelIndex index(int row, int column,
-                    const QModelIndex &parent = QModelIndex()) const override {
-    if (!parent.isValid())
-      return createIndex(row, column);
-
-    QObject *ptr = static_cast<QObject *>(parent.internalPointer());
-    if (Account *account = qobject_cast<Account *>(ptr)) {
-      // repository
-      if (account->repositoryCount())
-        return createIndex(row, column, account->repository(row));
-
-      // error
-      AccountError *error = account->error();
-      if (error->isValid())
-        return createIndex(row, column, error);
-
-      // progress
-      return createIndex(row, column, account->progress());
+    auto recent = section(tr("Recent"), "recent");
+    auto repos = RecentRepositories::instance();
+    for (int i = 0; i < repos->count(); ++i) {
+      auto repo = repos->repository(i);
+      recent->appendRow(repository(repo->gitpath(), repo->name(), Recent));
     }
-
-    Accounts *accounts = Accounts::instance();
-    RecentRepositories *recent = RecentRepositories::instance();
-    switch (parent.row()) {
-      case Repo:
-        if (!mTabs->count())
-          return createIndex(row, column, mTabs);
-        return createIndex(row, column, mTabs->widget(row));
-
-      case Recent:
-        if (!recent->count())
-          return createIndex(row, column, recent);
-        return createIndex(row, column, recent->repository(row));
-
-      case Remote:
-        if (!accounts->count())
-          return createIndex(row, column, accounts);
-        return createIndex(row, column, accounts->account(row));
-    }
-
-    return QModelIndex();
-  }
-
-  QModelIndex parent(const QModelIndex &index) const override {
-    QObject *ptr = static_cast<QObject *>(index.internalPointer());
-    if (!ptr)
-      return QModelIndex();
-
-    if (qobject_cast<RepoView *>(ptr) || qobject_cast<TabWidget *>(ptr))
-      return createIndex(Repo, 0);
-
-    if (qobject_cast<RecentRepository *>(ptr) ||
-        qobject_cast<RecentRepositories *>(ptr))
-      return createIndex(Recent, 0);
-
-    if (qobject_cast<Account *>(ptr) || qobject_cast<Accounts *>(ptr))
-      return createIndex(Remote, 0);
-
-    Account *account = nullptr;
-    if (Repository *repo = qobject_cast<Repository *>(ptr)) {
-      account = repo->account();
-    } else if (AccountError *error = qobject_cast<AccountError *>(ptr)) {
-      account = error->account();
-    } else if (AccountProgress *ap = qobject_cast<AccountProgress *>(ptr)) {
-      account = ap->account();
-    }
-
-    if (account)
-      return createIndex(Accounts::instance()->indexOf(account), 0, account);
-
-    return QModelIndex();
-  }
-
-  int rowCount(const QModelIndex &parent = QModelIndex()) const override {
-    if (!parent.isValid())
-      return 3;
-
-    QObject *ptr = static_cast<QObject *>(parent.internalPointer());
-    if (Account *account = qobject_cast<Account *>(ptr)) {
-      int count = account->repositoryCount();
-      if (count > 0)
-        return count;
-
-      AccountError *error = account->error();
-      AccountProgress *progress = account->progress();
-      return (error->isValid() || progress->isValid()) ? 1 : 0;
-    }
-
-    if (parent.parent().isValid())
-      return 0;
-
-    switch (parent.row()) {
-      case Repo:
-        return mTabs->count() ? mTabs->count() : 1;
-
-      case Recent: {
-        RecentRepositories *recent = RecentRepositories::instance();
-        return recent->count() ? recent->count() : 1;
+    for (const auto &group : RepositoryGroups::instance()->groups()) {
+      auto item = section(group.name, "group/" + group.id);
+      item->setData(Group, KindRole);
+      item->setData(group.id, GroupRole);
+      item->setIcon(Icons::get("folder-open"));
+      item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDropEnabled);
+      for (const auto &path : group.paths) {
+        auto child = repository(path, QFileInfo(path).fileName(), Member);
+        child->setData(group.id, GroupRole);
+        item->appendRow(child);
       }
-
-      case Remote: {
-        Accounts *accounts = Accounts::instance();
-        return accounts->count() ? accounts->count() : Account::NUM_KINDS;
-      }
-
-      default:
-        return 0;
+    }
+    for (auto root : {opened, recent}) if (!root->rowCount()) {
+      auto none = new QStandardItem(tr("none"));
+      none->setFlags(Qt::ItemIsEnabled);
+      root->appendRow(none);
     }
   }
 
-  int columnCount(const QModelIndex &parent = QModelIndex()) const override {
-    return 1;
-  }
-
-  QVariant data(const QModelIndex &index,
-                int role = Qt::DisplayRole) const override {
-    QObject *ptr = static_cast<QObject *>(index.internalPointer());
-    if (Repository *repo = qobject_cast<Repository *>(ptr)) {
-      switch (role) {
-        case Qt::DisplayRole:
-          return mShowFullName ? repo->fullName() : repo->name();
-
-        case Qt::DecorationRole: {
-          Account *account = repo->account();
-          QString path = account->repositoryPath(account->indexOf(repo));
-          return path.isEmpty() ? mCloudIcon : QIcon();
-        }
-
-        case PathRole: {
-          Account *account = repo->account();
-          return account->repositoryPath(account->indexOf(repo));
-        }
-
-        case RepositoryRole:
-          return QVariant::fromValue(repo);
-
-        default:
-          return QVariant();
+  QModelIndex locate(const QString &key, const QString &path = {}) const {
+    for (int i = 0; i < rowCount(); ++i) {
+      const auto root = index(i, 0);
+      if (root.data(KeyRole).toString() != key) continue;
+      if (path.isEmpty()) return root;
+      for (int j = 0; j < rowCount(root); ++j) {
+        const auto leaf = index(j, 0, root);
+        if (leaf.data(PathRole).toString() == path) return leaf;
       }
     }
+    return {};
+  }
 
-    if (AccountError *error = qobject_cast<AccountError *>(ptr)) {
-      switch (role) {
-        case Qt::DisplayRole:
-          return error->text();
-        case Qt::DecorationRole:
-          return mErrorIcon;
-        case Qt::ToolTipRole:
-          return error->detailedText();
-        default:
-          return QVariant();
-      }
+  QStringList mimeTypes() const override { return {kMime}; }
+  Qt::DropActions supportedDropActions() const override { return Qt::CopyAction; }
+  QMimeData *mimeData(const QModelIndexList &indexes) const override {
+    QJsonArray paths;
+    for (const auto &index : indexes) {
+      const auto path = index.data(PathRole).toString();
+      if (!path.isEmpty() && !paths.contains(path)) paths.append(path);
     }
-
-    if (AccountProgress *progress = qobject_cast<AccountProgress *>(ptr)) {
-      switch (role) {
-        case Qt::DisplayRole:
-          return tr("Connecting");
-
-        case Qt::DecorationRole:
-          return progress->value();
-
-        case Qt::FontRole: {
-          QFont font = static_cast<QWidget *>(QObject::parent())->font();
-          font.setItalic(true);
-          return font;
-        }
-
-        default:
-          return QVariant();
-      }
-    }
-
-    int row = index.row();
-    QModelIndex parent = index.parent();
-    RecentRepositories *repos = RecentRepositories::instance();
-    switch (role) {
-      case Qt::DisplayRole: {
-        if (!parent.isValid()) {
-          switch (row) {
-            case Repo:
-              return tr("open");
-            case Recent:
-              return tr("recent");
-            case Remote:
-              return tr("remote");
-            default:
-              return QVariant();
-          }
-        }
-
-        switch (parent.row()) {
-          case Repo:
-            if (mTabs->count()) {
-              if (!mShowFullPath)
-                return mTabs->tabText(row);
-
-              RepoView *view = static_cast<RepoView *>(mTabs->widget(row));
-              return view->repo().dir(false).path();
-            }
-
-            return tr("none");
-
-          case Recent: {
-            RecentRepositories *recent = RecentRepositories::instance();
-            if (recent->count()) {
-              RecentRepository *repo = repos->repository(row);
-              return mShowFullPath ? repo->gitpath() : repo->name();
-            }
-
-            return tr("none");
-          }
-
-          case Remote: {
-            Accounts *accounts = Accounts::instance();
-            if (accounts->count())
-              return accounts->account(row)->username();
-            return Account::name(static_cast<Account::Kind>(row));
-          }
-
-          default:
-            return QVariant();
-        }
-      }
-
-      case Qt::DecorationRole: {
-        if (!parent.isValid())
-          return QVariant();
-
-        switch (parent.row()) {
-          case Repo:
-            if (mTabs->count()) return Icons::get("folder-git-2",
-                row == mTabs->currentIndex() ? QPalette::Highlight : QPalette::WindowText);
-            return QVariant();
-          case Recent:
-            return repos->count() ? QVariant::fromValue(Icons::get("folder-git-2")) : QVariant();
-          case Remote: {
-            Accounts *accounts = Accounts::instance();
-            if (accounts->count())
-              return Account::icon(accounts->account(row)->kind());
-            return Account::icon(static_cast<Account::Kind>(row));
-          }
-
-          default:
-            return QVariant();
-        }
-      }
-
-      case Qt::FontRole: {
-        if (parent.isValid() && parent.row() == Repo && row == mTabs->currentIndex()) {
-          QFont font;
-          font.setBold(true);
-          return font;
-        }
-        if (!parent.isValid()) {
-          QFont font;
-          font.setCapitalization(QFont::SmallCaps);
-          font.setBold(true);
-          return font;
-        }
-
-        switch (parent.row()) {
-          case Repo: {
-            if (mTabs->count())
-              return QVariant();
-
-            QFont font;
-            font.setItalic(true);
-            return font;
-          }
-
-          case Recent: {
-            RecentRepositories *recent = RecentRepositories::instance();
-            if (recent->count())
-              return QVariant();
-
-            QFont font;
-            font.setItalic(true);
-            return font;
-          }
-
-          default:
-            return QVariant();
-        }
-      }
-
-      case Qt::ForegroundRole:
-        return QPalette().brush(!parent.isValid() ? QPalette::BrightText
-                                                  : QPalette::Text);
-
-      case Qt::SizeHintRole:
-        return QSize(0, QFontMetrics(QFont()).lineSpacing() + 8);
-
-      case PathRole: {
-        if (!parent.isValid())
-          return QVariant();
-
-        switch (parent.row()) {
-          case Repo: {
-            if (!mTabs->count())
-              return QVariant();
-            QWidget *widget = mTabs->widget(row);
-            RepoView *view = static_cast<RepoView *>(widget);
-            return view->repo().dir(false).path();
-          }
-
-          case Recent:
-            if (!repos->count())
-              return QVariant();
-            return repos->repository(row)->gitpath();
-
-          default:
-            return QVariant();
-        }
-      }
-
-      case TabRole:
-        return QVariant::fromValue(qobject_cast<RepoView *>(ptr));
-
-      case RecentRole:
-        return QVariant::fromValue(qobject_cast<RecentRepository *>(ptr));
-
-      case AccountRole:
-        return QVariant::fromValue(qobject_cast<Account *>(ptr));
-
-      case AccountKindRole: {
-        if (!parent.isValid())
-          return QVariant();
-
-        switch (parent.row()) {
-          case Remote:
-            if (Account *account = qobject_cast<Account *>(ptr))
-              return account->kind();
-            return static_cast<Account::Kind>(row);
-
-          default:
-            return QVariant();
-        }
-      }
-
-      case Qt::ToolTipRole: {
-        if (!parent.isValid() ||
-            mShowFullPath) // makes no sense to show tooltip when path is
-                           // already shown completely
-          return "";
-
-        switch (parent.row()) {
-          case Repo:
-            if (mTabs->count()) {
-              RepoView *view = static_cast<RepoView *>(mTabs->widget(row));
-              return view->repo().dir(false).path();
-            }
-
-            return "";
-
-          case Recent: {
-            RecentRepositories *recent = RecentRepositories::instance();
-            if (recent->count()) {
-              RecentRepository *repo = repos->repository(row);
-              return repo->gitpath();
-            }
-
-            return "";
-          }
-
-          default:
-            return QVariant();
-        }
-      }
-      default:
-        return QVariant();
-    }
+    auto data = new QMimeData;
+    data->setData(kMime, QJsonDocument(paths).toJson(QJsonDocument::Compact));
+    return data;
   }
-
-  Qt::ItemFlags flags(const QModelIndex &index) const override {
-    Qt::ItemFlags flags = QAbstractItemModel::flags(index);
-    if (!index.parent().isValid())
-      flags &= ~Qt::ItemIsSelectable;
-    return flags;
+  bool canDropMimeData(const QMimeData *data, Qt::DropAction action, int, int,
+                       const QModelIndex &parent) const override {
+    return action == Qt::CopyAction && parent.data(KindRole).toInt() == Group &&
+        !parent.data(GroupRole).toString().isEmpty() && data->hasFormat(kMime);
   }
-
-  QModelIndex currentIndex() const {
-    return index(mTabs->currentIndex(), 0, index(Repo, 0));
+  bool dropMimeData(const QMimeData *data, Qt::DropAction action, int row, int column,
+                    const QModelIndex &parent) override {
+    if (action == Qt::IgnoreAction) return true;
+    if (!canDropMimeData(data, action, row, column, parent)) return false;
+    const auto group = parent.data(GroupRole).toString();
+    const auto paths = QJsonDocument::fromJson(data->data(kMime)).array();
+    bool added = false;
+    for (const auto &path : paths) if (path.isString())
+      added = RepositoryGroups::instance()->addRepository(group, path.toString()) || added;
+    return added;
   }
-
-  void setShowFullPath(bool enabled) {
-    beginResetModel();
-    mShowFullPath = enabled;
-    endResetModel();
-  }
-
-  void setShowFullName(bool enabled) {
-    beginResetModel();
-    mShowFullName = enabled;
-    endResetModel();
-  }
-
 private:
+  QStandardItem *section(const QString &name, const QString &key) {
+    auto item = new QStandardItem(name);
+    item->setData(Section, KindRole);
+    item->setData(key, KeyRole);
+    item->setData(name, SearchRole);
+    item->setFlags(Qt::ItemIsEnabled);
+    QFont font; font.setBold(true);
+    item->setFont(font);
+    appendRow(item);
+    return item;
+  }
+  QStandardItem *repository(const QString &path, const QString &name, Kind kind) {
+    const auto normalized = RepositoryGroups::normalizedPath(path);
+    const bool active = mTabs->currentIndex() >= 0 && tabForPath(mTabs, normalized) == mTabs->currentIndex();
+    const bool full = QSettings().value("start/recent/fullpath").toBool();
+    auto item = new QStandardItem(Icons::get("folder-git-2", active ? QPalette::Highlight : QPalette::WindowText),
+                                  full ? path : name);
+    item->setData(normalized, PathRole);
+    item->setData(kind, KindRole);
+    item->setData(name + "\n" + path, SearchRole);
+    item->setToolTip(path);
+    item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
+    QFont font; font.setBold(active); item->setFont(font);
+    return item;
+  }
   TabWidget *mTabs;
-  bool mShowFullPath = false;
-  bool mShowFullName = false;
-
-  QIcon mCloudIcon;
-  QIcon mErrorIcon;
 };
-
-// Does this index correspond to one of the open repositories?
-bool isRepoIndex(const QModelIndex &index) {
-  QModelIndex parent = index.parent();
-  return (parent.isValid() && !parent.parent().isValid() &&
-          parent.row() == RepoModel::Repo);
-}
-
-bool isRemoteIndex(const QModelIndex &index) {
-  QModelIndex parent = index.parent();
-  return (parent.isValid() && !parent.parent().isValid() &&
-          parent.row() == RepoModel::Remote);
-}
-
-void storeExpansionState(QTreeView *view) {
-  QSettings settings;
-  settings.beginGroup(kRemoteExpandedGroup);
-
-  QAbstractItemModel *model = view->model();
-  QModelIndex remote = model->index(RepoModel::Remote, 0);
-  for (int i = 0; i < model->rowCount(remote); ++i) {
-    QModelIndex index = model->index(i, 0, remote);
-    QString key = index.data(Qt::DisplayRole).toString();
-    settings.setValue(key, view->isExpanded(index));
-  }
-
-  settings.endGroup();
-}
-
-void restoreExpansionState(QTreeView *view) {
-  QAbstractItemModel *model = view->model();
-  // The workspace lists local repositories. Provider discovery is not part
-  // of this fork's repository navigation.
-  view->setRowHidden(RepoModel::Remote, QModelIndex(), true);
-  for (int i = 0; i < model->rowCount(); ++i)
-    view->expand(model->index(i, 0));
-
-  QSettings settings;
-  settings.beginGroup(kRemoteExpandedGroup);
-
-  QModelIndex remote = model->index(RepoModel::Remote, 0);
-  for (int i = 0; i < model->rowCount(remote); ++i) {
-    QModelIndex index = model->index(i, 0, remote);
-    QString key = index.data(Qt::DisplayRole).toString();
-    view->setExpanded(index, settings.value(key, true).toBool());
-  }
-
-  settings.endGroup();
-}
-
 } // namespace
 
-SideBar::SideBar(TabWidget *tabs, MainWindow *, QWidget *parent)
-    : QWidget(parent) {
-  setStyleSheet(kStyleSheet);
-
-  QTreeView *view = new QTreeView(this);
+SideBar::SideBar(TabWidget *tabs, MainWindow *, QWidget *parent) : QWidget(parent) {
+  setStyleSheet("QTreeView { border: none; } Footer { border-left: none; border-right: none; }");
+  auto filter = new QLineEdit(this);
+  filter->setObjectName("RepositoriesFilter");
+  filter->setPlaceholderText(tr("Filter repositories by name, path or group"));
+  filter->setClearButtonEnabled(true);
+  auto view = new QTreeView(this);
+  view->setObjectName("RepositoriesTree");
+  view->setHeaderHidden(true);
   view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   view->setContextMenuPolicy(Qt::CustomContextMenu);
-  view->setFocusPolicy(Qt::StrongFocus);
-  view->setObjectName("RepositoriesTree");
   view->setIconSize(QSize(20, 20));
-  view->setRootIsDecorated(false);
-  view->setHeaderHidden(true);
+  view->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  view->setDragDropMode(QAbstractItemView::DragDrop);
+  view->setDefaultDropAction(Qt::CopyAction);
+  view->setDragDropOverwriteMode(false);
+  auto model = new RepositoryModel(tabs, this);
+  auto proxy = new QSortFilterProxyModel(this);
+  proxy->setSourceModel(model);
+  proxy->setFilterRole(SearchRole);
+  proxy->setFilterCaseSensitivity(Qt::CaseInsensitive);
+  proxy->setRecursiveFilteringEnabled(true);
+  proxy->setAutoAcceptChildRows(true);
+  view->setModel(proxy);
+  auto footer = new Footer(this);
+  footer->setMinusEnabled(false);
+  auto layout = new QVBoxLayout(this);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+  layout->addWidget(filter);
+  layout->addWidget(view, 1);
+  layout->addWidget(footer);
 
-  view->setItemDelegate(new ProgressDelegate(view));
-
-  RepoModel *model = new RepoModel(tabs, view);
-  view->setModel(model);
-  view->setRowHidden(RepoModel::Remote, QModelIndex(), true);
-
-  // Restore selection and expansion state after model reset.
-  connect(model, &RepoModel::modelReset, view, [view, model] {
-    view->setCurrentIndex(model->currentIndex());
-    restoreExpansionState(view);
+  auto restoreExpansion = [view, filter] {
+    const auto collapsed = QSettings().value(kCollapsed).toStringList();
+    for (int i = 0; i < view->model()->rowCount(); ++i) {
+      const auto root = view->model()->index(i, 0);
+      view->setExpanded(root, !filter->text().isEmpty() || !collapsed.contains(root.data(KeyRole).toString()));
+    }
+  };
+  auto selectActive = [view, proxy, model, tabs] {
+    if (auto repo = qobject_cast<RepoView *>(tabs->currentWidget())) {
+      const auto index = model->locate("open", RepositoryGroups::normalizedPath(repo->repo().dir(false).path()));
+      const auto mapped = proxy->mapFromSource(index);
+      if (mapped.isValid()) { view->setCurrentIndex(mapped); return true; }
+    }
+    return false;
+  };
+  auto rebuild = [this, view, proxy, model, restoreExpansion, selectActive] {
+    const auto selected = view->currentIndex();
+    const auto path = selected.data(PathRole).toString();
+    const auto key = (path.isEmpty() ? selected : selected.parent()).data(KeyRole).toString();
+    model->rebuild();
+    restoreExpansion();
+    if (mSelectActive) {
+      mSelectActive = false;
+      if (selectActive()) return;
+    }
+    const auto restored = proxy->mapFromSource(model->locate(key, path));
+    if (restored.isValid()) view->setCurrentIndex(restored);
+    else selectActive();
+  };
+  auto refresh = new QTimer(this);
+  refresh->setSingleShot(true);
+  connect(refresh, &QTimer::timeout, this, rebuild);
+  auto schedule = [refresh] { refresh->start(0); };
+  connect(tabs, QOverload<>::of(&TabWidget::tabInserted), this, schedule);
+  connect(tabs, QOverload<>::of(&TabWidget::tabRemoved), this, schedule);
+  connect(tabs->tabBar(), &QTabBar::tabMoved, this, schedule);
+  connect(tabs, &QTabWidget::currentChanged, this, [this, schedule, selectActive] {
+    mSelectActive = true; schedule(); selectActive();
   });
-
-  connect(tabs, &TabWidget::currentChanged, view,
-          [view, model] { view->setCurrentIndex(model->currentIndex()); });
-
-  // Store expansion state when it changes.
-  connect(view, &QTreeView::collapsed, [view](const QModelIndex &index) {
-    if (isRemoteIndex(index))
-      storeExpansionState(view);
+  auto recent = RecentRepositories::instance();
+  connect(recent, &RecentRepositories::repositoryAdded, this, schedule);
+  connect(recent, &RecentRepositories::repositoryRemoved, this, schedule);
+  connect(RepositoryGroups::instance(), &RepositoryGroups::changed, this, schedule);
+  connect(filter, &QLineEdit::textChanged, this, [proxy, restoreExpansion](const QString &text) {
+    proxy->setFilterFixedString(text); restoreExpansion();
   });
-  connect(view, &QTreeView::expanded, [view](const QModelIndex &index) {
-    if (isRemoteIndex(index))
-      storeExpansionState(view);
+  auto saveExpansion = [view, filter](const QModelIndex &index, bool expanded) {
+    if (!filter->text().isEmpty() || index.parent().isValid()) return;
+    auto collapsed = QSettings().value(kCollapsed).toStringList();
+    const auto key = index.data(KeyRole).toString();
+    collapsed.removeAll(key);
+    if (!expanded) collapsed << key;
+    QSettings().setValue(kCollapsed, collapsed);
+  };
+  connect(view, &QTreeView::expanded, this, [saveExpansion](const QModelIndex &i) { saveExpansion(i, true); });
+  connect(view, &QTreeView::collapsed, this, [saveExpansion](const QModelIndex &i) { saveExpansion(i, false); });
+
+  auto activate = [tabs](const QString &path) {
+    const int tab = tabForPath(tabs, path);
+    if (tab >= 0) tabs->setCurrentIndex(tab);
+    else if (!path.isEmpty()) MainWindow::open(path);
+  };
+  connect(view, &QTreeView::clicked, this, [tabs](const QModelIndex &index) {
+    if (index.data(KindRole).toInt() == Open) {
+      const auto tab = tabForPath(tabs, index.data(PathRole).toString());
+      if (tab >= 0) tabs->setCurrentIndex(tab);
+    }
   });
-
-  connect(view, &QTreeView::clicked, [tabs](const QModelIndex &index) {
-    if (isRepoIndex(index))
-      tabs->setCurrentIndex(index.row());
+  connect(view, &QTreeView::doubleClicked, this, [activate](const QModelIndex &index) {
+    if (!index.data(PathRole).toString().isEmpty()) activate(index.data(PathRole).toString());
   });
-
-  connect(
-      view, &QTreeView::doubleClicked,
-      [tabs, this](const QModelIndex &index) {
-        if (isRepoIndex(index)) {
-          tabs->setCurrentIndex(index.row());
-          return;
-        }
-
-        // Open existing path.
-        QString path = index.data(PathRole).toString();
-        if (!path.isEmpty()) {
-          MainWindow::open(path);
-          return;
-        }
-
-        // Add remote account.
-        QVariant accountKindVariant = index.data(AccountKindRole);
-        if (accountKindVariant.isValid()) {
-          Account *account = index.data(AccountRole).value<Account *>();
-          AccountDialog *dialog = new AccountDialog(account, this);
-          dialog->setKind(accountKindVariant.value<Account::Kind>());
-          dialog->open();
-          return;
-        }
-
-        // Clone remote repository.
-        QVariant repoVariant = index.data(RepositoryRole);
-        if (repoVariant.isValid()) {
-          Repository *repo = repoVariant.value<Repository *>();
-          CloneDialog *dialog = new CloneDialog(CloneDialog::Clone, this, repo);
-          connect(dialog, &CloneDialog::accepted, [repo, dialog] {
-            // Set local path.
-            Account *account = repo->account();
-            account->setRepositoryPath(account->indexOf(repo), dialog->path());
-
-            // Open the repo.
-            MainWindow::open(dialog->path());
-          });
-
-          dialog->open();
-        }
+  auto newGroup = [this](const QString &path = QString()) {
+    bool ok = false;
+    const auto name = QInputDialog::getText(this, tr("New Repository Group"), tr("Group name:"),
+                                          QLineEdit::Normal, {}, &ok);
+    if (!ok) return;
+    const auto id = RepositoryGroups::instance()->create(name);
+    if (id.isEmpty()) {
+      QMessageBox::information(this, tr("Repository Group"), tr("Enter a non-empty, unique group name."));
+      return;
+    }
+    if (!path.isEmpty()) RepositoryGroups::instance()->addRepository(id, path);
+  };
+  auto removeRecent = [](const QString &path) {
+    auto repos = RecentRepositories::instance();
+    for (int i = 0; i < repos->count(); ++i)
+      if (RepositoryGroups::normalizedPath(repos->repository(i)->gitpath()) == path) {
+        repos->remove(i); return;
+      }
+  };
+  connect(view, &QTreeView::customContextMenuRequested, this,
+          [this, tabs, view, activate, newGroup, removeRecent](const QPoint &point) {
+    const auto index = view->indexAt(point);
+    const auto path = index.data(PathRole).toString();
+    const auto group = index.data(GroupRole).toString();
+    const auto kind = index.data(KindRole).toInt();
+    QMenu menu(this);
+    if (!path.isEmpty()) {
+      menu.addAction(tr("Open"), this, [activate, path] { activate(path); });
+      const int tab = tabForPath(tabs, path);
+      if (tab >= 0) menu.addAction(tr("Close"), this, [tabs, path] {
+        const int current = tabForPath(tabs, path);
+        if (current >= 0) tabs->widget(current)->close();
       });
+      auto add = menu.addMenu(tr("Add to Group"));
+      for (const auto &entry : RepositoryGroups::instance()->groups()) {
+        auto action = add->addAction(entry.name, this, [id = entry.id, path] {
+          RepositoryGroups::instance()->addRepository(id, path);
+        });
+        action->setEnabled(!entry.paths.contains(path));
+      }
+      add->addSeparator();
+      add->addAction(tr("New Group…"), this, [newGroup, path] { newGroup(path); });
+      if (kind == Member) menu.addAction(tr("Remove from Group"), this, [group, path] {
+        RepositoryGroups::instance()->removeRepository(group, path);
+      });
+      if (kind == Recent) menu.addAction(tr("Remove from Recent"), this, [removeRecent, path] { removeRecent(path); });
+      menu.addSeparator();
+    }
+    if (kind == Group) {
+      const auto name = index.data(Qt::DisplayRole).toString();
+      menu.addAction(tr("Rename Group…"), this, [this, group, name] {
+        bool ok = false;
+        const auto text = QInputDialog::getText(this, tr("Rename Repository Group"), tr("Group name:"),
+                                               QLineEdit::Normal, name, &ok);
+        if (ok && !RepositoryGroups::instance()->rename(group, text))
+          QMessageBox::information(this, tr("Repository Group"), tr("Enter a non-empty, unique group name."));
+      });
+      menu.addAction(tr("Delete Group…"), this, [this, group, name] {
+        if (QMessageBox::question(this, tr("Delete Repository Group"),
+              tr("Delete group “%1”? The repositories and their files will remain on disk.").arg(name),
+              QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes)
+          RepositoryGroups::instance()->remove(group);
+      });
+      menu.addSeparator();
+    }
+    menu.addAction(tr("New Group…"), this, [newGroup] { newGroup(); });
+    menu.exec(view->viewport()->mapToGlobal(point));
+  });
 
-  connect(view, &QTreeView::customContextMenuRequested,
-          [this, view](const QPoint &point) {
-            QMenu menu;
-            QModelIndex index = view->indexAt(point);
-            if (RepoView *view = index.data(TabRole).value<RepoView *>()) {
-              menu.addAction(tr("Close"), view, &RepoView::close);
-            } else if (Account *account =
-                           index.data(AccountRole).value<Account *>()) {
-              menu.addAction(tr("Remove"), [this, account] {
-                promptToRemoveAccount(account);
-              });
-
-              if (account->isAuthorizeSupported())
-                menu.addAction(tr("Authorize"), account, &Account::authorize);
-            }
-
-            if (!menu.isEmpty())
-              menu.exec(view->mapToGlobal(point));
-          });
-
-  // footer
-  Footer *footer = new Footer(this);
-
-  // plus button
-  QMenu *plusMenu = new QMenu(this);
-  footer->setPlusMenu(plusMenu);
-
-  QAction *clone = plusMenu->addAction(tr("Clone Repository"));
-  connect(clone, &QAction::triggered, [this] {
-    CloneDialog *dialog = new CloneDialog(CloneDialog::Clone, this);
-    connect(dialog, &CloneDialog::accepted, [dialog] {
-      if (MainWindow *window = MainWindow::open(dialog->path()))
-        window->currentView()->addLogEntry(dialog->message(),
-                                           dialog->messageTitle());
+  auto plus = new QMenu(this);
+  footer->setPlusMenu(plus);
+  auto clone = plus->addAction(tr("Clone Repository"));
+  connect(clone, &QAction::triggered, this, [this] {
+    auto dialog = new CloneDialog(CloneDialog::Clone, this);
+    connect(dialog, &CloneDialog::accepted, dialog, [dialog] {
+      if (auto window = MainWindow::open(dialog->path()))
+        window->currentView()->addLogEntry(dialog->message(), dialog->messageTitle());
     });
     dialog->open();
   });
-
-  QAction *open = plusMenu->addAction(tr("Open Existing Repository"));
-  connect(open, &QAction::triggered, [this] {
-    // FIXME: Filter out non-git dirs.
-    QFileDialog *dialog =
-        new QFileDialog(this, tr("Open Repository"), QDir::homePath());
+  plus->addAction(tr("Open Existing Repository"), this, [this] {
+    auto dialog = new QFileDialog(this, tr("Open Repository"), QDir::homePath());
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setFileMode(QFileDialog::Directory);
     dialog->setOption(QFileDialog::ShowDirsOnly);
-    connect(dialog, &QFileDialog::fileSelected,
-            [](const QString &path) { MainWindow::open(path); });
+    connect(dialog, &QFileDialog::fileSelected, dialog, [](const QString &path) { MainWindow::open(path); });
     dialog->open();
   });
-
-  QAction *init = plusMenu->addAction(tr("Initialize New Repository"));
-  connect(init, &QAction::triggered, [this] {
-    CloneDialog *dialog = new CloneDialog(CloneDialog::Init, this);
-    connect(dialog, &CloneDialog::accepted, [dialog] {
-      if (MainWindow *window = MainWindow::open(dialog->path()))
-        window->currentView()->addLogEntry(dialog->message(),
-                                           dialog->messageTitle());
+  plus->addAction(tr("Initialize New Repository"), this, [this] {
+    auto dialog = new CloneDialog(CloneDialog::Init, this);
+    connect(dialog, &CloneDialog::accepted, dialog, [dialog] {
+      if (auto window = MainWindow::open(dialog->path()))
+        window->currentView()->addLogEntry(dialog->message(), dialog->messageTitle());
     });
     dialog->open();
   });
-
-  plusMenu->addSeparator();
-
+  plus->addSeparator();
+  plus->addAction(tr("New Group…"), this, [newGroup] { newGroup(); });
+  auto accounts = plus->addMenu(tr("Accounts"));
   for (int i = 0; i < Account::NUM_KINDS; ++i) {
-    Account::Kind kind = static_cast<Account::Kind>(i);
-    QString text = tr("Add %1 Account").arg(Account::name(kind));
-    QAction *add = plusMenu->addAction(text);
-    connect(add, &QAction::triggered, [this, kind] {
-      AccountDialog *dialog = new AccountDialog(nullptr, this);
+    const auto kind = static_cast<Account::Kind>(i);
+    accounts->addAction(tr("Add %1 Account").arg(Account::name(kind)), this, [this, kind] {
+      auto dialog = new AccountDialog(nullptr, this);
       dialog->setKind(kind);
       dialog->open();
     });
   }
-
-  // minus button
-  QItemSelectionModel *sel = view->selectionModel();
-  connect(sel, &QItemSelectionModel::selectionChanged, [footer, sel] {
-    QModelIndexList indexes = sel->selectedIndexes();
-    if (indexes.isEmpty())
-      return;
-
-    QModelIndex index = indexes.first();
-    QString path = index.data(PathRole).toString();
-    Account *account = index.data(AccountRole).value<Account *>();
-    footer->setMinusEnabled(!path.isEmpty() || account);
+  connect(view->selectionModel(), &QItemSelectionModel::currentChanged, this, [view, footer] {
+    footer->setMinusEnabled(!view->currentIndex().data(PathRole).toString().isEmpty());
   });
-
-  connect(footer, &Footer::minusClicked, [this, view, model, sel] {
-    for (const QModelIndex &index : sel->selectedIndexes()) {
-      if (RepoView *tab = index.data(TabRole).value<RepoView *>()) {
-        tab->close();
-
-      } else if (index.data(RecentRole).value<RecentRepository *>()) {
-        RecentRepositories::instance()->remove(index.row());
-
-      } else if (auto account = index.data(AccountRole).value<Account *>()) {
-        promptToRemoveAccount(account);
-
-      } else if (auto repo = index.data(RepositoryRole).value<Repository *>()) {
-        QString fmt =
-            tr("<p>Are you sure you want to remove the remote repository "
-               "association for %1?</p><p>The local clone itself will not "
-               "be affected.</p>");
-
-        QMessageBox *dialog = new QMessageBox(
-            QMessageBox::Warning, tr("Remove Repository Association?"),
-            fmt.arg(repo->fullName()), QMessageBox::Cancel, this);
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-
-        QPushButton *remove =
-            dialog->addButton(tr("Remove"), QMessageBox::AcceptRole);
-        remove->setFocus();
-        connect(remove, &QPushButton::clicked, [index, repo] {
-          repo->account()->setRepositoryPath(index.row(), QString());
-        });
-
-        dialog->open();
+  connect(footer, &Footer::minusClicked, this, [view, tabs, removeRecent] {
+    const auto index = view->currentIndex();
+    const auto path = index.data(PathRole).toString();
+    switch (index.data(KindRole).toInt()) {
+      case Open: {
+        const int tab = tabForPath(tabs, path);
+        if (tab >= 0) tabs->widget(tab)->close();
+        break;
       }
+      case Recent: removeRecent(path); break;
+      case Member: RepositoryGroups::instance()->removeRepository(index.data(GroupRole).toString(), path); break;
+      default: break;
     }
-
-    // Reset selection to current tab.
-    view->setCurrentIndex(model->currentIndex());
   });
-
-  // context menu
-  QSettings settings;
-  QMenu *contextMenu = new QMenu(this);
-  footer->setContextMenu(contextMenu);
-
-  QAction *clear = contextMenu->addAction(tr("Clear All Recent"));
-  connect(clear, &QAction::triggered,
-          [] { RecentRepositories::instance()->clear(); });
-
-  QAction *showFullPath = contextMenu->addAction(tr("Show Full Path"));
-  bool recentChecked = settings.value("start/recent/fullpath").toBool();
-  showFullPath->setCheckable(true);
-  showFullPath->setChecked(recentChecked);
-  model->setShowFullPath(recentChecked);
-  connect(showFullPath, &QAction::triggered, [model](bool checked) {
-    QSettings().setValue("start/recent/fullpath", checked);
-    model->setShowFullPath(checked);
+  auto options = new QMenu(this);
+  footer->setContextMenu(options);
+  options->addAction(tr("Clear All Recent"), this, [] { RecentRepositories::instance()->clear(); });
+  auto full = options->addAction(tr("Show Full Path"));
+  full->setCheckable(true);
+  full->setChecked(QSettings().value("start/recent/fullpath").toBool());
+  connect(full, &QAction::toggled, this, [schedule](bool checked) {
+    QSettings().setValue("start/recent/fullpath", checked); schedule();
   });
-
-  QAction *filter = contextMenu->addAction(tr("Filter Non-existent Paths"));
-  filter->setCheckable(true);
-  filter->setChecked(settings.value("recent/filter", true).toBool());
-  connect(filter, &QAction::triggered,
-          [](bool checked) { QSettings().setValue("recent/filter", checked); });
-
-  contextMenu->addSeparator();
-
-  QAction *refresh = contextMenu->addAction(tr("Refresh Remote Accounts"));
-  connect(refresh, &QAction::triggered, [] {
-    Accounts *accounts = Accounts::instance();
-    for (int i = 0; i < accounts->count(); ++i)
-      accounts->account(i)->connect();
-  });
-
-  QAction *showFullName = contextMenu->addAction(tr("Show Full Name"));
-  bool remoteChecked = settings.value("start/remote/fullname").toBool();
-  showFullName->setCheckable(true);
-  showFullName->setChecked(remoteChecked);
-  model->setShowFullName(remoteChecked);
-  connect(showFullName, &QAction::triggered, [model](bool checked) {
-    QSettings().setValue("start/remote/fullname", checked);
-    model->setShowFullName(checked);
-  });
-
-  // Create layout.
-  QVBoxLayout *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(0, 0, 0, 0);
-  layout->setSpacing(0);
-  layout->addWidget(view);
-  layout->addWidget(footer);
-
-  // Disable footer resize.
-  footer->setMinimumWidth(footer->sizeHint().width());
+  auto existing = options->addAction(tr("Filter Non-existent Recent Paths"));
+  existing->setCheckable(true);
+  existing->setChecked(QSettings().value("recent/filter", true).toBool());
+  connect(existing, &QAction::toggled, this, [](bool checked) { QSettings().setValue("recent/filter", checked); });
+  rebuild();
 }
 
-QSize SideBar::sizeHint() const { return QSize(192, 0); }
-
+QSize SideBar::sizeHint() const { return QSize(240, 0); }
 QSize SideBar::minimumSizeHint() const { return QSize(0, 0); }
-
-void SideBar::promptToRemoveAccount(Account *account) {
-  QString fmt =
-      tr("<p>Are you sure you want to remove the %1 account for '%2'?</p>"
-         "<p>Only the account association will be removed. Remote "
-         "configurations and local clones will not be affected.</p>");
-
-  QMessageBox *dialog = new QMessageBox(
-      QMessageBox::Warning, tr("Remove Account?"),
-      fmt.arg(Account::name(account->kind()), account->username()),
-      QMessageBox::Cancel, this);
-  dialog->setAttribute(Qt::WA_DeleteOnClose);
-
-  QPushButton *remove =
-      dialog->addButton(tr("Remove"), QMessageBox::AcceptRole);
-  remove->setFocus();
-  connect(remove, &QPushButton::clicked,
-          [account] { Accounts::instance()->removeAccount(account); });
-
-  dialog->open();
-}
-
-#include "SideBar.moc"
