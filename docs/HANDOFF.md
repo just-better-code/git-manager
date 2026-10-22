@@ -1,12 +1,26 @@
 # Хендоф — 2026-10-22
 
-Користувач відновив ціль після релізу Alpha 1. Загальна ціль активна й не завершена: користувач ще має особисто перевірити та схвалити реалізацію.
+Користувач попросив завершити поточні функціональні зміни, зібрати пакет і поступово стати на паузу. Загальна ціль не завершена: користувач ще має особисто перевірити та схвалити реалізацію. Нові напрями перед паузою не починати; B020 іконки відкладено за останньою вказівкою.
 
-Цільовий фінальний реліз гола — **0.3** (останнє уточнення користувача). Після revision 4 код наступного етапу зафіксований: `673a5bdc` groups/search, `a64b9782` Flow finish options/recovery, `f95311ad` selective/rename stash, `47d0af65` Index Editor navigation/overview. До наступного проміжного пакета залишаються прямі B013 External Tools та B014 branch-name space replacement, вони в роботі паралельно. Новий пакет поки не створений; останній перевірений — revision 4 нижче.
+## Фіналізація revision 6
+
+- `4bfc698c`: Local Reset Soft/Mixed/Hard з graph target; Move/Rename зі збереженням окремих staged/working bytes; raw LF/CRLF; opt-in Clone history depth; source-aware overview головного diff.
+- `97e1814f`: dropdown перенесено з Pull на Fetch, duplicate Fetch прибрано; Fetch All / Fetch More… збережені, міграція лише exact default toolbar.
+- `ffbd54f6`: Undo message suggestion без втрати наявної чернетки; перший Push створює гілку/tracking після success, видимі помилки; configured remote/target працює без cached upstream ref; branch tracking labels і помаранчеві local-only commits.
+- Перевірки першого етапу: ResetWorkflow 17 pass, WorkingFileOperations 25, SideBySideDiff 46, цільовий Workspace 4; CloneDepth controls/negative 4 та actual full/shallow worktree/shallow bare 5. Журнали `/tmp/git-manager-revision6-{ResetWorkflow,WorkingFileOperations,SideBySideDiff,Workspace,CloneDepth,clone-transport}.log`.
+- Прямі репорти: Undo draft 4 pass, BranchTracking 4, Fetch dropdown 3, toolbar migration 3, CommitPublication 3; PushWorkflow 14 локальних + 3 actual server rejection. Журнали `/tmp/git-manager-revision6-{undo-draft,tracking,fetch-menu,toolbar,publication-final,push-local,push-server}.log`. Main/History, overview, clone-depth, branch-tracking і publication screenshots у `build/verification/revision6/` переглянуті.
+- У review виправлено wrong-remote Push при відсутньому cached upstream, пропущений pre-push stdout у Details, topmost orange dot під clean Working row і bounded/cancel/cache для graph classification. Початковий publication fixture помилково очікував dirty при однаковому tree; виправлено fixture, не production semantics. Повного CTest не запускали.
+- `cf7b40a9` B021: legacy Show Tree View видалено повністю, включно з TreeWidget/ColumnView і renderer mode у Location. Основний DoubleTree файлів, history path filter TreeModel, branches tree й обидві перспективи залишаються. Завершальна збірка application/Workspace/PushWorkflow успішна (`/tmp/git-manager-revision6-finalize-build.log`). Цільовий Workspace: 20 pass решти сценаріїв, Commit dialog slot після виправлення obsolete provider-row assertion — 3 pass; Push UI — 5 pass. Перевірено toolbar legacy ID, Main/History, всі focus/maximize команди, narrow metadata, file navigation, staged/native commit bytes. Журнали `/tmp/git-manager-revision6-final-{workspace,commit-dialog,push-ui}.log`; screenshots `build/verification/revision6-final/` переглянуті.
+- Пакет revision 6 зібраний і перевірений launcher/runtime/licenses/engine, справжнім чотирисекундним запуском і apt simulation upgrade **5→6**. Журнали `/tmp/git-manager-alpha1-revision6-{package,verification}.log`. Користувачеві надано файл і готові сценарії. Жодного push не виконувалося; загальна ціль 0.3 не завершена й переходить на паузу за вказівкою користувача.
+- B020 після відновлення: тільки Stage, Unstage, History Perspective, усі Git Flow adaptive/advanced states, Rebase, Merge, Amend Commit. Жодних icon assets/mappings поки не змінювали.
+
+## Попередня revision 5
+
+Цільовий фінальний реліз гола — **0.3** (останнє уточнення користувача). Поточна проміжна збірка — Alpha 1 revision 5. Зафіксовані `673a5bdc` groups/search, `a64b9782` Flow finish options/recovery, `f95311ad` selective/rename stash, `47d0af65` Index Editor navigation/overview, `8de56c34` B013 External Tools, `cc5167b0` B014 branch-name space replacement. Усі ці етапи перевірені й включені до revision 5; повна parity та особисте схвалення користувача ще попереду.
 
 Докази нового етапу: `/tmp/git-manager-revision5-build.log` — gittyup і цільові tests зібрані; RepositoryGroups 4 pass (`RepositoryGroups-final.log`), IndexEditorNavigation 5 pass + фінальний screenshot slot 3 pass (`IndexEditorNavigation.log`, `navigation-final.log`), FlowFinishOptions 9 pass решти сценаріїв + виправлений UI slot 3 pass (`FlowFinishOptions.log`, `FlowFinishOptions-final.log`), legacy GitFlow 14 pass (`GitFlow.log`), SelectiveStash 13 pass (`SelectiveStash-final.log`), Workspace 7 pass (`Workspace.log`). Усі назви журналів мають префікс `/tmp/git-manager-revision5-`. Початкові failures: Qt proxy drop використовував fixture coordinates -1/0 замість -1/-1; Flow UI підтверджував done(Yes) замість actual button click; native apply --index поверх unrelated partial dirty state не підтримується — roundtrip тепер у clean sibling зі збереженими exact assertions оригінальних bytes. Зміст stash/його index parent підтверджений до apply. Наявні заповнені Main/History, групи, Flow compact/advanced та фінальний navigation screenshot у `build/verification/revision5/` переглянуті. Повний CTest не повторювався.
 
-Початкова **Alpha 1** (`0.2.0-alpha.1`, Ubuntu `0.2.0~alpha.1`) зафіксована в `e242cae0`, дзеркальні scrollbars/номери та ширина назви diff — у `db56f9cc` (revision 1). Поточний завершений етап коду — **Ubuntu revision 4**, `0.2.0~alpha.1-4`. Нові репорти вести в [BACKLOG.md](BACKLOG.md), не перериваючи поточний етап; користувач дозволив делегування, збірки координуються централізовано.
+Початкова **Alpha 1** (`0.2.0-alpha.1`, Ubuntu `0.2.0~alpha.1`) зафіксована в `e242cae0`, дзеркальні scrollbars/номери та ширина назви diff — у `db56f9cc` (revision 1). Поточний завершений етап коду — **Ubuntu revision 5**, `0.2.0~alpha.1-5`. Нові репорти вести в [BACKLOG.md](BACKLOG.md), не перериваючи поточний етап; користувач дозволив делегування, збірки координуються централізовано.
 
 ## Зафіксований стан
 
@@ -16,7 +30,7 @@
 - Local → Undo Last Commit… (`Ctrl+Alt+R`) скасовує неопублікований локальний коміт зі збереженням Working/untracked і очищенням staging. Попередній staging зберігається standalone index backup, шлях у Details. Cancel, first commit→unborn, merge→first parent, linked worktree перевірені; stale/locks/pending/conflicts/corrupt/published/detached/shallow boundary відхиляються.
 - Revision 2: усі stash newest-first, preview/Apply/Pop/Drop за OID із безпечним підтвердженням Drop; selection переживає refresh/Main↔History. Local використовує реальні selected-file дії, Options перенесено в Edit, верхній Tools прибрано. Persistent branch expander прихований/вимкнений.
 - Виправлено хибне накладання довгих diff blocks: native geometry запитується для обох кінців span, кольори replacement/surplus узгоджені з текстом. Нові регресії самодостатні, тимчасові absolute fixtures прибрані.
-- Compact Mode у ПКМ toolbar використовує наявний persisted textBelowIcons. Detected tools активуються Use for Diff/Merge; custom commands збережені в Advanced. Безумовний credentials modal прибрано.
+- Compact Mode у ПКМ toolbar використовує наявний persisted textBelowIcons. External Tools із revision 5 — незалежні Diff/Merge, лише доступні presets, radio/inline args і Use custom; старі custom templates збережені. Безумовний credentials modal прибрано.
 - Launcher shortcut: default `gm`, один рядок у General, лише Apply встановлює та зберігає; сторонні файли не перезаписуються. Окремої Terminal/Command Line вкладки немає; legacy page index перенаправлено в General. Plugins лишається на своєму місці за вказівкою користувача.
 - Попередні завершені етапи: єдине дерево branches/remotes/tags із наскрізним фільтром (`ca0dcc19`); компактний diff без штучних порожніх рядків і захищений відкат окремого блока working tree (`7d8adbfd`).
 - Index Editor уже реалізований, а не відкладений: вибрати файл → **Repository → Index Editor…**. HEAD read-only, Index і Working Tree редагуються та зберігаються незалежно; є перенесення блоків/рядків, Undo, захист від зовнішніх змін. Вхід також через контекстне меню файла або конфігуровану команду toolbar.
@@ -26,13 +40,21 @@
 
 ## Пакет для користувача
 
-Останній готовий пакет: [**Git Manager Alpha 1, revision 4** — `git-manager_0.2.0~alpha.1-4_amd64.deb`](../build/packages/git-manager_0.2.0~alpha.1-4_amd64.deb), Ubuntu 26.04 amd64. Містить desktop launcher та git-flow-next 2.1.0. Після встановлення повністю перезапустити застосунок.
+Останній готовий пакет: [**Git Manager Alpha 1, revision 6** — `git-manager_0.2.0~alpha.1-6_amd64.deb`](../build/packages/git-manager_0.2.0~alpha.1-6_amd64.deb), Ubuntu 26.04 amd64. Містить desktop launcher та git-flow-next 2.1.0. Після встановлення повністю перезапустити застосунок.
 
-SHA-256: `40929f5b9d885211cc4f324776cc9a9c1794be56927c16328c4f54a3d7ec83ca`.
+SHA-256: `c1a8bf217b5aa5afd9ec950659aa9a9690a828a9a158c16adf322545998fc317`.
 
 Артефакти `build/` і локальні журнали не зберігаються в Git. `.16` не створювався: після `.15` користувач замовив Alpha 1.
 
-## Перевірки Alpha 1 revision 4
+## Перевірки Alpha 1 revision 5
+
+- Докази груп/Flow/stash/Index Editor наведені вище. Фінальні `gittyup`, BranchNaming і ExternalTools targets зібрані: `/tmp/git-manager-revision5-delivery-build.log`; фінальна компактна висота External Tools — `/tmp/git-manager-revision5-compact-tools-build.log`.
+- BranchNaming 6 pass, ExternalToolsDialog 6 pass; після косметичного зменшення висоти повторений лише screenshot slot — 3 pass. Журнали `/tmp/git-manager-revision5-{BranchNaming-final,external_tools_dialog-final,external-compact}.log`. BranchNaming перевіряє General save/reopen, cursor, кінцеву Git validation, реальні New/Rename/Flow Start. External Tools перевіряє found/current radios, незалежність Diff/Merge, exact native argv після args edit/reopen/revert, збереження custom/shell/dotted IDs і built-in fallback. Скріншоти переглянуті.
+- Перша доставка не зібрала External Tools через QDir + string; виправлено на filePath до успішної фінальної збірки. Це не вимагало зміни поведінки або послаблення тестів. Повний CTest не повторювався.
+- Пакет пройшов launcher/runtime/licenses/Flow та справжній чотирисекундний запуск; apt simulation оновила встановлену revision 4 до revision 5. Журнали `/tmp/git-manager-alpha1-revision5-{package,verification}.log`. Відтворення: `bash scripts/dev.sh package '0.2.0~alpha.1-5'`. Файл і готові сценарії надані користувачеві одразу після перевірки.
+- Новий screenshot `212329` збережений у `.reference`, inventory оновлено. Проєктний skill доповнений перевіреними selective-stash і queued-navigation прийомами. Жодного push не виконувалося; ціль активна до виконання parity та схвалення користувача.
+
+## Перевірки Alpha 1 revision 4 (історія)
 
 - Actual target `gittyup` і змінені test targets зібрані централізовано після freeze агентів. Фінальні build logs: `/tmp/git-manager-revision4-{remote-fix-build-final,diff-build}.log`.
 - FlowToolbar — 9 pass, після UI-уточнень routing ще 3 pass; Full/Light, literal custom prefixes, parent-ahead Integrate, Finish та detached recovery. CommitGraphPicker — 5 pass: async paging/deep target, roots/tracking/filter, незмінність repository config. MergeTarget — 9 pass: шість merge/rebase режимів на реальних Git fixtures, Cancel/stale; після інтеграції повторно 9 pass.
@@ -91,7 +113,9 @@ SHA-256: `40929f5b9d885211cc4f324776cc9a9c1794be56927c16328c4f54a3d7ec83ca`.
 
 У пакуванні Alpha 1 реалізовано збірку target `gittyup` замість default build: він залежить від `gittyup-indexer` та `gittyup-relauncher`, тому всі executable актуальні без зайвого збирання тестів. `git-manager` є лише OUTPUT_NAME. Версія `.deb` тепер походить із генерованого `DebianVersion.txt`, без автоматичного preview-суфікса.
 
-Подальший функціональний залишок: групування/пошук репозиторіїв, вибірковий stash/rename stash, overview, синхронізація прокрутки three-way Index Editor, явне видалення index entry у редакторі, Local rename/line endings/інші reset modes та розширені операції з історією. Для Remote залишаються initial clone depth/Set Depth, subtree та реальні SSH/HTTPS credentials; для graph picker — вимірювання startup на дуже багатьох refs. UI відновлення Undo backup ще немає; сам backup читається стандартним Git. Повний перелік — у parity-документі; не звужувати загальну ціль до завершеного етапу.
+Подальший функціональний залишок після revision 6: явне видалення index entry у редакторі, cleanup UX та розширені операції з історією. Для Remote залишаються Set Depth наявного репозиторію, subtree та реальні SSH/HTTPS credentials; для graph picker — вимірювання startup на дуже багатьох refs. UI відновлення Undo backup ще немає; сам backup читається стандартним Git. Overview головного diff, Local rename/line endings/reset modes та initial clone depth уже реалізовані й перевірені вище. Повний перелік — у parity-документі; ціль не звужувати до завершеного етапу.
+
+Референс Local `111226` доводить наявність Move or Rename / Fix Line-Endings / Reset / Reset Advanced, але не точну семантику двох reset пунктів. У revision 6 є один явний Reset… із graph target та Soft/Mixed/Hard; не заявляти окрему перевірену еквівалентність Reset Advanced. Temp-repo exact HEAD/index/Working, locks/stale/Cancel та file operations перевірені вище.
 
 ## Постійні обмеження
 

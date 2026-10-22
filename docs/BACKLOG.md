@@ -12,19 +12,19 @@
 
 Етап B009–B012 після `38c6571d` завершений окремими комітами: Flow `3f9d8a4b`, граф Merge/Rebase `f1a05451`, remote workflow `b86a9bfc`, block actions `1f30a403`. Загальний пакет revision 4 пройшов runtime/launcher/engine і simulated apt upgrade 3→4; наданий користувачеві для перевірки. Усі записи перевіряються лише на тимчасових repositories/local bare remotes. Загальна ціль ще не схвалена.
 
-Етап після `cf33e42c` завершений: групи/пошук репозиторіїв `673a5bdc`, Flow finish options/recovery `a64b9782`, вибірковий stash і rename за OID `f95311ad`, three-way Index Editor navigation/overview `47d0af65`. RepositoryGroups 4 pass, IndexEditorNavigation 5 pass + фінальний screenshot slot 3 pass, FlowFinishOptions 9 pass (решта) + 3 pass (виправлений UI fixture), legacy GitFlow 14 pass, SelectiveStash 13 pass, цільовий Workspace 7 pass. Код і screenshots перевірені; до проміжного пакета ще B013–B014. Фінальна версія повного гола — 0.3 за уточненням користувача. Типові Flow-параметри підтверджуються локальною документацією pinned engine; окремого референсу finish options немає.
+Етап після `cf33e42c` завершений: групи/пошук репозиторіїв `673a5bdc`, Flow finish options/recovery `a64b9782`, вибірковий stash і rename за OID `f95311ad`, three-way Index Editor navigation/overview `47d0af65`. RepositoryGroups 4 pass, IndexEditorNavigation 5 pass + фінальний screenshot slot 3 pass, FlowFinishOptions 9 pass (решта) + 3 pass (виправлений UI fixture), legacy GitFlow 14 pass, SelectiveStash 13 pass, цільовий Workspace 7 pass. Код і screenshots перевірені; B013–B014 також завершені й включені до перевіреної revision 5. Фінальна версія повного гола — 0.3 за уточненням користувача. Типові Flow-параметри підтверджуються локальною документацією pinned engine; окремого референсу finish options немає.
 
 ## B013 — Простий вибір зовнішнього Diff/Merge
 
 - Репорт: `.reference/Screenshot_20261022_212329.png`, revision 4. Detected Tools показує не встановлені/недоступні програми, які не можна вибрати. Нижня частина з Use for Diff / Advanced / User Defined Tools лишається надто складною.
 - Вимога: показувати доступні програми; зліва radio для поточного інструмента, arguments редагуються безпосередньо в кожному рядку. Власна команда вмикається явним checkbox `Use custom` / `Allow custom`. Не зберігати поточну складну нижню конфігурацію. Потреба стосується окремих Diff і Merge (раніше було два поля).
-- Статус: у роботі після завершення попереднього етапу. Власні збережені команди/arguments мають пережити міграцію. Built-in fallback зберегти.
+- Статус: реалізовано й перевірено, `8de56c34`. Окремі Diff/Merge, тільки found presets, radio і inline args, Use custom та збережені definitions без Advanced/Add/Remove; відкриття діалогу не змінює конфіг, native *.tool/*.cmd та shell flags збережені, колізії назв не стирають custom. Settings оновлює обидва selections. ExternalToolsDialog 6 pass, після зменшення порожнього простору screenshot slot 3 pass; `/tmp/git-manager-revision5-{external_tools_dialog-final,external-compact}.log`, screenshot переглянутий. Включено до перевіреного пакета revision 5.
 
 ## B014 — Заміна пробілів у назвах гілок
 
 - Пряме побажання користувача: опція в конфігурації для заміни пробілів заданим символом при іменуванні гілки, як у SmartGit.
 - Реалізувати явне вмикання й налаштовуваний replacement (типовий приклад `-`); охопити звичайне створення/перейменування гілок і Git Flow. Залишити кінцеву перевірку коректності Git ref, не змінювати вже наявні гілки або префікси приховано.
-- Статус: у роботі після завершення попереднього етапу, паралельно з B013 в окремих файлах. Окремого скриншота опції немає; точний вигляд не припускати.
+- Статус: реалізовано й перевірено, `cc5167b0`. General checkbox + replacement, default off/`-`; helper змінює видимий input зі збереженням cursor, New/Rename та Flow Start, кінцева Git ref validation. Existing refs/Flow prefixes не змінюються. BranchNaming 6 pass із реальними create/rename/Flow Start на temp repos; `/tmp/git-manager-revision5-BranchNaming-final.log`. Скриншоти General та назви переглянуті. Включено до перевіреного пакета revision 5.
 
 ## B001 — Некоректне жовте накладання в side-by-side diff
 
@@ -123,3 +123,45 @@
 - На всьому центральному полі в користувача resize cursor. Він просить прибрати перетягування цієї межі, зберегти рівні колонки та звичайний arrow cursor на полі / pointer над кнопками.
 - Статус: реалізовано й перевірено. SideBySideDiff — 44 pass, включно з 9 комбінаціями Stage/Unstage/Discard × insertion/deletion/replacement та equal-width/cursor/drag. Цільовий Workspace — 9 pass, MergeTarget після інтеграції — 9 pass. Журнали `/tmp/git-manager-revision4-{side-final,workspace-final,merge-integration}.log`; screenshots дій і Main/History переглянуті. Повний CTest не повторювався.
 - Узгоджена семантика: Stage — у лівий Index (← або × для видалення), Unstage — у правий Index (→ або × для зняття staged addition), Discard — у правий Working (→ або × для вставки без source). Висота кнопок відповідає target span/boundary; назви/tooltip пояснюють реальну дію. Git operation і logical block IDs не змінювати.
+
+## B015 — Чернетка повідомлення після Undo Last Commit
+
+- Прямий репорт: після Undo Last Commit наступний Commit має пропонувати повідомлення скасованого коміту. Screenshot `.reference/codex-clipboard-yT6EP6.png`.
+- Потрібно зберігати повідомлення лише після успішного Undo, відновлювати як редаговану чернетку в наступному Commit dialog; Cancel/error не змінюють draft. Врахувати вже наявний непорожній draft, не затерти його мовчки. Не використовувати message нового HEAD (це вже parent).
+- Статус: реалізовано, перевірено: Undo draft UI — 4 pass (`/tmp/git-manager-revision6-undo-draft.log`), порожня й наявна чернетки, Cancel/failure, повне unicode-повідомлення original HEAD, явна заміна й Ctrl+Z. Увійшло до перевіреного пакета revision 6.
+
+## B016 — Перший Push створює remote-гілку; помилка діалогом
+
+- Прямий репорт: `.reference/codex-clipboard-DJ6Bt2.png`. Звичайний Push зупиняється на відсутньому upstream і дає приховані в Output підказки. Якщо remote ще не має поточної локальної гілки, перший Push має створювати її та налаштовувати tracking після успіху.
+- Без автоматичного force; відмова сервера/non-fast-forward/credentials/transport errors мають показувати діалог із конкретною причиною й деталями, а не тільки Output. Не повідомляти успіх/не встановлювати tracking після failure. Якщо remote не налаштований, показати зрозумілий діалог із переходом до його конфігурації.
+- Статус: реалізовано, PushWorkflow — 14 pass локальних сценаріїв + 3 pass реального server rejection із native result 0 (`/tmp/git-manager-revision6-push-{local,server}.log`). First push, configured remote без cached upstream, no-force rejection, transport/hook details, detached/bare, explicit tag/target, missingremote Configure та async branch/config guards перевірені. Включено в `ffbd54f6`, увійшло до перевіреного пакета revision 6.
+
+## B017 — Tracking-позначка біля локальної гілки
+
+- Побажання користувача: коротка inline-позначка на кшталт `development = origin` у дереві гілок. Screenshot `.reference/codex-clipboard-7pJfKK.png`.
+- Показувати upstream/remote та стан синхронізації без відкриття властивостей; зберегти наявні Lucide icons, branch hierarchy і наскрізний фільтр. Точне значення непідписаних символів SmartGit ще не доведене скриншотом; уточнити за первинною документацією перед копіюванням семантики. Локально можна обчислювати точні equal/ahead/behind/diverged/missing states з refs без мережевих запитів.
+- Статус: реалізовано, BranchTracking — 4 pass (`/tmp/git-manager-revision6-tracking.log`). Equal/ahead/behind/diverged/missing та counts; async read-only worker, generation/cancel, selection/filter/icons збережені. Увійшло до перевіреного пакета revision 6.
+
+## B018 — Колір локальних неопублікованих комітів у графі
+
+- Побажання користувача: кольором легко відрізняти локальні коміти від remote у графі, як у `.reference/codex-clipboard-YHFSs3.png`.
+- Окрема візуальна ознака локально відомих unpublished commits (reachable local, not reachable known remote refs), узгоджена з поточною палітрою та selection, без втрати топології/refs. Не стверджувати live стан сервера без fetch; перевірити точне значення в документації SmartGit перед копіюванням. Обидві перспективи, main graph та graph picker не мають розходитися за семантикою.
+- Статус: реалізовано й перевірено: CommitPublication — 3 pass (`/tmp/git-manager-revision6-publication-final.log`), pages/filter/Main/History/picker, known remote reachability та оновлення refs, exact index/config/Working bytes. Переглянуті screenshots; класифікація worker/cached/bounded, без обходу історії у paint. Включено в `ffbd54f6`, увійшло до перевіреного пакета revision 6.
+
+## B019 — Меню Fetch на кнопці Fetch
+
+- Пряма вказівка користувача: перенести dropdown із Pull на Fetch; прибрати пункт Fetch із dropdown, оскільки основна кнопка вже виконує цю дію. Залишити Fetch All і Fetch More….
+- Статус: реалізовано. Меню на Fetch, тільки Fetch All / Fetch More…; Pull без меню. Default toolbar отримує Fetch, міграція стосується лише точного старого default; власний набір збережений. RemoteActions dropdown slot — 3 pass, Workspace toolbar migration/persistence — 3 pass (`/tmp/git-manager-revision6-fetch-menu.log`, `toolbar.log`). Увійшло до перевіреного пакета revision 6.
+
+## B020 — Впізнавані образи команд SmartGit у стилі Lucide
+
+- Користувачеві поточні іконки здаються незвичними й не завжди очевидними. Відтворити образи команд із референсів SmartGit у поточному єдиному монохромному стилі Lucide; почати з основного toolbar.
+- Переглянути відповідні локальні референси й узгодити glyph із реальною командою. Власні SVG мають використовувати той самий stroke/viewBox/currentColor, світлу/темну палітру та disabled state. Наявну атрибуцію Lucide зберегти.
+- Уточнення користувача: не змінювати всі іконки; користувач надасть конкретний список. До цього B020 очікує уточнення, SVG та mappings не змінювати.
+- Остаточний список: Stage, Unstage, History Perspective, усі Git Flow (адаптивні стани й розширені дії), Rebase, Merge, Amend Commit. Інші іконки залишити.
+- Статус: користувач відклав B020 в останню чергу й попросив завершити функціональні недоліки перед паузою. Жодних SVG/mapping/helper змін не зроблено; відновити після паузи окремим етапом.
+
+## B021 — Прибрати Show Tree View
+
+- Пряма вказівка користувача: прибрати команду Show Tree View та пов'язаний старий режим перегляду. Це View/Toggle Tree View і альтернативний single-tree renderer RepoView, не єдине дерево навігації branches/remotes/tags.
+- Статус: завершено в `cf7b40a9`: команда/hotkey/toolbar ID, renderer mode та TreeWidget/ColumnView видалені. Старий toolbar ID очищується; основний DoubleTree, history path filter і навігація гілок збережені. Цільовий Workspace — 20 pass решти сценаріїв; окремий Commit dialog після виправлення obsolete provider-row assertion — 3 pass. Push UI після очищення — 5 pass. Main/History screenshots переглянуті. Журнали `/tmp/git-manager-revision6-final-{workspace,commit-dialog,push-ui}.log`.
