@@ -14,8 +14,8 @@ fi
 # Rebuild application and helpers before staging. The CMake application target
 # is gittyup; git-manager is its output filename and can be treated as an
 # already-existing file target by Make, leaving an older binary untouched.
-cmake --build "$build_dir" --parallel "${BUILD_JOBS:-2}"
-version="${1:-$(cat "$build_dir/Version.txt")~preview$(date -u +%Y%m%d)}"
+cmake --build "$build_dir" --target gittyup --parallel "${BUILD_JOBS:-2}"
+version="${1:-$(cat "$build_dir/DebianVersion.txt")}"
 architecture="$(dpkg --print-architecture)"
 stage="$(mktemp -d "$project_dir/build/ubuntu-package.XXXXXX")"
 package_root="$stage/root"

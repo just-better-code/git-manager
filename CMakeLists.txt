@@ -8,10 +8,10 @@ set(GITTYUP_EXECUTABLE_NAME "git-manager")
 set(GITTYUP_IDENTIFIER "io.github.justbettercode.GitManager")
 set(GITTYUP_ORGANIZATION_DOMAIN "just-better-code.github.io")
 set(GITTYUP_VERSION_MAJOR 0)
-set(GITTYUP_VERSION_MINOR 1)
+set(GITTYUP_VERSION_MINOR 2)
 set(GITTYUP_VERSION_PATCH 0)
 set(GITTYUP_VERSION
-    "${GITTYUP_VERSION_MAJOR}.${GITTYUP_VERSION_MINOR}.${GITTYUP_VERSION_PATCH}"
+    "${GITTYUP_VERSION_MAJOR}.${GITTYUP_VERSION_MINOR}.${GITTYUP_VERSION_PATCH}-alpha.1"
 )
 
 string(TIMESTAMP CURR_YEAR "%Y")
@@ -22,6 +22,8 @@ configure_file(${CMAKE_SOURCE_DIR}/LICENSE.md.in ${CMAKE_SOURCE_DIR}/LICENSE.md
 # Write version to file so it can be used also from external, for example in the
 # github manifest
 file(WRITE "${CMAKE_BINARY_DIR}/Version.txt" ${GITTYUP_VERSION})
+string(REPLACE "-" "~" GITTYUP_DEBIAN_VERSION "${GITTYUP_VERSION}")
+file(WRITE "${CMAKE_BINARY_DIR}/DebianVersion.txt" ${GITTYUP_DEBIAN_VERSION})
 
 set(DEV_BUILD
     ""
@@ -31,7 +33,7 @@ set(DEV_BUILD
 if(DEV_BUILD)
   set(BUILD_DESCRIPTION " (development build: ${DEV_BUILD})")
 else()
-  set(BUILD_DESCRIPTION "")
+  set(BUILD_DESCRIPTION " (Alpha 1)")
 endif()
 
 # Generate build date.

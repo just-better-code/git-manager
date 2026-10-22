@@ -32,7 +32,7 @@
 - Git Flow engine: `bash scripts/setup-git-flow.sh`; зафіксований git-flow-next 2.1.0 встановлюється в `build/tools/` з перевіркою checksum.
 - Конфігурація: `cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release -DUSE_SYSTEM_GIT=ON`.
 - Збирання: `cmake --build build/release --parallel 2`.
-- CMake target застосунку називається `gittyup`, output — `git-manager`. Не використовуйте `--target git-manager`: Make може залишити старий binary без relink. `package-ubuntu.sh` перед staging збирає актуальні application/helpers.
+- CMake target застосунку називається `gittyup`, output — `git-manager`. Не використовуйте `--target git-manager`: Make може залишити старий binary без relink. `package-ubuntu.sh` перед staging збирає target `gittyup`, який залежить від indexer/relauncher; тести для пакування не збираються. Версія пакета береться з генерованого `DebianVersion.txt`, prerelease має `~` для коректного порядку оновлень.
 - Запуск після успішного збирання: `build/release/git-manager`.
 - Збирання тестів: `cmake --build build/release --target check_build --parallel 2`, запуск: `ctest --test-dir build/release --output-on-failure`. Qt-тести використовують offscreen; глобальні налаштування змінюють лише окремо ввімкнені `GITTYUP_CI_TESTS`.
 - Скорочення цих команд — `bash scripts/dev.sh configure|build|test|run|package`. Без git-flow-next Flow integration-тести пропускаються; пропуски не є доказом готовності. Повний upstream-набір містить branches_panel/referencelist із публічною GitHub-фікстурою; обмежений мережевий sandbox не доводить їхню несправність.

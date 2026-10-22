@@ -35,6 +35,8 @@ Discover виключений за прямою вказівкою корист�
 
 Поточний етап зупинено за вказівкою користувача; ці два UI-штрихи ще не реалізовані. Стан, пакет, перевірки й порядок відновлення — у [HANDOFF.md](HANDOFF.md).
 
+**Alpha 1 (`0.2.0-alpha.1`)** пакує функціональний стан `.15` за окремим дорученням користувача. Ubuntu-версія `0.2.0~alpha.1` коректно новіша за попередні preview. Зібрані application/helpers; пакет пройшов перевірки launcher/runtime/engine, справжній чотирисекундний запуск та apt simulation встановлення. Функціональні тести повторно не запускалися; незавершені UI-штрихи й решта прогалин залишаються відкритими.
+
 Перевірка preview 0.1.0 від 2026-10-22 на Ubuntu 26.04 amd64: 36/36 CTest suites, без пропущених Qt-тестів. Перевірені screenshots Main/History/Git Flow. Виправлене падіння повторного відкриття repository handle через contextless підписки до RepositoryNotifier. Ці результати не замінюють ручну перевірку користувачем і не підтверджують можливості з колонки залишків.
 
 Preview `0.1.0~preview20261022.2`: 36/36 CTest suites без пропусків. SideBySideDiff/Workspace/TreeView/DiffView перевірили контекст, незмінність working tree/index при Ignore WS, word highlights, пошук видаленого тексту, вставки/видалення/CRLF/відсутність фінального newline, untracked-текст, PNG і доступність кнопок конфлікту при типовому side-by-side. Оновлені screenshots Main/History переглянуті. Ubuntu `.deb` містить Git Flow engine і desktop launcher.
