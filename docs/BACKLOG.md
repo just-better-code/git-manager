@@ -10,7 +10,7 @@
 
 Пакет `build/packages/git-manager_0.2.0~alpha.1-2_amd64.deb` пройшов runtime/launcher/engine та simulated apt upgrade revision 1→2. Усі B001–B007 увійшли до цього пакета.
 
-Поточний етап після `38c6571d`: B009–B011. Контекстний Flow і remote toolbar workflow реалізуються паралельно, координатор інтегрує графічний Merge/Rebase та окремі режими merge. Усі записи перевіряються лише на тимчасових repositories/local bare remotes. Центральна збірка почнеться після freeze production і test файлів усіх агентів.
+Етап B009–B011 після `38c6571d` завершений окремими комітами: Flow `3f9d8a4b`, граф Merge/Rebase `f1a05451`, remote workflow `b86a9bfc`. B012 також реалізований і перевірений; загальний пакет revision 4 готується. Усі записи перевіряються лише на тимчасових repositories/local bare remotes.
 
 ## B001 — Некоректне жовте накладання в side-by-side diff
 
@@ -93,7 +93,7 @@
 - Нові референси: `.reference/Screenshot_20261022_200813.png`, `Screenshot_20261022_200835.png`, `Screenshot_20261022_200849.png`.
 - Apply показує список stash; Sync дає вибрати Push then Pull або Pull then Push; dropdown Pull містить Fetch / Fetch All / Fetch More.
 - Скріни підтверджують склад і вигляд команд, не точну поведінку Sync/Fetch More. Узгодити її з реальними Git-сценаріями; не запускати наступну мережеву дію після помилки попередньої.
-- Статус: реалізовано й перевірено, готове до окремого коміту. Фінальні RemoteActions: 8 pass (4 успішних Sync + 2 submodule сценарії), 7 pass (4 failure guards + pinned-menu/OID), 3 pass (реальний depth/unshallow). Журнали `/tmp/git-manager-revision4-{remote-success,remote-guards,shallow-final}.log`. Перший прогін відтворив startup autofetch race у фікстурах і mutable remote URL guard; виправлено без послаблення assertions. Очікує загального пакета revision 4.
+- Статус: реалізовано й перевірено, окремий коміт `b86a9bfc`. Фінальні RemoteActions: 8 pass (4 успішних Sync + 2 submodule сценарії), 7 pass (4 failure guards + pinned-menu/OID), 3 pass (реальний depth/unshallow). Журнали `/tmp/git-manager-revision4-{remote-success,remote-guards,shallow-final}.log`. Перший прогін відтворив startup autofetch race у фікстурах і mutable remote URL guard; виправлено без послаблення assertions. Очікує загального пакета revision 4.
 
 ## B011 — Граф і вибір видимих гілок у Merge / Rebase
 
@@ -107,4 +107,5 @@
 - Репорт: `.reference/Screenshot_20261022_203217.png`, revision 3. Кнопки виглядають усі зліва й спрямованими вліво, хоча очікується відмінність між передачею вправо/вліво та відкатом `×`.
 - Перевірити кожний тип блока й порівняння, походження/призначення Stage/Unstage/Discard, доступність і розташування кнопок. Не міняти тільки glyph без правильної семантики дії.
 - На всьому центральному полі в користувача resize cursor. Він просить прибрати перетягування цієї межі, зберегти рівні колонки та звичайний arrow cursor на полі / pointer над кнопками.
-- Статус: новий репорт; брати після поточного B009–B011 без переривання етапу.
+- Статус: реалізовано й перевірено. SideBySideDiff — 44 pass, включно з 9 комбінаціями Stage/Unstage/Discard × insertion/deletion/replacement та equal-width/cursor/drag. Цільовий Workspace — 9 pass, MergeTarget після інтеграції — 9 pass. Журнали `/tmp/git-manager-revision4-{side-final,workspace-final,merge-integration}.log`; screenshots дій і Main/History переглянуті. Повний CTest не повторювався.
+- Узгоджена семантика: Stage — у лівий Index (← або × для видалення), Unstage — у правий Index (→ або × для зняття staged addition), Discard — у правий Working (→ або × для вставки без source). Висота кнопок відповідає target span/boundary; назви/tooltip пояснюють реальну дію. Git operation і logical block IDs не змінювати.
