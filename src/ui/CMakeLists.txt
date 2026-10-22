@@ -30,6 +30,7 @@ add_library(
   IgnoreDialog.cpp
   HotkeyManager.cpp
   IndexCompleter.cpp
+  IndexEditorDialog.cpp
   Location.cpp
   MainWindow.cpp
   MenuBar.cpp

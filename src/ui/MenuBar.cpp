@@ -591,6 +591,10 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   unstageAllHotkey.use(mUnstageAll);
   connect(mUnstageAll, &QAction::triggered, [this] { view()->unstage(); });
 
+  mIndexEditor = repository->addAction(tr("Index Editor…"));
+  mIndexEditor->setObjectName("command.indexEditor");
+  connect(mIndexEditor, &QAction::triggered, this, [this] { view()->openIndexEditor(); });
+
   repository->addSeparator();
 
   mCommit = repository->addAction(tr("Commit"));
@@ -1182,6 +1186,7 @@ void MenuBar::updateRepository() {
   mCommit->setEnabled(view && view->isCommitEnabled());
   mStageAll->setEnabled(view && view->isStageEnabled());
   mUnstageAll->setEnabled(view && view->isUnstageEnabled());
+  mIndexEditor->setEnabled(view && !view->repo().isBare());
   mAmendCommit->setEnabled(view);
 
   bool lfs = view && view->repo().lfsIsInitialized();
@@ -1347,6 +1352,7 @@ QList<QPair<QString, QAction *>> MenuBar::toolbarCommands() const {
           {"push", mPush}, {"checkout", mCheckout}, {"newBranch", mNewBranch},
           {"merge", mMerge}, {"rebase", mRebase}, {"stageAll", mStageAll},
           {"unstageAll", mUnstageAll}, {"amend", mAmendCommit},
+          {"indexEditor", mIndexEditor},
           {"stash", mStash}, {"applyStash", mStashPop}, {"refresh", mRefresh},
           {"output", mToggleLog}, {"tree", mToggleView},
           {"main", findChild<QAction *>("command.main")},

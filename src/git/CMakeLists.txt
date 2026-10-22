@@ -14,6 +14,7 @@ add_library(
   Hunk.cpp
   Id.cpp
   Index.cpp
+  IndexEditorState.cpp
   Object.cpp
   Patch.cpp
   Rebase.cpp

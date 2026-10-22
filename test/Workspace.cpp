@@ -5,6 +5,8 @@
 #include "ui/DoubleTreeWidget.h"
 #include "ui/DetailView.h"
 #include "ui/SideBySideDiff.h"
+#include "ui/IndexEditorDialog.h"
+#include "editor/TextEditor.h"
 #include "ui/BlameEditor.h"
 #include "ui/SearchField.h"
 #include "ui/DiffView/FileWidget.h"
@@ -16,6 +18,7 @@
 #include <QTabBar>
 #include "ui/TreeView.h"
 #include "ui/TreeProxy.h"
+#include "ui/DiffTreeModel.h"
 #include "ui/ReferenceView.h"
 #include <QAbstractItemModelTester>
 #include "ui/ToolBar.h"
@@ -80,6 +83,181 @@ class TestWorkspace : public QObject {
     write("// Workspace\nint main() {\n  return 2;\n}\n");
   }
 private slots:
+  void indexEditorSavesDraftsIndependentlyAndGuardsCancel() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    const auto match = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+        "sample.cpp", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+    QVERIFY(!match.isEmpty());
+    tree->setCurrentIndex(match.first());
+    window->menuBar()->findChild<QAction *>("command.indexEditor")->trigger();
+    QPointer<IndexEditorDialog> dialog = view->findChild<IndexEditorDialog *>();
+    QVERIFY(dialog);
+    auto status = dialog->findChild<QLabel *>("IndexEditorStatus");
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().startsWith("Ready."), 10000);
+    auto head = dialog->findChild<TextEditor *>("IndexEditorHead");
+    auto index = dialog->findChild<TextEditor *>("IndexEditorIndex");
+    auto working = dialog->findChild<TextEditor *>("IndexEditorWorking");
+    QVERIFY(head->readOnly());
+    QVERIFY(!index->readOnly());
+    auto text = [](TextEditor *editor) { return editor->get_text_range(0, editor->textLength()); };
+    QVERIFY(text(head).contains("return 0"));
+    QVERIFY(text(index).contains("return 1"));
+    QVERIFY(text(working).contains("return 2"));
+    const QByteArray workingDraft("// Workspace\nint main() {\n  return 3;\n}\n");
+    working->setTargetRange(0, working->textLength());
+    working->replaceTarget(workingDraft.size(), workingDraft.constData());
+    working->setSel(working->positionFromLine(2), working->positionFromLine(3));
+    QTest::mouseClick(dialog->findChild<QPushButton *>("TakeWorkingLines"), Qt::LeftButton);
+    QVERIFY(text(index).contains("return 3"));
+    auto saveIndex = dialog->findChild<QPushButton *>("SaveIndexDraft");
+    auto saveWorking = dialog->findChild<QPushButton *>("SaveWorkingDraft");
+    QVERIFY(saveIndex->isEnabled());
+    QVERIFY(saveWorking->isEnabled());
+    QTest::mouseClick(saveIndex, Qt::LeftButton);
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().startsWith("Index saved."), 10000);
+    QVERIFY(!index->modify());
+    QVERIFY(working->modify());
+    auto file = repo->workdir().filePath("sample.cpp");
+    QFile disk(file);
+    QVERIFY(disk.open(QIODevice::ReadOnly));
+    QVERIFY(disk.readAll().contains("return 2"));
+    disk.close();
+    QProcess show;
+    show.start("git", {"-C", repo->workdir().path(), "show", ":sample.cpp"});
+    QVERIFY(show.waitForFinished());
+    QCOMPARE(show.readAllStandardOutput(), workingDraft);
+    QTest::mouseClick(saveWorking, Qt::LeftButton);
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().startsWith("Working Tree saved."), 10000);
+    QVERIFY(disk.open(QIODevice::ReadOnly));
+    QCOMPARE(disk.readAll(), workingDraft);
+    disk.close();
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QTest::qWait(50);
+      QVERIFY(dialog->grab().save(QDir(shots).filePath("index-editor.png")));
+    }
+    index->appendText(6, "draft\n");
+    QVERIFY(index->modify());
+    dialog->reject();
+    auto cancel = dialog->findChild<QMessageBox *>();
+    QVERIFY(cancel);
+    cancel->reject();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(dialog->isVisible());
+    QVERIFY(text(index).endsWith("draft\n"));
+    dialog->reject();
+    auto discard = dialog->findChild<QPushButton *>("DiscardIndexEditorDrafts");
+    QVERIFY(discard);
+    QTest::mouseClick(discard, Qt::LeftButton);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!dialog);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void indexEditorKeepsDraftOnExternalIndexChange() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    view->setWorkspaceLayout(RepoView::HistoryLayout);
+    view->openIndexEditor("sample.cpp");
+    QPointer<IndexEditorDialog> dialog = view->findChild<IndexEditorDialog *>();
+    QVERIFY(dialog);
+    auto status = dialog->findChild<QLabel *>("IndexEditorStatus");
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().startsWith("Ready."), 10000);
+    auto editor = dialog->findChild<TextEditor *>("IndexEditorIndex");
+    editor->appendText(6, "draft\n");
+    const auto draft = editor->get_text_range(0, editor->textLength());
+    QCOMPARE(QProcess::execute("git", {"-C", repo->workdir().path(), "add", "sample.cpp"}), 0);
+    QTest::mouseClick(dialog->findChild<QPushButton *>("SaveIndexDraft"), Qt::LeftButton);
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("index entry changed"), 10000);
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), draft);
+    QVERIFY(editor->modify());
+    QVERIFY(dialog->findChild<QPushButton *>("SaveIndexDraft")->isEnabled());
+    dialog->reject();
+    QTest::mouseClick(dialog->findChild<QPushButton *>("DiscardIndexEditorDrafts"), Qt::LeftButton);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void externalCommitRefreshesWorkingFileStatus_data() {
+    QTest::addColumn<bool>("linked");
+    QTest::newRow("ordinary worktree") << false;
+    QTest::newRow("linked worktree") << true;
+  }
+  void externalCommitRefreshesWorkingFileStatus() {
+    qRegisterMetaType<git::Reference>("Reference");
+    QFETCH(bool, linked);
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QTemporaryDir other;
+    git::Repository active = repo;
+    if (linked) {
+      const auto workdir = other.filePath("linked tree");
+      QCOMPARE(QProcess::execute("git", {"-C", repo->workdir().path(), "worktree", "add", "-b", "linked", workdir}), 0);
+      active = git::Repository::open(workdir);
+      QVERIFY(active.isValid());
+      QFile file(active.workdir().filePath("sample.cpp"));
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      file.write("// Workspace\nint main() {\n  return 2;\n}\n");
+    }
+    QPointer<MainWindow> window = new MainWindow(active);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    QCOMPARE(view->repo().workdir().canonicalPath(), active.workdir().canonicalPath());
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    auto changed = [tree] {
+      const auto indexes = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+          "sample.cpp", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+      return !indexes.isEmpty() && indexes.first().data(DiffTreeModel::CategoryRole).toInt() == DiffTreeModel::Changed;
+    };
+    QVERIFY(changed());
+    QSignalSpy references(active.notifier(), &git::RepositoryNotifier::referenceUpdated);
+    QTest::qWait(100);
+    const auto path = active.workdir().path();
+    QCOMPARE(QProcess::execute("git", {"-C", path, "add", "sample.cpp"}), 0);
+    QCOMPARE(QProcess::execute("git", {"-C", path, "commit", "-m", "External commit"}), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(references.size() > 0, 7000);
+    // No worktree bytes changed. Git metadata alone must invalidate the list.
+    QTRY_VERIFY_WITH_TIMEOUT(!changed(), 7000);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void externalTagsAndBranchesRefreshUnifiedNavigation() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto tree = view->navigationWidget()->findChild<ReferenceView *>();
+    auto present = [tree](const QString &ref) {
+      return !tree->model()->match(tree->model()->index(0, 0), ReferenceView::QualifiedNameRole,
+          ref, 1, Qt::MatchFixedString | Qt::MatchRecursive).isEmpty();
+    };
+    QVERIFY(!present("refs/tags/external/tag"));
+    const auto path = repo->workdir().path();
+    QCOMPARE(QProcess::execute("git", {"-C", path, "tag", "external/tag"}), 0);
+    QCOMPARE(QProcess::execute("git", {"-C", path, "branch", "external/branch"}), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(present("refs/tags/external/tag"), 7000);
+    QVERIFY(present("refs/heads/external/branch"));
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
   void blockRevertKeepsStagingAndAllowsCancel() {
     Test::ScratchRepository repo;
     prepare(repo);

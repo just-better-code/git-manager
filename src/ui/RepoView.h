@@ -94,6 +94,7 @@ public:
   void resetWorkspaceLayout();
   void navigateChange(bool previous = false);
   void stageSelection(bool staged);
+  void openIndexEditor(const QString &path = QString());
 
   Repository *remoteRepo();
 
