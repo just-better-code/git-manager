@@ -2,11 +2,12 @@
 
 Користувач відновив ціль після релізу Alpha 1. Загальна ціль активна й не завершена: користувач ще має особисто перевірити та схвалити реалізацію.
 
-Початкова **Alpha 1** (`0.2.0-alpha.1`, Ubuntu `0.2.0~alpha.1`) зафіксована в `e242cae0`, дзеркальні scrollbars/номери та ширина назви diff — у `db56f9cc` (revision 1). Поточний завершений етап — **Ubuntu revision 3**, `0.2.0~alpha.1-3`. Нові репорти вести в [BACKLOG.md](BACKLOG.md), не перериваючи поточний етап; користувач дозволив делегування, збірки координуються централізовано.
+Початкова **Alpha 1** (`0.2.0-alpha.1`, Ubuntu `0.2.0~alpha.1`) зафіксована в `e242cae0`, дзеркальні scrollbars/номери та ширина назви diff — у `db56f9cc` (revision 1). Поточний завершений етап коду — **Ubuntu revision 4**, `0.2.0~alpha.1-4`. Нові репорти вести в [BACKLOG.md](BACKLOG.md), не перериваючи поточний етап; користувач дозволив делегування, збірки координуються централізовано.
 
 ## Зафіксований стан
 
 - Гілка: `feature/smartgit-workspace`. Index Editor і metadata refresh зафіксовані в `63621f81` — `feat: add independent index editing and refresh external Git changes`.
+- Revision 4: `3f9d8a4b` — контекстний Git Flow Start/Integrate/Finish/Recovery; `f1a05451` — filtered commit graph і grouped roots для Merge/Rebase, явні merge modes; `b86a9bfc` — ordered Sync, Pull/Apply dropdown, окремий Pop та Fetch More; `1f30a403` — напрямки/видалення block actions і рівні нерухомі половини diff.
 - Revision 3: Stage/Unstage окремих логічних блоків у side-by-side, асинхронна перевірка canonical snapshot, EOF mapping, guards clean filters/Working/index/HEAD; інші blocks/files і робочі bytes зберігаються. Split-index filter lookup використовує тільки приватну розгорнуту копію, справжній index незмінний після load.
 - Local → Undo Last Commit… (`Ctrl+Alt+R`) скасовує неопублікований локальний коміт зі збереженням Working/untracked і очищенням staging. Попередній staging зберігається standalone index backup, шлях у Details. Cancel, first commit→unborn, merge→first parent, linked worktree перевірені; stale/locks/pending/conflicts/corrupt/published/detached/shallow boundary відхиляються.
 - Revision 2: усі stash newest-first, preview/Apply/Pop/Drop за OID із безпечним підтвердженням Drop; selection переживає refresh/Main↔History. Local використовує реальні selected-file дії, Options перенесено в Edit, верхній Tools прибрано. Persistent branch expander прихований/вимкнений.
@@ -21,13 +22,22 @@
 
 ## Пакет для користувача
 
-Останній готовий пакет: [**Git Manager Alpha 1, revision 3** — `git-manager_0.2.0~alpha.1-3_amd64.deb`](../build/packages/git-manager_0.2.0~alpha.1-3_amd64.deb), Ubuntu 26.04 amd64. Містить desktop launcher та git-flow-next 2.1.0. Після встановлення повністю перезапустити застосунок.
+Останній готовий пакет: [**Git Manager Alpha 1, revision 4** — `git-manager_0.2.0~alpha.1-4_amd64.deb`](../build/packages/git-manager_0.2.0~alpha.1-4_amd64.deb), Ubuntu 26.04 amd64. Містить desktop launcher та git-flow-next 2.1.0. Після встановлення повністю перезапустити застосунок.
 
-SHA-256: `14e81224308dcb94acd966a5a2003ce32dd73a8148b142999b1ec89179de43aa`.
+SHA-256: `40929f5b9d885211cc4f324776cc9a9c1794be56927c16328c4f54a3d7ec83ca`.
 
 Артефакти `build/` і локальні журнали не зберігаються в Git. `.16` не створювався: після `.15` користувач замовив Alpha 1.
 
-## Перевірки Alpha 1 revision 3
+## Перевірки Alpha 1 revision 4
+
+- Actual target `gittyup` і змінені test targets зібрані централізовано після freeze агентів. Фінальні build logs: `/tmp/git-manager-revision4-{remote-fix-build-final,diff-build}.log`.
+- FlowToolbar — 9 pass, після UI-уточнень routing ще 3 pass; Full/Light, literal custom prefixes, parent-ahead Integrate, Finish та detached recovery. CommitGraphPicker — 5 pass: async paging/deep target, roots/tracking/filter, незмінність repository config. MergeTarget — 9 pass: шість merge/rebase режимів на реальних Git fixtures, Cancel/stale; після інтеграції повторно 9 pass.
+- RemoteActions — 8 pass (4 successful Sync + 2 submodule сценарії), 7 pass (4 failure guards + pinned-menu/stash OID), 3 pass (actual depth/unshallow через локальний git daemon). Журнали `/tmp/git-manager-revision4-{remote-success,remote-guards,shallow-final}.log`. Мережевий тест запускався з дозволеним localhost listener, без зовнішнього сервера. Початкові failures mutable remote URL guard/startup autofetch fixture виправлені без послаблення assertions.
+- SideBySideDiff — 44 pass, цільовий Workspace — 9 pass. Stage/Unstage/Discard × insertion/deletion/replacement, placement біля target span, cursor/drag/equal halves, actual blob/WT preservation і Main/History. Журнали `/tmp/git-manager-revision4-{side-final,workspace-final,merge-integration}.log`. Повний CTest не повторювався.
+- Переглянуті screenshots у `build/verification/revision4/`: Main/History, context Flow/menus, graph roots і Merge, block actions. Inventory референсів оновлено; оригінали збережено. B009–B012 завершені; загальна ціль ще потребує решти parity та особистого схвалення користувача.
+- Пакет пройшов launcher/runtime/licenses/Flow та справжній чотирисекундний запуск; apt simulation оновила встановлену revision 3 до revision 4. Журнали `/tmp/git-manager-alpha1-revision4-{package,verification}.log`. Відтворення: `bash scripts/dev.sh package '0.2.0~alpha.1-4'`. Користувачеві надано файл і готові сценарії; схвалення ще немає. Жодного push не виконувалося.
+
+## Перевірки Alpha 1 revision 3 (історія)
 
 - Зібрано actual target `gittyup` та змінені test targets. Фінальні журнали `/tmp/git-manager-revision3-{final-build,split-build-final,index-build}.log`. Новий Undo test target після CMake reconfigure збирався окремим свіжим invocation; попередню збірку перед цим завершено.
 - IndexEditorState — 16 pass, UndoLastCommit — 17 pass, SideBySideDiff — 34 pass, цільовий Workspace — 9 pass. Журнали `/tmp/git-manager-revision3-{index-final,undo-final,diff,workspace-final}.log`. Перевірені точні blob/WT bytes, CRLF/BOM/EOF, mode/flags, split index, незалежні чужі staged entries, stale/locks/filters та UI Cancel/Accept. Повний CTest не повторювався.
@@ -77,7 +87,7 @@ SHA-256: `14e81224308dcb94acd966a5a2003ce32dd73a8148b142999b1ec89179de43aa`.
 
 У пакуванні Alpha 1 реалізовано збірку target `gittyup` замість default build: він залежить від `gittyup-indexer` та `gittyup-relauncher`, тому всі executable актуальні без зайвого збирання тестів. `git-manager` є лише OUTPUT_NAME. Версія `.deb` тепер походить із генерованого `DebianVersion.txt`, без автоматичного preview-суфікса.
 
-Подальший функціональний залишок: B009–B011 з нових референсів, групування/пошук репозиторіїв, вибірковий stash/rename stash, overview, синхронізація прокрутки three-way Index Editor, явне видалення index entry у редакторі, Local rename/line endings/інші reset modes та розширені операції з історією. UI відновлення Undo backup ще немає; сам backup читається стандартним Git. Повний перелік — у parity-документі; не звужувати загальну ціль до завершеного етапу.
+Подальший функціональний залишок: групування/пошук репозиторіїв, вибірковий stash/rename stash, overview, синхронізація прокрутки three-way Index Editor, явне видалення index entry у редакторі, Local rename/line endings/інші reset modes та розширені операції з історією. Для Remote залишаються initial clone depth/Set Depth, subtree та реальні SSH/HTTPS credentials; для graph picker — вимірювання startup на дуже багатьох refs. UI відновлення Undo backup ще немає; сам backup читається стандартним Git. Повний перелік — у parity-документі; не звужувати загальну ціль до завершеного етапу.
 
 ## Постійні обмеження
 
