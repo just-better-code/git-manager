@@ -43,10 +43,29 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QMessageBox>
+#include <QPainter>
 #include <qnamespace.h>
 #include <qtreeview.h>
 
 namespace {
+
+class DiffTitleLabel : public QLabel {
+public:
+  using QLabel::QLabel;
+  QSize sizeHint() const override {
+    auto hint = QLabel::sizeHint();
+    hint.setWidth(qBound(80, hint.width() + 12, 480));
+    return hint;
+  }
+  QSize minimumSizeHint() const override { return {80, QLabel::sizeHint().height()}; }
+protected:
+  void paintEvent(QPaintEvent *) override {
+    QPainter painter(this);
+    painter.setPen(palette().color(QPalette::WindowText));
+    painter.drawText(contentsRect(), Qt::AlignLeft | Qt::AlignVCenter,
+                     fontMetrics().elidedText(text(), Qt::ElideMiddle, contentsRect().width()));
+  }
+};
 
 const QString kSplitterKey = QString("diffsplitter");
 // Resolve these after the application has installed its language catalog.
@@ -91,11 +110,11 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
   tools->setStyleSheet("QToolBar { border: none; spacing: 2px; } "
       "QToolButton { padding: 2px 12px 2px 4px; min-height: 20px; } "
       "QToolButton::menu-indicator { subcontrol-position: right center; right: 2px; }");
-  mDiffTitle = new QLabel(tr("Changes"), tools);
+  mDiffTitle = new DiffTitleLabel(tr("Changes"), tools);
   mDiffTitle->setObjectName("DiffTitle");
   mDiffTitle->setTextFormat(Qt::PlainText);
   mDiffTitle->setMinimumWidth(80);
-  mDiffTitle->setMaximumWidth(180);
+  mDiffTitle->setMaximumWidth(480);
   mDiffTitle->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
   tools->addWidget(mDiffTitle);
 

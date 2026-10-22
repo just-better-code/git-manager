@@ -7,6 +7,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QScrollBar>
 #include <QSyntaxHighlighter>
 #include <QTextBlock>
 
@@ -115,8 +116,68 @@ DiffEditor::DiffEditor(QWidget *parent) : QPlainTextEdit(parent) {
   if (size > 0) font.setPointSize(size);
   setFont(font);
   mGutter = new NumberGutter(this);
+  mOuterScroll = new QScrollBar(Qt::Vertical, this);
+  mOuterScroll->setObjectName("DiffOuterScroll");
+  setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   mSyntax = new DiffSyntaxHighlighter(this);
-  connect(this, &QPlainTextEdit::updateRequest, this, [this] { mGutter->update(); });
+  const QString scrollStyle = QStringLiteral(
+      "QScrollBar:vertical { width: 8px; background: palette(base); margin: 0; }"
+      "QScrollBar:horizontal { height: 8px; background: palette(base); margin: 0; }"
+      "QScrollBar::handle { background: palette(mid); border-radius: 3px; }"
+      "QScrollBar::handle:vertical { min-height: 24px; }"
+      "QScrollBar::handle:horizontal { min-width: 24px; }"
+      "QScrollBar::handle:hover { background: palette(dark); }"
+      "QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }"
+      "QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }");
+  mOuterScroll->setStyleSheet(scrollStyle);
+  horizontalScrollBar()->setStyleSheet(scrollStyle);
+  connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int min, int max) {
+    mOuterScroll->setRange(min, max);
+    positionGutter();
+  });
+  connect(verticalScrollBar(), &QScrollBar::valueChanged, mOuterScroll, &QScrollBar::setValue);
+  connect(mOuterScroll, &QScrollBar::valueChanged, verticalScrollBar(), &QScrollBar::setValue);
+  setOuterEdge(Qt::LeftEdge);
+  connect(this, &QPlainTextEdit::updateRequest, this, [this] {
+    positionGutter();
+    mGutter->update();
+  });
+}
+
+DiffEditor::~DiffEditor() {
+  disconnect(this, nullptr, this, nullptr);
+  for (auto child : findChildren<QObject *>())
+    disconnect(child, nullptr, this, nullptr);
+}
+
+void DiffEditor::setOuterEdge(Qt::Edge edge) {
+  mOuterEdge = edge;
+  setLayoutDirection(Qt::LeftToRight);
+  viewport()->setLayoutDirection(Qt::LeftToRight);
+  horizontalScrollBar()->setLayoutDirection(Qt::LeftToRight);
+  auto option = document()->defaultTextOption();
+  option.setTextDirection(Qt::LeftToRight);
+  option.setAlignment(Qt::AlignLeft);
+  document()->setDefaultTextOption(option);
+  positionGutter();
+}
+
+void DiffEditor::positionGutter() {
+  const bool scrolling = verticalScrollBar()->maximum() > verticalScrollBar()->minimum();
+  const int scrollWidth = scrolling ? 8 : 0;
+  const int margin = mNumberWidth + scrollWidth;
+  const QMargins margins(mOuterEdge == Qt::LeftEdge ? margin : 0, 0,
+                         mOuterEdge == Qt::RightEdge ? margin : 0, 0);
+  if (viewportMargins() != margins) setViewportMargins(margins);
+  const auto area = viewport()->geometry();
+  mGutter->setGeometry(mOuterEdge == Qt::LeftEdge ? area.left() - mNumberWidth
+                                                : area.right() + 1,
+                       area.top(), mNumberWidth, area.height());
+  mOuterScroll->setPageStep(verticalScrollBar()->pageStep());
+  mOuterScroll->setSingleStep(verticalScrollBar()->singleStep());
+  mOuterScroll->setGeometry(mOuterEdge == Qt::LeftEdge ? 0 : mGutter->geometry().right() + 1,
+                            area.top(), 8, area.height());
+  mOuterScroll->setVisible(scrolling);
 }
 
 int DiffEditor::gutterWidth() const {
@@ -131,8 +192,8 @@ void DiffEditor::setContent(const QString &path, const QString &source,
   mSyntax->configure(path, source, lines);
   setPlainText(text.join('\n'));
   mSyntax->rehighlight();
-  setViewportMargins(gutterWidth(), 0, 0, 0);
-  mGutter->setGeometry(0, 0, gutterWidth(), height());
+  mNumberWidth = gutterWidth();
+  setOuterEdge(mOuterEdge);
   mGutter->update();
 }
 
@@ -167,7 +228,7 @@ void DiffEditor::paintEvent(QPaintEvent *event) {
 
 void DiffEditor::resizeEvent(QResizeEvent *event) {
   QPlainTextEdit::resizeEvent(event);
-  mGutter->setGeometry(0, 0, gutterWidth(), height());
+  positionGutter();
 }
 
 void DiffEditor::paintNumbers(QPaintEvent *event) {
@@ -182,7 +243,9 @@ void DiffEditor::paintNumbers(QPaintEvent *event) {
     if (top > event->rect().bottom()) break;
     const auto height = blockBoundingRect(block).height();
     if (row < mLines.size() && mLines[row].number > 0)
-      painter.drawText(QRectF(0, top, mGutter->width() - 5, height), Qt::AlignRight | Qt::AlignVCenter,
+      painter.drawText(QRectF(5, top, mGutter->width() - 10, height),
+                       (mOuterEdge == Qt::LeftEdge ? Qt::AlignRight : Qt::AlignLeft) |
+                           Qt::AlignVCenter | Qt::TextForceLeftToRight,
                        QString::number(mLines[row].number));
     top += height;
     block = block.next();

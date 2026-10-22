@@ -149,6 +149,7 @@ private slots:
     QByteArray original;
     for (int i = 0; i < 220; ++i)
       original += i == 10 ? QByteArray("\n") : "line " + QByteArray::number(i) + '\n';
+    original.replace("line 3\n", "line 3 " + QByteArray(240, 'x') + '\n');
     QByteArray inserted;
     for (int i = 0; i < 80; ++i) inserted += "added " + QByteArray::number(i) + '\n';
     auto changed = original;
@@ -161,6 +162,18 @@ private slots:
     QVERIFY(QTest::qWaitForWindowExposed(&view));
     auto before = view.findChild<QPlainTextEdit *>("DiffOld");
     auto after = view.findChild<QPlainTextEdit *>("DiffNew");
+    before->verticalScrollBar()->setValue(0);
+    for (auto editor : {before, after}) {
+      QTRY_VERIFY(editor->horizontalScrollBar()->maximum() > 80);
+      QTextCursor cursor(editor->document()->findBlockByNumber(3));
+      editor->horizontalScrollBar()->setValue(0);
+      const int start = editor->cursorRect(cursor).left();
+      editor->horizontalScrollBar()->setValue(40);
+      QCOMPARE(editor->cursorRect(cursor).left(), start - 40);
+      editor->horizontalScrollBar()->setValue(0);
+    }
+    const QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) QVERIFY(view.grab().save(QDir(shots).filePath(removed ? "outer-scroll-deletion.png" : "outer-scroll-insertion.png")));
     QCOMPARE(before->toPlainText(), QString::fromUtf8(original.chopped(1)));
     QCOMPARE(after->toPlainText(), QString::fromUtf8(changed.chopped(1)));
     auto compact = removed ? after : before;
@@ -170,16 +183,15 @@ private slots:
     QVERIFY(compact->document()->findBlockByNumber(10).text().isEmpty());
     // Scrolling within the insertion anchors the old side at the insertion
     // boundary rather than allocating eighty empty placeholder lines.
-    extended->verticalScrollBar()->setValue(70);
+    extended->findChild<QScrollBar *>("DiffOuterScroll")->setValue(70);
     QCOMPARE(compact->verticalScrollBar()->value(), 50);
-    extended->verticalScrollBar()->setValue(155);
+    extended->findChild<QScrollBar *>("DiffOuterScroll")->setValue(155);
     QCOMPARE(compact->verticalScrollBar()->value(), 75);
-    compact->verticalScrollBar()->setValue(100);
+    compact->findChild<QScrollBar *>("DiffOuterScroll")->setValue(100);
     QCOMPARE(extended->verticalScrollBar()->value(), 180);
     view.navigateChange(true);
     QCOMPARE(compact->textCursor().block().text(), QString("line 50"));
     QCOMPARE(extended->textCursor().block().text(), QString("added 0"));
-    const QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
     if (!shots.isEmpty()) QVERIFY(view.grab().save(QDir(shots).filePath(removed ? "compact-deletion.png" : "compact-insertion.png")));
   }
   void selectedPathDiffIsLiteralAndKeepsComparisonSides() {
