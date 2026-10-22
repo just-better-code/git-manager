@@ -6,6 +6,7 @@ add_library(
   BlameMargin.cpp
   ColumnView.cpp
   CommitList.cpp
+  CommitGraphPicker.cpp
   CommitToolBar.cpp
   CommitEditor.cpp
   ContextMenuButton.cpp

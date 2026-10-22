@@ -15,6 +15,8 @@
 #include <QTimer>
 
 class Index;
+class QAbstractListModel;
+class QAbstractItemDelegate;
 
 namespace git {
 class Commit;
@@ -33,6 +35,10 @@ public:
   };
 
   CommitList(Index *index, QWidget *parent = nullptr);
+  static QAbstractListModel *createPickerModel(const git::Repository &repo, QObject *parent);
+  static QAbstractItemDelegate *createPickerDelegate(const git::Repository &repo, QObject *parent);
+  static void configurePicker(QAbstractListModel *model, const QStringList &roots,
+                              const QString &filter, bool includeTracked);
 
   // Get the status diff item.
   git::Diff status() const;
