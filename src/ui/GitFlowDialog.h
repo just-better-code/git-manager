@@ -16,7 +16,10 @@ class GitFlowDialog : public QDialog {
   Q_OBJECT
 public:
   explicit GitFlowDialog(RepoView *view);
-  void selectOperation(const QString &topic, const QString &operation);
+  void selectOperation(const QString &topic, const QString &operation,
+                       const QString &name = QString());
+  void selectConfiguration();
+  void selectRecovery(bool abort = false);
   void reject() override;
 private:
   void reload();

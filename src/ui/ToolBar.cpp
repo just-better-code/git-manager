@@ -41,6 +41,9 @@
 #include <QSettings>
 #include <QLabel>
 #include <QVBoxLayout>
+#include <QFutureWatcher>
+#include <QTimer>
+#include <QtConcurrent>
 
 namespace {
 
@@ -71,15 +74,9 @@ const QString kStyleSheet = "QToolButton {"
                             "  border-top-left-radius: 0px;"
                             "  border-bottom-left-radius: 0px"
                             "}"
-                            "QToolButton::menu-indicator {"
-                            "  image: none"
-                            "}"
                             "QToolButton::menu-button {"
                             "  border: none;"
                             "  width: 10px"
-                            "}"
-                            "QToolButton::menu-arrow {"
-                            "  image: none"
                             "}";
 
 void drawPopupChevron(qreal width, qreal height, QPainter &painter,
@@ -885,8 +882,34 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   mCommitAction = addAction(tr("Commit"));
   connect(mCommitAction, &QAction::triggered, this, [this] { if (currentView()) currentView()->commit(); });
   mFlowAction = addAction(tr("Git Flow"));
-  connect(mFlowAction, &QAction::triggered, this, [this] {
-    if (currentView()) (new GitFlowDialog(currentView()))->open();
+  mFlowAction->setEnabled(false);
+  mFlowAction->setToolTip(tr("Reading Git Flow branch context…"));
+  mFlowAction->setProperty("toolbarLabel", tr("Git Flow"));
+  mFlowMenu = new QMenu(this);
+  mFlowMenu->setObjectName("GitFlowToolbarMenu");
+  mFlowAction->setMenu(mFlowMenu);
+  connect(mFlowAction, &QAction::triggered, this, &ToolBar::openFlowPrimary);
+  connect(mFlowMenu, &QMenu::aboutToShow, this, &ToolBar::requestFlowContext);
+  mFlowTimer = new QTimer(this);
+  mFlowTimer->setSingleShot(true);
+  mFlowTimer->setInterval(40);
+  connect(mFlowTimer, &QTimer::timeout, this, [this] {
+    if (mFlowReadRunning || !mFlowReadPending || mFlowWorkdir.isEmpty()) return;
+    mFlowReadRunning = true;
+    mFlowReadPending = false;
+    const auto generation = mFlowGeneration;
+    const auto workdir = mFlowWorkdir;
+    auto watcher = new QFutureWatcher<git::GitFlowContext>(this);
+    connect(watcher, &QFutureWatcher<git::GitFlowContext>::finished, this,
+            [this, watcher, generation, workdir] {
+      const auto context = watcher->result();
+      watcher->deleteLater();
+      mFlowReadRunning = false;
+      if (generation == mFlowGeneration && workdir == mFlowWorkdir)
+        applyFlowContext(context);
+      if (mFlowReadPending) mFlowTimer->start();
+    });
+    watcher->setFuture(QtConcurrent::run([workdir] { return git::GitFlowContext::read(workdir); }));
   });
   mPerspectiveAction = new QAction(tr("History Perspective"), this);
   mPerspectiveAction->setObjectName("command.togglePerspective");
@@ -1076,6 +1099,10 @@ void ToolBar::applyCommands(const QStringList &ids, bool textBelowIcons) {
       mCommandIds << id;
     } else if (mCommands.contains(id) && !mCommandIds.contains(id)) {
       addAction(mCommands.value(id));
+      if (id == "gitFlow") {
+        if (auto button = qobject_cast<QToolButton *>(widgetForAction(mFlowAction)))
+          button->setPopupMode(QToolButton::MenuButtonPopup);
+      }
       mCommandIds << id;
     }
   }
@@ -1182,10 +1209,142 @@ void ToolBar::updateButtons(int ahead, int behind) {
 
 void ToolBar::updateRepository() {
   RepoView *view = currentView();
-  mFlowAction->setEnabled(view && !view->repo().isBare());
+  mFlowAction->setEnabled(view && !view->repo().isBare() &&
+                          view->repo().workdir().path() == mFlowContext.workdir);
   mStageAction->setEnabled(view && view->isStageEnabled());
   mUnstageAction->setEnabled(view && view->isUnstageEnabled());
   mCommitAction->setEnabled(view && view->isCommitEnabled());
+  requestFlowContext();
+}
+
+ToolBar::~ToolBar() {
+  if (mFlowTimer) mFlowTimer->stop();
+  for (auto watcher : findChildren<QFutureWatcherBase *>())
+    disconnect(watcher, nullptr, this, nullptr);
+}
+
+void ToolBar::requestFlowContext() {
+  if (!mFlowTimer) return;
+  auto view = currentView();
+  const auto workdir = view && !view->repo().isBare() ? view->repo().workdir().path() : QString();
+  if (workdir != mFlowWorkdir) {
+    mFlowWorkdir = workdir;
+    mFlowContext = {};
+    mFlowAction->setEnabled(false);
+    mFlowMenu->clear();
+  }
+  ++mFlowGeneration;
+  mFlowReadPending = !workdir.isEmpty();
+  if (mFlowReadPending) mFlowTimer->start();
+}
+
+void ToolBar::openFlowPrimary() {
+  auto view = currentView();
+  if (!view || view->repo().workdir().path() != mFlowContext.workdir) return;
+  auto dialog = new GitFlowDialog(view);
+  if (!mFlowContext.available ||
+      (!mFlowContext.error.isEmpty() && mFlowContext.primary != git::GitFlowContext::Recover)) {
+    dialog->selectConfiguration();
+    dialog->open();
+    return;
+  }
+  switch (mFlowContext.primary) {
+  case git::GitFlowContext::Configure: dialog->selectConfiguration(); break;
+  case git::GitFlowContext::Recover: dialog->selectRecovery(); break;
+  case git::GitFlowContext::Start:
+    dialog->selectOperation(mFlowContext.configuration.topics.contains("feature")
+        ? "feature" : mFlowContext.configuration.topics.value(0), "start");
+    break;
+  case git::GitFlowContext::Integrate:
+    dialog->selectOperation(mFlowContext.topic, "update", mFlowContext.name); break;
+  case git::GitFlowContext::Finish:
+    dialog->selectOperation(mFlowContext.topic, "finish", mFlowContext.name); break;
+  }
+  dialog->open();
+}
+
+void ToolBar::applyFlowContext(const git::GitFlowContext &context) {
+  mFlowContext = context;
+  const bool pending = context.recovery.active || !context.recovery.error.isEmpty();
+  const bool operations = context.available && context.configuration.initialized &&
+                          context.error.isEmpty() && !pending;
+  QString hint, icon, action;
+  switch (context.primary) {
+  case git::GitFlowContext::Configure:
+    hint = tr("Configure this repository's Git Flow workflow."); icon = "settings"; action = "configure"; break;
+  case git::GitFlowContext::Start:
+    hint = tr("Start a new Git Flow feature."); icon = "git-branch"; action = "start"; break;
+  case git::GitFlowContext::Integrate:
+    hint = tr("Integrate %1 into %2 (%3 parent commits to include).")
+        .arg(context.parent, context.branch).arg(context.parentAhead);
+    icon = "git-merge"; action = "update"; break;
+  case git::GitFlowContext::Finish:
+    hint = tr("Finish Git Flow %1 %2.").arg(context.topic, context.name);
+    icon = "git-commit-horizontal"; action = "finish"; break;
+  case git::GitFlowContext::Recover:
+    hint = tr("Continue or abort the pending Git Flow operation."); icon = "circle-alert"; action = "recovery"; break;
+  }
+  if (!context.error.isEmpty()) hint = context.error;
+  else if (!context.available) hint = tr("Git Flow engine is unavailable. Open configuration for details.");
+  mFlowAction->setToolTip(hint);
+  mFlowAction->setIcon(Icons::get(icon));
+  mFlowAction->setProperty("flowPrimaryAction", action);
+  mFlowAction->setEnabled(currentView() && !currentView()->repo().isBare());
+  mFlowMenu->clear();
+  QPointer<RepoView> owner = currentView();
+  auto operation = [this, owner](const QString &label, const QString &topic,
+                                const QString &op, const QString &name, bool enabled) {
+    auto item = mFlowMenu->addAction(label);
+    item->setEnabled(enabled);
+    item->setProperty("flowOperation", op);
+    item->setProperty("flowTopic", topic);
+    if ((op == "publish" || op == "track") && !mFlowContext.remoteAvailable)
+      item->setToolTip(tr("Configure the Git Flow remote before publishing or tracking a branch."));
+    connect(item, &QAction::triggered, this, [this, owner, topic, op, name] {
+      if (!owner || owner != currentView()) return;
+      auto dialog = new GitFlowDialog(owner);
+      dialog->selectOperation(topic, op, name);
+      dialog->open();
+    });
+  };
+  if (pending) {
+    for (bool abort : {false, true}) {
+      auto item = mFlowMenu->addAction(abort ? tr("Abort Pending Operation…") : tr("Continue Pending Operation…"));
+      item->setEnabled(context.available && context.recovery.active && context.error.isEmpty());
+      connect(item, &QAction::triggered, this, [this, owner, abort] {
+        if (!owner || owner != currentView()) return;
+        auto dialog = new GitFlowDialog(owner);
+        dialog->selectRecovery(abort);
+        dialog->open();
+      });
+    }
+  } else {
+    operation(tr("Start Feature…"), "feature", "start", {}, operations && context.configuration.topics.contains("feature"));
+    if (!context.topic.isEmpty()) {
+      operation(tr("Integrate %1…").arg(context.parent), context.topic, "update", context.name,
+                operations && context.canIntegrate);
+      if (context.topic != "support")
+        operation(tr("Finish %1…").arg(context.topic), context.topic, "finish", context.name,
+                  operations && context.canFinish);
+      operation(tr("Publish %1…").arg(context.topic), context.topic, "publish", context.name,
+                operations && context.remoteAvailable);
+    }
+    mFlowMenu->addSeparator();
+    for (const auto &topic : context.configuration.topics) {
+      if (topic != "feature") operation(tr("Start %1…").arg(topic), topic, "start", {}, operations);
+      operation(tr("Track %1…").arg(topic), topic, "track", {}, operations && context.remoteAvailable);
+    }
+  }
+  mFlowMenu->addSeparator();
+  auto configure = mFlowMenu->addAction(tr("Configure…"));
+  configure->setObjectName("ConfigureToolbarGitFlow");
+  configure->setEnabled(!pending);
+  connect(configure, &QAction::triggered, this, [this, owner] {
+    if (!owner || owner != currentView()) return;
+    auto dialog = new GitFlowDialog(owner);
+    dialog->selectConfiguration();
+    dialog->open();
+  });
 }
 
 void ToolBar::updateRemote(int ahead, int behind) {
