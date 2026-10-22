@@ -708,12 +708,113 @@ private slots:
     QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualRect(leaf).center());
     QTRY_COMPARE(repo->head().name(), QString("work/ui/sidebar"));
     QTRY_VERIFY(!view->isLoading());
+    QVERIFY(tree->isVisible());
+    QVERIFY(!tree->rootIndex().isValid());
     QVERIFY(repo->stashRef().isValid());
     ReferenceView popup(repo, ReferenceView::AllRefs, true);
     const auto flat = popup.model()->match(popup.model()->index(0, 0), Qt::DisplayRole,
         "work/ui/sidebar", 1, Qt::MatchFixedString | Qt::MatchRecursive);
     QVERIFY(!flat.isEmpty());
     QVERIFY(!flat.first().parent().parent().isValid());
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void unifiedReferencesFilterAcrossLocalRemoteAndTags() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    const auto path = repo->workdir().path();
+    auto git = [&path](const QStringList &args) {
+      if (QProcess::execute("git", QStringList{"-C", path} + args)) qFatal("Fixture Git failed");
+    };
+    git({"branch", "feature/shared/local"});
+    git({"branch", "feature/unrelated"});
+    git({"remote", "add", "origin", "https://example.invalid/fixture.git"});
+    git({"remote", "add", "empty", "https://example.invalid/empty.git"});
+    git({"update-ref", "refs/remotes/origin/shared/remote", "HEAD"});
+    git({"update-ref", "refs/remotes/origin/other", "HEAD"});
+    git({"tag", "releases/shared/tag"});
+    git({"tag", "other"});
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto tree = view->navigationWidget()->findChild<ReferenceView *>();
+    QVERIFY(tree);
+    QAbstractItemModelTester tester(tree->model(), QAbstractItemModelTester::FailureReportingMode::QtTest);
+    for (auto tabs : tree->findChildren<QTabBar *>()) QVERIFY(!tabs->isVisible());
+    auto model = tree->model();
+    auto locate = [model](const QString &name) {
+      return model->match(model->index(0, 0), ReferenceView::QualifiedNameRole,
+                         name, 1, Qt::MatchFixedString | Qt::MatchRecursive).value(0);
+    };
+    auto section = [model](const QString &id) {
+      return model->match(model->index(0, 0), Qt::EditRole, id, 1,
+                         Qt::MatchFixedString | Qt::MatchRecursive).value(0);
+    };
+    QCOMPARE(model->rowCount(), 4); // Local, empty remote, origin, tags.
+    QVERIFY(!tree->rootIndex().isValid());
+    QVERIFY(section(":local").data().toString().startsWith("Local Branches ("));
+    QCOMPARE(section(":remote/origin").data().toString(), QString("origin (2)"));
+    QCOMPARE(section(":remote/empty").data().toString(), QString("empty (0)"));
+    QCOMPARE(section(":remote/origin").data(Qt::ToolTipRole).toString(),
+             QString("https://example.invalid/fixture.git"));
+    QCOMPARE(section(":tags").data().toString(), QString("Tags (2)"));
+    for (const auto &id : {QString(":local"), QString(":remote/origin"), QString(":tags")}) {
+      QVERIFY(tree->isExpanded(section(id)));
+      QVERIFY(!section(id).data(Qt::DecorationRole).value<QIcon>().isNull());
+      QVERIFY(!(section(id).flags() & Qt::ItemIsSelectable));
+    }
+    const auto localFolder = locate("refs/heads/feature/shared/local").parent().parent();
+    tree->collapse(localFolder);
+    const auto localFolderId = localFolder.data(Qt::EditRole).toString();
+    auto field = tree->findChild<QLineEdit *>();
+    QVERIFY(field);
+    field->setText("SHARED");
+    QVERIFY(locate("refs/heads/feature/shared/local").isValid());
+    QVERIFY(locate("refs/remotes/origin/shared/remote").isValid());
+    QVERIFY(locate("refs/tags/releases/shared/tag").isValid());
+    QVERIFY(!locate("refs/heads/feature/unrelated").isValid());
+    QVERIFY(!locate("refs/remotes/origin/other").isValid());
+    QVERIFY(!locate("refs/tags/other").isValid());
+    QVERIFY(!section(":remote/empty").isValid());
+    QVERIFY(tree->isExpanded(section(localFolderId)));
+    for (auto layout : {RepoView::WorkingTreeLayout, RepoView::HistoryLayout}) {
+      view->setWorkspaceLayout(layout);
+      QTRY_VERIFY(tree->isVisible());
+      QVERIFY(!tree->rootIndex().isValid());
+      QVERIFY(locate("refs/tags/releases/shared/tag").isValid());
+      QTest::qWait(20);
+      QVERIFY(tree->isExpanded(section(localFolderId)));
+      QVERIFY(!tree->visualRect(locate("refs/heads/feature/shared/local")).isEmpty());
+    }
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QTest::qWait(50);
+      QVERIFY(view->navigationWidget()->grab().save(QDir(shots).filePath("unified-references-filter.png")));
+    }
+    field->clear();
+    QVERIFY(!tree->isExpanded(section(localFolderId)));
+    tree->expand(section(localFolderId));
+    git({"tag", "new-tag"});
+    emit repo->notifier()->referenceAdded(repo->lookupRef("refs/tags/new-tag"));
+    QTRY_COMPARE(section(":tags").data().toString(), QString("Tags (3)"));
+    QVERIFY(!tree->rootIndex().isValid());
+    QVERIFY(locate("refs/heads/main").isValid());
+    QVERIFY(locate("refs/remotes/origin/shared/remote").isValid());
+    QVERIFY(locate("refs/tags/new-tag").isValid());
+    if (!shots.isEmpty()) {
+      QTest::qWait(50);
+      QVERIFY(view->navigationWidget()->grab().save(QDir(shots).filePath("unified-references.png")));
+    }
+    ReferenceView popup(repo, ReferenceView::AllRefs, true);
+    popup.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&popup));
+    QVERIFY(popup.findChild<QTabBar *>()->isVisible());
+    QVERIFY(popup.firstBranch().isValid());
+    QVERIFY(popup.firstRemote().isValid());
+    QVERIFY(popup.firstTag().isValid());
     window->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }

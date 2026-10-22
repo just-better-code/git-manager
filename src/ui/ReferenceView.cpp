@@ -28,6 +28,7 @@
 #include <QStyledItemDelegate>
 #include <QTreeView>
 #include <QVBoxLayout>
+#include <QTimer>
 
 #include "ReferenceModel.h"
 
@@ -46,7 +47,7 @@ public:
 
 protected:
   bool filterAcceptsRow(int row, const QModelIndex &parent) const override {
-    if (!parent.isValid())
+    if (!parent.isValid() && !isRecursiveFilteringEnabled())
       return true;
 
     return QSortFilterProxyModel::filterAcceptsRow(row, parent);
@@ -74,6 +75,7 @@ public:
 
     mTabs = new TabBar(this);
     connect(mTabs, &TabBar::currentChanged, [this, view](int tab) {
+      if (mUnified) return;
       QAbstractItemModel *model = view->model();
       QModelIndex index = model->index(tab, 0);
       view->setRootIndex(index);
@@ -112,6 +114,12 @@ public:
 
   QLineEdit *field() const { return mField; }
   QTabBar *tabs() const { return mTabs; }
+  void setUnified(bool enabled) {
+    mUnified = enabled;
+    mTabs->setVisible(!enabled);
+    if (enabled) mField->setPlaceholderText(tr("Filter branches, remotes and tags"));
+    updateGeometry();
+  }
 
   QSize sizeHint() const override { return mWidget->sizeHint(); }
 
@@ -127,6 +135,7 @@ private:
   QLineEdit *mField;
   QTabBar *mTabs;
   QWidget *mWidget;
+  bool mUnified = false;
 };
 
 } // namespace
@@ -160,10 +169,9 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
 
   connect(field, &QLineEdit::textChanged, [this, model](const QString &text) {
     model->setFilter(text);
-    if (mHierarchical && !text.isEmpty()) {
-      mRestoringExpansion = true;
-      expandAll();
-      mRestoringExpansion = false;
+    if (mHierarchical) {
+      restoreExpansion();
+      QTimer::singleShot(0, this, [this] { restoreExpansion(); });
     }
     QModelIndex root = rootIndex();
     if (!currentIndex().isValid() && model->rowCount(root) > 0)
@@ -171,6 +179,12 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
   });
 
   connect(model, &QAbstractItemModel::modelReset, [this, tabs] {
+    if (mHierarchical) {
+      setRootIndex(QModelIndex());
+      setRootIsDecorated(true);
+      restoreExpansion();
+      return;
+    }
     // Reset tabs.
     while (tabs->count() > 0)
       tabs->removeTab(0);
@@ -178,22 +192,14 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
     QAbstractItemModel *model = this->model();
     for (int i = 0; i < model->rowCount(); ++i)
       tabs->addTab(model->index(i, 0).data().toString());
-    if (mHierarchical) {
-      mRestoringExpansion = true;
-      expandAll();
-      for (const auto &path : mCollapsedPaths) {
-        const auto indexes = model->match(model->index(0, 0), Qt::EditRole, path, 1,
-            Qt::MatchFixedString | Qt::MatchRecursive);
-        if (!indexes.isEmpty()) collapse(indexes.first());
-      }
-      mRestoringExpansion = false;
-    }
   });
   connect(this, &QTreeView::collapsed, this, [this](const QModelIndex &index) {
-    if (mHierarchical && !mRestoringExpansion) mCollapsedPaths.insert(index.data(Qt::EditRole).toString());
+    if (mHierarchical && !mRestoringExpansion && static_cast<Header *>(this->header())->field()->text().isEmpty())
+      mCollapsedPaths.insert(index.data(Qt::EditRole).toString());
   });
   connect(this, &QTreeView::expanded, this, [this](const QModelIndex &index) {
-    if (mHierarchical && !mRestoringExpansion) mCollapsedPaths.remove(index.data(Qt::EditRole).toString());
+    if (mHierarchical && !mRestoringExpansion && static_cast<Header *>(this->header())->field()->text().isEmpty())
+      mCollapsedPaths.remove(index.data(Qt::EditRole).toString());
   });
 
   if (!popup) {
@@ -223,14 +229,35 @@ void ReferenceView::setCommit(const git::Commit &commit) {
 
 void ReferenceView::setHierarchical(bool enabled) {
   mHierarchical = enabled;
+  static_cast<Header *>(header())->setUnified(enabled);
   auto proxy = static_cast<FilterProxyModel *>(model());
   proxy->setRecursiveFilteringEnabled(enabled);
   proxy->setFilterRole(enabled ? Qt::EditRole : Qt::DisplayRole);
   setIndentation(enabled ? 14 : 20);
+  setRootIndex(QModelIndex());
+  setRootIsDecorated(enabled);
   static_cast<ReferenceModel *>(mSource)->setHierarchical(enabled);
 }
 
+void ReferenceView::restoreExpansion() {
+  mRestoringExpansion = true;
+  expandAll();
+  if (static_cast<Header *>(header())->field()->text().isEmpty()) {
+    for (const auto &path : mCollapsedPaths) {
+      const auto indexes = model()->match(model()->index(0, 0), Qt::EditRole, path, 1,
+          Qt::MatchFixedString | Qt::MatchRecursive);
+      if (!indexes.isEmpty()) collapse(indexes.first());
+    }
+  }
+  mRestoringExpansion = false;
+}
+
 void ReferenceView::resetTabIndex() {
+  if (mHierarchical) {
+    if (rootIndex().isValid()) setRootIndex(QModelIndex());
+    restoreExpansion();
+    return;
+  }
   QModelIndex root = currentIndex();
   while (root.parent().isValid())
     root = root.parent();
@@ -304,6 +331,7 @@ void ReferenceView::showEvent(QShowEvent *event) {
   setFocus();
 
   QTreeView::showEvent(event);
+  if (mHierarchical) restoreExpansion();
 }
 
 void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {

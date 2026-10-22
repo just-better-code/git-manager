@@ -55,7 +55,7 @@ public:
 
 private:
   struct Node {
-    QString text, path, icon;
+    QString text, path, icon, tooltip;
     git::Reference ref;
     Node *parent = nullptr;
     QList<QSharedPointer<Node>> children;
