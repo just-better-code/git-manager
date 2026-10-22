@@ -41,6 +41,8 @@
 #include <QToolBar>
 #include <QWidgetAction>
 #include <QFileInfo>
+#include <QFile>
+#include <QMessageBox>
 #include <qnamespace.h>
 #include <qtreeview.h>
 
@@ -91,9 +93,10 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
       "QToolButton::menu-indicator { subcontrol-position: right center; right: 2px; }");
   mDiffTitle = new QLabel(tr("Changes"), tools);
   mDiffTitle->setObjectName("DiffTitle");
+  mDiffTitle->setTextFormat(Qt::PlainText);
   mDiffTitle->setMinimumWidth(80);
-  mDiffTitle->setMaximumWidth(360);
-  mDiffTitle->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+  mDiffTitle->setMaximumWidth(180);
+  mDiffTitle->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
   tools->addWidget(mDiffTitle);
 
   mComparisonMode = tools->addAction(tr("Auto comparison"));
@@ -225,6 +228,30 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
   mFileView->addWidget(mDiffView);
   mSideBySide = new SideBySideDiff(this);
   mSideBySide->setTitleVisible(false);
+  connect(mSideBySide, &SideBySideDiff::revertBlockRequested, this, [this](int block) {
+    const auto patch = mWorkdirPatch;
+    const auto snapshot = mWorkdirSnapshot;
+    if (!patch.isValid()) return;
+    auto dialog = new QMessageBox(QMessageBox::Warning, tr("Discard change block?"),
+        tr("Restore this block in '%1' from the index? Other working-tree changes and staging will be kept.")
+            .arg(patch.name()), QMessageBox::Cancel, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    auto discard = dialog->addButton(tr("Discard block"), QMessageBox::DestructiveRole);
+    discard->setObjectName("ConfirmRevertDiffBlock");
+    connect(discard, &QPushButton::clicked, this, [this, patch, snapshot, block] {
+      auto view = RepoView::parentView(this);
+      QString error;
+      if (!patch.revertWorkdirBlock(view->repo(), snapshot, block, &error)) {
+        auto failure = new QMessageBox(QMessageBox::Warning, tr("Unable to discard block"),
+                                      error, QMessageBox::Ok, this);
+        failure->setAttribute(Qt::WA_DeleteOnClose);
+        failure->open();
+        return;
+      }
+      view->refresh();
+    });
+    dialog->open();
+  });
   mFileView->addWidget(mSideBySide);
   mFileView->setCurrentIndex(mRequestedView);
   mFileView->show();
@@ -514,6 +541,8 @@ QString DoubleTreeWidget::selectedFile() const {
 
 void DoubleTreeWidget::setLoading() {
   ++mInventoryGeneration;
+  mWorkdirPatch = git::Patch();
+  mSideBySide->setRevertEnabled(false);
   // Clear the file list's rows, the diff view, and the blame editor, then
   // let the file list and the diff view paint their own spinner over the
   // now-empty content while we wait.
@@ -731,6 +760,9 @@ void DoubleTreeWidget::filesSelected(const QModelIndexList &indexes) {
 }
 
 void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
+  mSideBySide->setRevertEnabled(false);
+  mWorkdirPatch = git::Patch();
+  mWorkdirSnapshot.clear();
   QString name;
   git::Blob blob;
   git::Commit commit;
@@ -754,12 +786,14 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
   }
 
   git::Diff comparison = mDiff;
+  bool workingComparison = false;
   if (mRequestedView == 2 && mDiff.isValid() && mDiff.isStatusDiff() && paths.size() == 1) {
     auto repo = RepoView::parentView(this)->repo();
     bool staged = indexes.first().data(Qt::CheckStateRole).toInt() == Qt::Checked;
     auto head = repo.head().isValid() ? repo.head().target() : git::Commit();
     int mode = mComparison;
     if (mode == 0) mode = staged ? 2 : 1;
+    workingComparison = mode == 1;
     if (mode == 2)
       comparison = repo.diffTreeToIndex(head.isValid() ? head.tree() : git::Tree(),
                                         git::Index(), false, {name});
@@ -800,6 +834,20 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
     mSideBySide->setHighlightWords(mHighlightWords->isChecked());
     mSideBySide->setContextLines(mContextLines);
     mSideBySide->setPatch(patch);
+    if (workingComparison && !mIgnoreWhitespace->isChecked() && patch.isValid() &&
+        !patch.isBinary() && !patch.isConflicted()) {
+      auto repo = RepoView::parentView(this)->repo();
+      QFile file(repo.workdir().filePath(name));
+      const int nativeIndex = comparison.indexOf(name);
+      if (nativeIndex >= 0 && comparison.patch(nativeIndex).status() == GIT_DELTA_MODIFIED &&
+          QFileInfo(file).isFile() && !QFileInfo(file).isSymLink() && file.open(QIODevice::ReadOnly)) {
+        mWorkdirSnapshot = file.readAll();
+        if (file.error() == QFileDevice::NoError) {
+          mWorkdirPatch = patch;
+          mSideBySide->setRevertEnabled(true);
+        }
+      }
+    }
     if (!patch.isValid() && paths.size() == 1 && !name.isEmpty() && error.isEmpty())
       mSideBySide->setMessage(tr("%1 — No changes in the selected comparison").arg(name));
     if (!error.isEmpty()) mSideBySide->setMessage(tr("Unable to compare %1: %2").arg(name, error));

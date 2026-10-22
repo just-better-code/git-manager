@@ -44,6 +44,12 @@
 
 namespace {
 
+QStringList defaultCommands() {
+  return {"pull", "fetch", "push", "separator", "commit", "separator", "stage", "unstage",
+          "separator", "stash", "applyStash", "separator", "perspective", "gitFlow", "merge",
+          "rebase", "spacer", "search"};
+}
+
 const int kButtonWidth = 36;
 const int kButtonHeight = 24;
 const int kToolBarHeight = 32;
@@ -872,20 +878,14 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   connect(mFlowAction, &QAction::triggered, this, [this] {
     if (currentView()) (new GitFlowDialog(currentView()))->open();
   });
-  auto perspectives = new QToolButton(this);
-  perspectives->setText(tr("Perspective"));
-  perspectives->setPopupMode(QToolButton::InstantPopup);
-  auto layouts = new QMenu(perspectives);
-  auto mainPerspective = layouts->addAction(tr("Main Perspective"));
-  auto historyPerspective = layouts->addAction(tr("History Perspective"));
-  connect(mainPerspective, &QAction::triggered, this, [this] {
-    if (currentView()) currentView()->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+  mPerspectiveAction = new QAction(tr("History Perspective"), this);
+  mPerspectiveAction->setObjectName("command.togglePerspective");
+  mPerspectiveAction->setProperty("toolbarLabel", tr("Switch Perspective"));
+  connect(mPerspectiveAction, &QAction::triggered, this, [this] {
+    if (auto view = currentView())
+      view->setWorkspaceLayout(view->workspaceLayout() == RepoView::WorkingTreeLayout
+          ? RepoView::HistoryLayout : RepoView::WorkingTreeLayout);
   });
-  connect(historyPerspective, &QAction::triggered, this, [this] {
-    if (currentView()) currentView()->setWorkspaceLayout(RepoView::HistoryLayout);
-  });
-  perspectives->setMenu(layouts);
-  addWidget(perspectives);
 
   addWidget(new Spacer(-1, this));
 
@@ -976,6 +976,7 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
 
   mSearchField = new SearchField(this);
   mSearchAction = addWidget(mSearchField);
+  mSearchAction->setText(tr("Search"));
 
 #if 0
   SidebarButton *searchButton = new SidebarButton(SidebarButton::Right, this);
@@ -1009,6 +1010,10 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
 
   for (const auto &command : MenuBar::instance(parent)->toolbarCommands())
     if (command.second) mCommands.insert(command.first, command.second);
+  mCommands.remove("history");
+  mCommands.remove("main");
+  mCommands.insert("perspective", mPerspectiveAction);
+  mCommands.insert("search", mSearchAction);
   mCommands.insert("gitFlow", mFlowAction);
   mCommands.insert("stage", mStageAction);
   mCommands.insert("unstage", mUnstageAction);
@@ -1023,7 +1028,7 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
       {"refresh", "refresh-cw"}, {"merge", "git-merge"},
       {"rebase", "git-compare-arrows"}, {"gitFlow", "git-branch"},
       {"checkout", "git-pull-request-arrow"}, {"newBranch", "git-branch"},
-      {"history", "git-commit-vertical"}, {"main", "panels-top-left"},
+      {"perspective", "git-commit-vertical"}, {"search", "search"},
       {"tree", "list-tree"}, {"output", "terminal"}};
   for (auto it = mCommands.cbegin(); it != mCommands.cend(); ++it) {
     it.value()->setProperty("toolbarCommandId", it.key());
@@ -1031,11 +1036,13 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
     // Do not delegate to the desktop icon theme: it can mix colors and styles.
     it.value()->setIcon(Icons::get(icons.value(it.key())));
   }
-  const QStringList defaults{"pull", "fetch", "push", "separator", "commit",
-      "separator", "stage", "unstage", "separator", "stash", "applyStash",
-      "separator", "history", "main", "gitFlow", "merge", "rebase"};
-  applyCommands(QSettings().value("toolbar/commands", defaults).toStringList(),
-                 QSettings().value("toolbar/textBelowIcons", true).toBool());
+  QSettings settings;
+  auto commands = settings.value("toolbar/commands", defaultCommands()).toStringList();
+  if (settings.value("toolbar/configVersion", 0).toInt() < 2 && !commands.contains("search")) {
+    if (!commands.contains("spacer")) commands << "spacer";
+    commands << "search";
+  }
+  applyCommands(commands, settings.value("toolbar/textBelowIcons", true).toBool());
 }
 
 void ToolBar::applyCommands(const QStringList &ids, bool textBelowIcons) {
@@ -1045,7 +1052,8 @@ void ToolBar::applyCommands(const QStringList &ids, bool textBelowIcons) {
   mCommandIds.clear();
   setToolButtonStyle(textBelowIcons ? Qt::ToolButtonTextUnderIcon : Qt::ToolButtonIconOnly);
   setIconSize(QSize(22, 22));
-  for (const auto &id : ids) {
+  for (const auto &savedId : ids) {
+    const auto id = savedId == "history" || savedId == "main" ? QString("perspective") : savedId;
     if (id == "separator") {
       mGeneratedActions << addSeparator();
       mCommandIds << id;
@@ -1065,7 +1073,8 @@ void ToolBar::applyCommands(const QStringList &ids, bool textBelowIcons) {
     space->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     mGeneratedActions << addWidget(space);
   }
-  addAction(mSearchAction);
+  if (!mCommandIds.contains("search")) mSearchField->clear();
+  QSettings().setValue("toolbar/configVersion", 2);
   QSettings().setValue("toolbar/commands", mCommandIds);
   QSettings().setValue("toolbar/textBelowIcons", textBelowIcons);
 }
@@ -1084,8 +1093,10 @@ void ToolBar::configureCommands() {
   selected->setDragDropMode(QAbstractItemView::InternalMove);
   auto item = [this](const QString &id, QListWidget *list) {
     auto action = mCommands.value(id);
-    auto entry = new QListWidgetItem(action ? action->icon() : QIcon(),
-                                     action ? action->text() : id == "spacer" ? tr("↔ Flexible Spacer") : tr("────────"), list);
+    const auto label = action && action->property("toolbarLabel").isValid()
+        ? action->property("toolbarLabel").toString()
+        : action ? action->text() : id == "spacer" ? tr("↔ Flexible Spacer") : tr("────────");
+    auto entry = new QListWidgetItem(action ? action->icon() : QIcon(), label, list);
     entry->setData(Qt::UserRole, id);
   };
   for (auto it = mCommands.cbegin(); it != mCommands.cend(); ++it) item(it.key(), available);
@@ -1133,9 +1144,7 @@ void ToolBar::configureCommands() {
   connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, &dialog,
           [selected, item, textBelow] {
     selected->clear();
-    for (const auto &id : {"pull", "fetch", "push", "separator", "commit", "separator",
-          "stage", "unstage", "separator", "stash", "applyStash", "separator",
-          "history", "main", "gitFlow", "merge", "rebase"}) item(id, selected);
+    for (const auto &id : defaultCommands()) item(id, selected);
     textBelow->setChecked(true);
   });
   layout->addWidget(buttons);
@@ -1198,6 +1207,10 @@ void ToolBar::updateStash() {
 
 void ToolBar::updateView() {
   RepoView *view = currentView();
+  const bool history = view && view->workspaceLayout() == RepoView::HistoryLayout;
+  mPerspectiveAction->setEnabled(view);
+  mPerspectiveAction->setText(history ? tr("Main Perspective") : tr("History Perspective"));
+  mPerspectiveAction->setIcon(Icons::get(history ? "panels-top-left" : "git-commit-vertical"));
   mTerminalButton->setEnabled(view);
   mFileManagerButton->setEnabled(view);
   mRepoConfigAction->setEnabled(view);

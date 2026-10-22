@@ -6,6 +6,7 @@
 #include "ui/DetailView.h"
 #include "ui/SideBySideDiff.h"
 #include "ui/BlameEditor.h"
+#include "ui/SearchField.h"
 #include "ui/DiffView/FileWidget.h"
 #include "ui/GitFlowDialog.h"
 #include "ui/FileContextMenu.h"
@@ -37,6 +38,9 @@
 #include <QPushButton>
 #include <QLabel>
 #include <QScopeGuard>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QToolBar>
 #include <QStandardItemModel>
 #include "ui/MenuBar.h"
 #include "ui/DiffView/DiffView.h"
@@ -76,6 +80,136 @@ class TestWorkspace : public QObject {
     write("// Workspace\nint main() {\n  return 2;\n}\n");
   }
 private slots:
+  void blockRevertKeepsStagingAndAllowsCancel() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+        "sample.cpp", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+    QVERIFY(!matches.isEmpty());
+    tree->setCurrentIndex(matches.first());
+    auto comparison = view->findChild<SideBySideDiff *>();
+    view->findChild<QAction *>("comparison.1")->trigger();
+    QTRY_VERIFY(comparison->findChild<QToolButton *>("RevertDiffBlock"));
+    QTRY_VERIFY(comparison->findChild<QToolButton *>("RevertDiffBlock")->isVisible());
+    auto title = view->findChild<QLabel *>("DiffTitle");
+    QVERIFY(qobject_cast<QToolBar *>(title->parentWidget()));
+    QCOMPARE(title->text(), QString("sample.cpp"));
+    const QString path = repo->workdir().filePath("sample.cpp");
+    auto read = [](const QString &path) {
+      QFile file(path);
+      if (!file.open(QIODevice::ReadOnly)) qFatal("Fixture read failed");
+      return file.readAll();
+    };
+    const auto working = read(path);
+    const auto indexPath = repo->dir().filePath("index");
+    const auto indexBytes = read(indexPath);
+    QTest::mouseClick(comparison->findChild<QToolButton *>("RevertDiffBlock"), Qt::LeftButton);
+    auto cancel = view->findChild<QMessageBox *>();
+    QVERIFY(cancel);
+    cancel->reject();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCOMPARE(read(path), working);
+    QCOMPARE(read(indexPath), indexBytes);
+    QTest::mouseClick(comparison->findChild<QToolButton *>("RevertDiffBlock"), Qt::LeftButton);
+    auto confirm = view->findChild<QPushButton *>("ConfirmRevertDiffBlock");
+    QVERIFY(confirm);
+    QTest::mouseClick(confirm, Qt::LeftButton);
+    QTRY_COMPARE(read(path), QByteArray("// Workspace\nint main() {\n  return 1;\n}\n"));
+    QCOMPARE(read(indexPath), indexBytes);
+    Test::refresh(view, true);
+    view->setWorkspaceLayout(RepoView::HistoryLayout);
+    view->selectCommit(repo->head().target().parents().last(), "sample.cpp");
+    QTRY_VERIFY(!view->isLoading());
+    for (auto button : comparison->findChildren<QToolButton *>("RevertDiffBlock"))
+      QVERIFY(!button->isVisible());
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void toolbarToggleAndConfigurableSearchMigrateAndPersist() {
+    const QStringList keys{"toolbar/commands", "toolbar/configVersion", "toolbar/textBelowIcons"};
+    QVariantMap saved;
+    for (const auto &key : keys) saved[key] = QSettings().value(key);
+    const auto restore = qScopeGuard([saved] {
+      for (auto it = saved.cbegin(); it != saved.cend(); ++it)
+        if (it.value().isValid()) QSettings().setValue(it.key(), it.value());
+        else QSettings().remove(it.key());
+    });
+    QSettings().remove("toolbar/configVersion");
+    QSettings().setValue("toolbar/commands", QStringList{"pull", "history", "main", "gitFlow"});
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1600, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto toolbar = window->toolBar();
+    QCOMPARE(toolbar->commandIds(), QStringList({"pull", "perspective", "gitFlow", "spacer", "search"}));
+    auto toggle = window->findChild<QAction *>("command.togglePerspective");
+    QVERIFY(toggle && toggle->isEnabled());
+    QVERIFY(window->findChild<QAction *>("command.main"));
+    QVERIFY(window->findChild<QAction *>("command.history"));
+    view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+    QCOMPARE(toggle->text(), QString("History Perspective"));
+    auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(toggle));
+    QVERIFY(button && button->isVisible());
+    QTest::mouseClick(button, Qt::LeftButton);
+    QCOMPARE(view->workspaceLayout(), RepoView::HistoryLayout);
+    QCOMPARE(toggle->text(), QString("Main Perspective"));
+    QTest::mouseClick(button, Qt::LeftButton);
+    QCOMPARE(view->workspaceLayout(), RepoView::WorkingTreeLayout);
+    window->findChild<QAction *>("command.history")->trigger();
+    QCOMPARE(toggle->text(), QString("Main Perspective"));
+    Test::ScratchRepository second;
+    auto other = window->addTab(second);
+    other->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+    QCOMPARE(toggle->text(), QString("History Perspective"));
+    window->addTab(repo);
+    QCOMPARE(toggle->text(), QString("Main Perspective"));
+    auto search = toolbar->searchField();
+    search->setText("workspace");
+    toolbar->applyCommands({"search", "spacer", "perspective", "gitFlow"}, true);
+    QTRY_VERIFY(search->isVisible());
+    QTRY_VERIFY(search->geometry().center().x() < toolbar->widgetForAction(toggle)->geometry().center().x());
+    QCOMPARE(search->text(), QString("workspace"));
+    toolbar->applyCommands({"perspective"}, true);
+    QVERIFY(search->isHidden());
+    QVERIFY(search->text().isEmpty());
+    const QStringList chosen{"perspective", "search", "spacer", "gitFlow"};
+    toolbar->applyCommands(chosen, true);
+    QTRY_VERIFY(search->isVisible());
+    QTRY_VERIFY(search->geometry().center().x() > toolbar->widgetForAction(toggle)->geometry().center().x());
+    QStringList available;
+    QTimer::singleShot(0, window, [&] {
+      auto dialog = toolbar->findChild<QDialog *>("ConfigureToolbar");
+      if (!dialog) return;
+      if (auto list = dialog->findChild<QListWidget *>("AvailableCommands"))
+        for (int i = 0; i < list->count(); ++i) available << list->item(i)->data(Qt::UserRole).toString();
+      const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+      if (!shots.isEmpty()) dialog->grab().save(QDir(shots).filePath("toolbar-configuration.png"));
+      dialog->reject();
+    });
+    toolbar->configureCommands();
+    QVERIFY(available.contains("search") && available.contains("perspective"));
+    QVERIFY(!available.contains("main") && !available.contains("history"));
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    QCOMPARE(window->toolBar()->commandIds(), chosen);
+    QTRY_VERIFY(window->toolBar()->searchField()->isVisible());
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
   void fileNavigationAvoidsHiddenEditors() {
     const auto previousMode = QSettings().value("workspace/diffMode");
     const auto previousList = Settings::instance()->value(Setting::Id::ShowChangedFilesAsList);

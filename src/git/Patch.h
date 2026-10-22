@@ -151,6 +151,11 @@ public:
   Patch forDisplay(int contextLines, bool ignoreWhitespace,
                    QString *error = nullptr) const;
 
+  // A full, unfiltered buffer patch can restore one contiguous changed block
+  // in the worktree. Reject stale files/index and preserve the index itself.
+  bool revertWorkdirBlock(const Repository &repo, const QByteArray &expectedWorking,
+                          int block, QString *error = nullptr) const;
+
   static void clearConflictResolutions(const Repository &repo);
 
 private:

@@ -116,10 +116,7 @@ DiffEditor::DiffEditor(QWidget *parent) : QPlainTextEdit(parent) {
   setFont(font);
   mGutter = new NumberGutter(this);
   mSyntax = new DiffSyntaxHighlighter(this);
-  connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect &rect, int dy) {
-    if (dy) mGutter->scroll(0, dy);
-    else mGutter->update(0, rect.y(), mGutter->width(), rect.height());
-  });
+  connect(this, &QPlainTextEdit::updateRequest, this, [this] { mGutter->update(); });
 }
 
 int DiffEditor::gutterWidth() const {
@@ -141,9 +138,32 @@ void DiffEditor::setContent(const QString &path, const QString &source,
 
 qreal DiffEditor::rowY(int row) const {
   const auto block = document()->findBlockByNumber(row);
-  return block.isValid() ? blockBoundingGeometry(block).translated(contentOffset()).top() : 0;
+  if (block.isValid()) return blockBoundingGeometry(block).translated(contentOffset()).top();
+  if (row >= document()->blockCount())
+    return blockBoundingGeometry(document()->lastBlock()).translated(contentOffset()).bottom();
+  return 0;
 }
 qreal DiffEditor::rowHeight() const { return blockBoundingRect(document()->firstBlock()).height(); }
+int DiffEditor::firstVisibleRow() const { return firstVisibleBlock().blockNumber(); }
+
+void DiffEditor::setChangeBorders(const QList<Border> &borders) {
+  mBorders = borders;
+  viewport()->update();
+}
+
+void DiffEditor::paintEvent(QPaintEvent *event) {
+  QPlainTextEdit::paintEvent(event);
+  QPainter painter(viewport());
+  painter.setClipRect(event->rect());
+  for (const auto &border : mBorders) {
+    painter.setPen(border.color);
+    const qreal top = rowY(border.first);
+    const qreal bottom = top + border.count * rowHeight();
+    if (bottom < 0 || top > viewport()->height()) continue;
+    painter.drawLine(QPointF(0, top), QPointF(viewport()->width(), top));
+    if (border.count) painter.drawLine(QPointF(0, bottom), QPointF(viewport()->width(), bottom));
+  }
+}
 
 void DiffEditor::resizeEvent(QResizeEvent *event) {
   QPlainTextEdit::resizeEvent(event);
@@ -156,13 +176,15 @@ void DiffEditor::paintNumbers(QPaintEvent *event) {
   painter.setPen(palette().color(QPalette::PlaceholderText));
   painter.setFont(font());
   auto block = firstVisibleBlock();
+  qreal top = blockBoundingGeometry(block).translated(contentOffset()).top();
   while (block.isValid()) {
     const int row = block.blockNumber();
-    const auto top = rowY(row);
     if (top > event->rect().bottom()) break;
+    const auto height = blockBoundingRect(block).height();
     if (row < mLines.size() && mLines[row].number > 0)
-      painter.drawText(QRectF(0, top, mGutter->width() - 5, rowHeight()), Qt::AlignRight | Qt::AlignVCenter,
+      painter.drawText(QRectF(0, top, mGutter->width() - 5, height), Qt::AlignRight | Qt::AlignVCenter,
                        QString::number(mLines[row].number));
+    top += height;
     block = block.next();
   }
 }

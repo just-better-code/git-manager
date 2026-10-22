@@ -8,19 +8,26 @@
 class DiffEditor;
 class QLabel;
 class QPainter;
+class QToolButton;
 
 class SideBySideDiff : public QWidget {
   Q_OBJECT
 public:
   explicit SideBySideDiff(QWidget *parent = nullptr);
+  ~SideBySideDiff() override;
   void setTitleVisible(bool visible);
   void setPatch(const git::Patch &patch);
   void setMessage(const QString &message);
+  void setRevertEnabled(bool enabled);
   void setHighlightWords(bool enabled) { mHighlightWords = enabled; }
   void setContextLines(int lines) { mContextLines = lines; }
   void navigateChange(bool previous = false);
   void find(const QString &text, bool previous = false);
-  int changeCount() const { return mChanges.size(); }
+  int changeCount() const { return mBlocks.size(); }
+signals:
+  void revertBlockRequested(int block);
+protected:
+  void resizeEvent(QResizeEvent *event) override;
 private:
   struct Row {
     QString oldText, newText;
@@ -32,20 +39,28 @@ private:
   void render();
   void toggleFold(int id);
   void paintConnections(QPainter &painter, const QRect &rect);
+  void updateRevertButtons();
+  void synchronizeScroll(int side);
+  int fullRowAt(int side, int displayedRow) const;
+  int displayRowAt(int side, int fullRow) const;
   QLabel *mTitle;
   DiffEditor *mOld;
   DiffEditor *mNew;
   QWidget *mConnections = nullptr;
+  QList<QToolButton *> mRevertButtons;
+  bool mRevertEnabled = false;
   QList<Row> mRows;
   QList<Change> mBlocks;
-  QList<int> mVisibleRows;
+  QList<int> mVisibleRows[2];
+  QList<int> mBoundaryRows[2];
   QList<QPair<int, int>> mFolds;
-  QHash<int, int> mFoldRows;
+  QHash<int, int> mFoldRows[2];
   QSet<int> mExpanded;
   QString mOldSource, mNewSource, mOldPath, mNewPath;
-  QList<int> mChanges;
+  QList<int> mChanges[2];
   int mCurrentChange = -1;
   int mContextLines = -1;
   bool mHighlightWords = true;
+  bool mSyncingScroll = false;
 };
 #endif

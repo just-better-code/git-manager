@@ -19,10 +19,14 @@ public:
                    const QStringList &text, const QList<Line> &lines);
   qreal rowY(int row) const;
   qreal rowHeight() const;
+  int firstVisibleRow() const;
+  struct Border { int first, count; QColor color; };
+  void setChangeBorders(const QList<Border> &borders);
   void paintNumbers(QPaintEvent *event);
 signals:
   void foldActivated(int id);
 protected:
+  void paintEvent(QPaintEvent *event) override;
   void resizeEvent(QResizeEvent *event) override;
   void mouseReleaseEvent(QMouseEvent *event) override;
   void keyPressEvent(QKeyEvent *event) override;
@@ -31,4 +35,5 @@ private:
   QWidget *mGutter;
   DiffSyntaxHighlighter *mSyntax;
   QList<Line> mLines;
+  QList<Border> mBorders;
 };

@@ -9,10 +9,13 @@
 #include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QScopedValueRollback>
 #include <QSplitter>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QVBoxLayout>
+#include <QToolButton>
+#include <QTimer>
 
 namespace {
 struct Range { int row, start, length; };
@@ -31,8 +34,8 @@ QList<Token> tokens(const QString &text) {
 
 // Match words and punctuation so separate edits do not highlight the unchanged
 // words between them. Bound the matrix for generated or minified source lines.
-void changedWords(const QString &before, const QString &after, int row,
-                   int oldOffset, int newOffset,
+void changedWords(const QString &before, const QString &after, int oldRow,
+                   int newRow,
                    QList<Range> &removed, QList<Range> &added) {
   const auto old = tokens(before), next = tokens(after);
   int n = old.size(), m = next.size();
@@ -42,9 +45,9 @@ void changedWords(const QString &before, const QString &after, int row,
     while (suffix < before.size() - prefix && suffix < after.size() - prefix &&
            before[before.size() - suffix - 1] == after[after.size() - suffix - 1]) ++suffix;
     if (before.size() > prefix + suffix)
-      removed << Range{row, oldOffset + prefix, int(before.size()) - prefix - suffix};
+      removed << Range{oldRow, prefix, int(before.size()) - prefix - suffix};
     if (after.size() > prefix + suffix)
-      added << Range{row, newOffset + prefix, int(after.size()) - prefix - suffix};
+      added << Range{newRow, prefix, int(after.size()) - prefix - suffix};
     return;
   }
   QList<int> lengths((n + 1) * (m + 1), 0);
@@ -57,10 +60,10 @@ void changedWords(const QString &before, const QString &after, int row,
   while (i < n || j < m) {
     if (i < n && j < m && old[i].text == next[j].text) { ++i; ++j; }
     else if (i < n && (j == m || cell(i + 1, j) >= cell(i, j + 1))) {
-      removed << Range{row, oldOffset + old[i].start, int(old[i].text.size())};
+      removed << Range{oldRow, old[i].start, int(old[i].text.size())};
       ++i;
     } else {
-      added << Range{row, newOffset + next[j].start, int(next[j].text.size())};
+      added << Range{newRow, next[j].start, int(next[j].text.size())};
       ++j;
     }
   }
@@ -114,15 +117,73 @@ SideBySideDiff::SideBySideDiff(QWidget *parent) : QWidget(parent) {
   mConnections->setObjectName("DiffConnections");
   for (auto edit : {mOld, mNew}) {
     connect(edit, &DiffEditor::foldActivated, this, &SideBySideDiff::toggleFold);
-    connect(edit, &QPlainTextEdit::updateRequest, this, [this] { mConnections->update(); });
+    connect(edit, &QPlainTextEdit::updateRequest, this, [this] {
+      mConnections->update();
+      updateRevertButtons();
+    });
   }
   for (auto orientation : {Qt::Vertical, Qt::Horizontal}) {
     auto oldBar = orientation == Qt::Vertical ? mOld->verticalScrollBar() : mOld->horizontalScrollBar();
     auto newBar = orientation == Qt::Vertical ? mNew->verticalScrollBar() : mNew->horizontalScrollBar();
-    connect(oldBar, &QScrollBar::valueChanged, newBar, &QScrollBar::setValue);
-    connect(newBar, &QScrollBar::valueChanged, oldBar, &QScrollBar::setValue);
+    if (orientation == Qt::Vertical) {
+      connect(oldBar, &QScrollBar::valueChanged, this, [this] { synchronizeScroll(0); });
+      connect(newBar, &QScrollBar::valueChanged, this, [this] { synchronizeScroll(1); });
+    } else {
+      connect(oldBar, &QScrollBar::valueChanged, newBar, &QScrollBar::setValue);
+      connect(newBar, &QScrollBar::valueChanged, oldBar, &QScrollBar::setValue);
+    }
   }
   layout->addWidget(splitter, 1);
+  connect(splitter, &QSplitter::splitterMoved, this, [this] { updateRevertButtons(); });
+}
+
+SideBySideDiff::~SideBySideDiff() {
+  // QWidget closes its window and changes child focus after derived members
+  // have been destroyed. Stop updateRequest/scroll callbacks before that.
+  for (auto child : findChildren<QObject *>())
+    QObject::disconnect(child, nullptr, this, nullptr);
+}
+
+void SideBySideDiff::setRevertEnabled(bool enabled) {
+  mRevertEnabled = enabled;
+  updateRevertButtons();
+}
+
+void SideBySideDiff::resizeEvent(QResizeEvent *event) {
+  QWidget::resizeEvent(event);
+  QTimer::singleShot(0, this, [this] { updateRevertButtons(); });
+}
+
+void SideBySideDiff::updateRevertButtons() {
+  // Allocate only viewport controls, not a widget for every change in a large
+  // file. Reuse them while scrolling; each button keeps its current block ID.
+  int used = 0;
+  if (mRevertEnabled && !mSyncingScroll) {
+    for (int i = 0; i < mBlocks.size(); ++i) {
+      const auto &block = mBlocks[i];
+      const qreal top = mNew->rowY(displayRowAt(1, block.row)) + mNew->viewport()->y();
+      const qreal bottom = top + block.newCount * mNew->rowHeight();
+      if (bottom < 0 || top > mConnections->height() - 18) continue;
+      if (used == mRevertButtons.size()) {
+        auto button = new QToolButton(mConnections);
+        button->setObjectName("RevertDiffBlock");
+        button->setText(QString::fromUtf8("×"));
+        button->setAutoRaise(true);
+        button->setFixedSize(18, 18);
+        button->setToolTip(tr("Discard this block's working-tree changes; restore from Index"));
+        button->setAccessibleName(tr("Discard change block"));
+        connect(button, &QToolButton::clicked, this, [this, button] {
+          emit revertBlockRequested(button->property("changeBlock").toInt());
+        });
+        mRevertButtons << button;
+      }
+      auto button = mRevertButtons[used++];
+      button->setProperty("changeBlock", i);
+      button->move(mConnections->width() - 19, qMax(0, int(top)));
+      button->show();
+    }
+  }
+  for (int i = used; i < mRevertButtons.size(); ++i) mRevertButtons[i]->hide();
 }
 
 void SideBySideDiff::setTitleVisible(bool visible) { mTitle->setVisible(visible); }
@@ -201,14 +262,18 @@ void SideBySideDiff::setPatch(const git::Patch &patch) {
     mOld->setPlainText(tr("Binary content — use Unified/Image view to inspect this file."));
   } else if (patch.isValid() && mBlocks.isEmpty()) {
     setMessage(tr("%1 — No textual changes").arg(name));
-  } else if (!mChanges.isEmpty()) navigateChange();
+  } else if (!mBlocks.isEmpty()) navigateChange();
 }
 
 void SideBySideDiff::render() {
-  mChanges.clear();
+  QScopedValueRollback scrollGuard(mSyncingScroll, true);
   mFolds.clear();
-  mFoldRows.clear();
-  mVisibleRows = QList<int>(mRows.size(), -1);
+  for (int side = 0; side < 2; ++side) {
+    mChanges[side].clear();
+    mFoldRows[side].clear();
+    mVisibleRows[side] = QList<int>(mRows.size(), -1);
+    mBoundaryRows[side] = QList<int>(mRows.size(), -1);
+  }
   QList<bool> visible(mRows.size(), mContextLines < 0 || mBlocks.isEmpty());
   if (mContextLines >= 0) {
     for (const auto &block : mBlocks) {
@@ -217,56 +282,61 @@ void SideBySideDiff::render() {
         visible[i] = true;
     }
   }
-  QStringList before, after;
-  QList<DiffEditor::Line> oldLines, newLines;
+  QStringList text[2];
+  QList<DiffEditor::Line> lines[2];
   QList<Range> removedWords, addedWords;
   const bool dark = palette().color(QPalette::Base).lightness() < 128;
   const QColor red(dark ? "#63343c" : "#ffebed"), green(dark ? "#234d38" : "#eaffea");
-  const QColor amber(dark ? "#554a28" : "#fff4d8"), gap(dark ? "#292d32" : "#f1f3f5");
-  struct Background { int row; QColor oldColor, newColor; };
-  QList<Background> backgrounds;
+  const QColor amber(dark ? "#554a28" : "#fff4d8"), foldColor(dark ? "#292d32" : "#f1f3f5");
+  struct Background { int row; QColor color; };
+  QList<Background> backgrounds[2];
   auto append = [&](int i) {
     const auto &row = mRows[i];
-    const int displayed = before.size();
-    mVisibleRows[i] = displayed;
-    before << row.oldText;
-    after << row.newText;
-    oldLines << DiffEditor::Line{row.oldNumber, row.oldOffset, -1};
-    newLines << DiffEditor::Line{row.newNumber, row.newOffset, -1};
-    if (row.changed) {
-      const bool both = row.oldNumber > 0 && row.newNumber > 0;
-      backgrounds << Background{displayed, row.oldNumber ? (both ? amber : red) : gap,
-                                            row.newNumber ? (both ? amber : green) : gap};
-      if (mHighlightWords && both)
-        changedWords(row.oldText, row.newText, displayed, 0, 0, removedWords, addedWords);
+    const int oldRow = text[0].size(), newRow = text[1].size();
+    const bool both = row.oldNumber > 0 && row.newNumber > 0;
+    for (int side = 0; side < 2; ++side) {
+      mBoundaryRows[side][i] = text[side].size();
+      const int number = side ? row.newNumber : row.oldNumber;
+      if (!number) { mVisibleRows[side][i] = -2; continue; }
+      const int displayed = text[side].size();
+      mVisibleRows[side][i] = displayed;
+      text[side] << (side ? row.newText : row.oldText);
+      lines[side] << DiffEditor::Line{number, side ? row.newOffset : row.oldOffset, -1};
+      if (row.changed)
+        backgrounds[side] << Background{displayed, both ? amber : side ? green : red};
     }
+    if (row.changed && mHighlightWords && both)
+      changedWords(row.oldText, row.newText, oldRow, newRow, removedWords, addedWords);
   };
   for (int i = 0; i < mRows.size();) {
     if (visible[i]) { append(i++); continue; }
     const int start = i;
     while (i < mRows.size() && !visible[i]) ++i;
     mFolds << qMakePair(start, i);
-    mFoldRows.insert(before.size(), start);
     const bool expanded = mExpanded.contains(start);
     const auto label = expanded ? tr("▴ Collapse %1 unchanged lines").arg(i - start)
                                 : tr("⋯ %1 lines hidden — click to expand").arg(i - start);
-    backgrounds << Background{int(before.size()), gap, gap};
-    before << label;
-    after << label;
-    oldLines << DiffEditor::Line{0, -1, start};
-    newLines << DiffEditor::Line{0, -1, start};
+    for (int side = 0; side < 2; ++side) {
+      const int displayed = text[side].size();
+      mFoldRows[side].insert(displayed, start);
+      for (int row = start; row < i; ++row) mBoundaryRows[side][row] = displayed;
+      backgrounds[side] << Background{displayed, foldColor};
+      text[side] << label;
+      lines[side] << DiffEditor::Line{0, -1, start};
+    }
     if (expanded) for (int row = start; row < i; ++row) append(row);
   }
-  for (const auto &block : mBlocks) mChanges << mVisibleRows[block.row];
-  mOld->setContent(mOldPath, mOldSource, before, oldLines);
-  mNew->setContent(mNewPath, mNewSource, after, newLines);
+  for (const auto &block : mBlocks)
+    for (int side = 0; side < 2; ++side) mChanges[side] << mBoundaryRows[side][block.row];
+  mOld->setContent(mOldPath, mOldSource, text[0], lines[0]);
+  mNew->setContent(mNewPath, mNewSource, text[1], lines[1]);
   auto selections = [](DiffEditor *editor, const QList<Background> &backgrounds,
-                       const QList<Range> &words, bool old, const QColor &wordColor) {
+                       const QList<Range> &words, const QColor &wordColor) {
     QList<QTextEdit::ExtraSelection> result;
     for (const auto &background : backgrounds) {
       QTextEdit::ExtraSelection selection;
       selection.cursor = QTextCursor(editor->document()->findBlockByNumber(background.row));
-      selection.format.setBackground(old ? background.oldColor : background.newColor);
+      selection.format.setBackground(background.color);
       selection.format.setProperty(QTextFormat::FullWidthSelection, true);
       result << selection;
     }
@@ -280,17 +350,52 @@ void SideBySideDiff::render() {
     }
     editor->setExtraSelections(result);
   };
-  selections(mOld, backgrounds, removedWords, true, QColor(dark ? "#a24a56" : "#ffabb5"));
-  selections(mNew, backgrounds, addedWords, false, QColor(dark ? "#34764d" : "#9be49b"));
+  selections(mOld, backgrounds[0], removedWords, QColor(dark ? "#a24a56" : "#ffabb5"));
+  selections(mNew, backgrounds[1], addedWords, QColor(dark ? "#34764d" : "#9be49b"));
+  QList<DiffEditor::Border> borders[2];
+  for (const auto &block : mBlocks) {
+    const QColor color(block.oldCount == 0 ? "#70c879" : block.newCount == 0 ? "#e5959c" : "#d5b668");
+    borders[0] << DiffEditor::Border{displayRowAt(0, block.row), block.oldCount, color};
+    borders[1] << DiffEditor::Border{displayRowAt(1, block.row), block.newCount, color};
+  }
+  mOld->setChangeBorders(borders[0]);
+  mNew->setChangeBorders(borders[1]);
   mConnections->update();
+  QTimer::singleShot(0, this, [this] { updateRevertButtons(); });
+}
+
+int SideBySideDiff::fullRowAt(int side, int displayedRow) const {
+  const int row = mVisibleRows[side].indexOf(displayedRow);
+  return row >= 0 ? row : mFoldRows[side].value(displayedRow, 0);
+}
+
+int SideBySideDiff::displayRowAt(int side, int fullRow) const {
+  if (fullRow < 0 || fullRow >= mBoundaryRows[side].size()) return 0;
+  return qMax(0, mBoundaryRows[side][fullRow]);
+}
+
+void SideBySideDiff::synchronizeScroll(int side) {
+  if (mSyncingScroll || mRows.isEmpty()) return;
+  QScopedValueRollback guard(mSyncingScroll, true);
+  DiffEditor *editors[] = {mOld, mNew};
+  const int top = editors[side]->firstVisibleRow();
+  const int fullRow = fullRowAt(side, top);
+  int target = displayRowAt(1 - side, fullRow);
+  if (mFoldRows[side].contains(top))
+    target = mFoldRows[1 - side].key(mFoldRows[side].value(top), target);
+  editors[1 - side]->verticalScrollBar()->setValue(target);
+  QTimer::singleShot(0, this, [this] { updateRevertButtons(); });
 }
 
 void SideBySideDiff::toggleFold(int id) {
-  const int scroll = mOld->verticalScrollBar()->value();
+  const int oldTop = fullRowAt(0, mOld->firstVisibleRow());
+  const int newTop = fullRowAt(1, mNew->firstVisibleRow());
   if (mExpanded.contains(id)) mExpanded.remove(id);
   else mExpanded.insert(id);
   render();
-  mOld->verticalScrollBar()->setValue(scroll);
+  QScopedValueRollback guard(mSyncingScroll, true);
+  mOld->verticalScrollBar()->setValue(displayRowAt(0, oldTop));
+  mNew->verticalScrollBar()->setValue(displayRowAt(1, newTop));
 }
 
 void SideBySideDiff::paintConnections(QPainter &painter, const QRect &rect) {
@@ -298,11 +403,9 @@ void SideBySideDiff::paintConnections(QPainter &painter, const QRect &rect) {
   painter.setRenderHint(QPainter::Antialiasing);
   const bool dark = palette().color(QPalette::Base).lightness() < 128;
   for (const auto &block : mBlocks) {
-    if (block.row >= mVisibleRows.size()) continue;
-    const int row = mVisibleRows[block.row];
-    if (row < 0) continue;
-    const qreal leftTop = mOld->rowY(row) + mOld->viewport()->y();
-    const qreal rightTop = mNew->rowY(row) + mNew->viewport()->y();
+    const int oldRow = displayRowAt(0, block.row), newRow = displayRowAt(1, block.row);
+    const qreal leftTop = mOld->rowY(oldRow) + mOld->viewport()->y();
+    const qreal rightTop = mNew->rowY(newRow) + mNew->viewport()->y();
     const qreal leftBottom = leftTop + block.oldCount * mOld->rowHeight();
     const qreal rightBottom = rightTop + block.newCount * mNew->rowHeight();
     if (qMax(leftBottom, rightBottom) < 0 || qMin(leftTop, rightTop) > rect.height()) continue;
@@ -332,13 +435,17 @@ void SideBySideDiff::setMessage(const QString &message) {
 }
 
 void SideBySideDiff::navigateChange(bool previous) {
-  if (mChanges.isEmpty()) return;
-  mCurrentChange = mCurrentChange < 0 ? (previous ? mChanges.size() - 1 : 0)
-      : (mCurrentChange + (previous ? -1 : 1) + mChanges.size()) % mChanges.size();
-  for (auto edit : {mOld, mNew}) {
-    edit->setTextCursor(QTextCursor(edit->document()->findBlockByNumber(mChanges[mCurrentChange])));
-    edit->centerCursor();
+  if (mBlocks.isEmpty()) return;
+  QScopedValueRollback guard(mSyncingScroll, true);
+  mCurrentChange = mCurrentChange < 0 ? (previous ? mBlocks.size() - 1 : 0)
+      : (mCurrentChange + (previous ? -1 : 1) + mBlocks.size()) % mBlocks.size();
+  DiffEditor *editors[] = {mOld, mNew};
+  for (int side = 0; side < 2; ++side) {
+    const int row = qMin(mChanges[side][mCurrentChange], editors[side]->blockCount() - 1);
+    editors[side]->setTextCursor(QTextCursor(editors[side]->document()->findBlockByNumber(row)));
+    editors[side]->centerCursor();
   }
+  QTimer::singleShot(0, this, [this] { updateRevertButtons(); });
 }
 
 void SideBySideDiff::find(const QString &text, bool previous) {
@@ -346,15 +453,16 @@ void SideBySideDiff::find(const QString &text, bool previous) {
   auto first = mOld->hasFocus() ? mOld : mNew;
   auto other = first == mOld ? mNew : mOld;
   for (auto editor : {first, other}) {
+    const int side = editor == mOld ? 0 : 1;
     const auto current = editor->textCursor();
     auto endpoint = current;
     endpoint.setPosition(previous ? current.selectionStart() : current.selectionEnd());
     const int displayedRow = endpoint.blockNumber();
-    int start = mVisibleRows.indexOf(displayedRow);
+    int start = mVisibleRows[side].indexOf(displayedRow);
     int column = endpoint.positionInBlock() - (previous ? 1 : 0);
     if (start < 0) {
       // A fold control stands for hidden source, not for its label's columns.
-      start = mFoldRows.value(displayedRow, 0);
+      start = mFoldRows[side].value(displayedRow, 0);
       column = previous ? -1 : 0;
     }
     for (int step = 0; step <= mRows.size(); ++step) {
@@ -365,12 +473,12 @@ void SideBySideDiff::find(const QString &text, bool previous) {
       const int match = previous ? source.lastIndexOf(text, from, Qt::CaseInsensitive)
                                  : source.indexOf(text, from, Qt::CaseInsensitive);
       if (match < 0) continue;
-      if (mVisibleRows[row] < 0) {
+      if (mVisibleRows[side][row] == -1) {
         for (const auto &fold : mFolds)
           if (row >= fold.first && row < fold.second) { mExpanded.insert(fold.first); break; }
         render();
       }
-      auto cursor = QTextCursor(editor->document()->findBlockByNumber(mVisibleRows[row]));
+      auto cursor = QTextCursor(editor->document()->findBlockByNumber(mVisibleRows[side][row]));
       cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, match);
       cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, text.size());
       editor->setTextCursor(cursor);

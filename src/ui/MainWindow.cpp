@@ -407,6 +407,7 @@ RepoView *MainWindow::addTab(const git::Repository &repo) {
   connect(view, &RepoView::workspaceLayoutChanged, this, [this, view] {
     if (view == currentView()) {
       restoreNavigationState(view->workspaceLayout());
+      mToolBar->updateView();
       mMenuBar->updateView();
     }
   });

@@ -75,6 +75,7 @@ private:
   QAction *mStageAction;
   QAction *mUnstageAction;
   QAction *mCommitAction;
+  QAction *mPerspectiveAction;
   QAction *mSearchAction;
   QMap<QString, QAction *> mCommands;
   QStringList mCommandIds;
