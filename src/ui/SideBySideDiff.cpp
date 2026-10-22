@@ -111,6 +111,7 @@ SideBySideDiff::SideBySideDiff(QWidget *parent) : QWidget(parent) {
   splitter->setHandleWidth(44);
   mOld = new DiffEditor(splitter);
   mNew = new DiffEditor(splitter);
+  mNew->setOuterEdge(Qt::RightEdge);
   mOld->setObjectName("DiffOld");
   mNew->setObjectName("DiffNew");
   mConnections = splitter->handle(1);

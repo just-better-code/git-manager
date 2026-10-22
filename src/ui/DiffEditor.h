@@ -3,6 +3,7 @@
 #include <QPlainTextEdit>
 
 class DiffSyntaxHighlighter;
+class QScrollBar;
 
 // A read-only comparison surface. Line numbers and fold controls never become
 // part of copied source text. Syntax comes from the application's native lexer.
@@ -15,6 +16,8 @@ public:
     int fold = -1;
   };
   explicit DiffEditor(QWidget *parent = nullptr);
+  ~DiffEditor() override;
+  void setOuterEdge(Qt::Edge edge);
   void setContent(const QString &path, const QString &source,
                    const QStringList &text, const QList<Line> &lines);
   qreal rowY(int row) const;
@@ -32,7 +35,11 @@ protected:
   void keyPressEvent(QKeyEvent *event) override;
 private:
   int gutterWidth() const;
+  void positionGutter();
+  Qt::Edge mOuterEdge = Qt::LeftEdge;
+  int mNumberWidth = 24;
   QWidget *mGutter;
+  QScrollBar *mOuterScroll;
   DiffSyntaxHighlighter *mSyntax;
   QList<Line> mLines;
   QList<Border> mBorders;
