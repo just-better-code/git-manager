@@ -15,19 +15,16 @@ void applyLatestStash(RepoView *view) {
   if (!stashes.isEmpty()) view->runStashAction(stashes.first(), RepoView::ApplyStash);
 }
 
-QMenu *pullMenu(QWidget *parent, const Provider &provider) {
+QMenu *fetchMenu(QWidget *parent, const Provider &provider) {
   auto menu = new QMenu(parent);
-  menu->setObjectName("PullActionsMenu");
+  menu->setObjectName("FetchActionsMenu");
   QObject::connect(menu, &QMenu::aboutToShow, menu, [menu, provider] {
     menu->clear();
     QPointer<RepoView> view(provider());
-    auto fetch = menu->addAction(QObject::tr("Fetch"), [view] { if (view) view->fetch(); });
-    fetch->setObjectName("remote.fetch");
     auto all = menu->addAction(QObject::tr("Fetch All"), [view] { if (view) view->fetchAll(); });
     all->setObjectName("remote.fetchAll");
     auto more = menu->addAction(QObject::tr("Fetch More…"), [view] { if (view) view->promptToFetchMore(); });
     more->setObjectName("remote.fetchMore");
-    fetch->setEnabled(view && view->repo().defaultRemote().isValid());
     all->setEnabled(view && !view->repo().remotes().isEmpty());
     more->setEnabled(view && !view->repo().remotes().isEmpty() && git::Remote::supportsFetchDepth());
   });

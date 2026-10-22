@@ -7,7 +7,7 @@ class RepoView;
 
 namespace RemoteActions {
 using Provider = std::function<RepoView *()>;
-QMenu *pullMenu(QWidget *parent, const Provider &provider);
+QMenu *fetchMenu(QWidget *parent, const Provider &provider);
 QMenu *syncMenu(QWidget *parent, const Provider &provider);
 QMenu *applyStashMenu(QWidget *parent, const Provider &provider);
 bool pushFirst();

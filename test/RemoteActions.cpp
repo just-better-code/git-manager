@@ -172,27 +172,33 @@ private slots:
     auto first = window->currentView();
     Test::refresh(first, false);
     auto toolbar = window->toolBar();
-    toolbar->applyCommands({"pull", "sync", "applyStash"}, true);
+    toolbar->applyCommands({"pull", "fetch", "sync", "applyStash"}, true);
     for (auto action : toolbar->actions()) {
       const auto id = action->property("toolbarCommandId").toString();
-      if (id != "pull" && id != "sync" && id != "applyStash") continue;
+      if (id != "pull" && id != "fetch" && id != "sync" && id != "applyStash") continue;
       auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action));
+      if (id == "pull") {
+        QVERIFY(button && !button->menu());
+        QVERIFY(!action->menu());
+        continue;
+      }
       QVERIFY(button && button->menu());
       QCOMPARE(button->popupMode(), QToolButton::MenuButtonPopup);
       QVERIFY(!action->menu());
     }
     RepoView *current = first;
     const auto provider = [&current] { return current; };
-    auto pull = RemoteActions::pullMenu(&menus, provider);
-    pull->popup(window->mapToGlobal(QPoint(100, 100)));
+    auto fetchMenu = RemoteActions::fetchMenu(&menus, provider);
+    fetchMenu->popup(window->mapToGlobal(QPoint(100, 100)));
     QCoreApplication::processEvents();
-    QCOMPARE(pull->actions().size(), 3);
-    auto fetch = pull->findChild<QAction *>("remote.fetch");
+    QCOMPARE(fetchMenu->actions().size(), 2);
+    QVERIFY(!fetchMenu->findChild<QAction *>("remote.fetch"));
+    auto fetch = fetchMenu->findChild<QAction *>("remote.fetchAll");
     QVERIFY(fetch && fetch->isEnabled());
     current = window->addTab(second);
     QSignalSpy fetched(first, &RepoView::remoteOperationFinished);
     fetch->trigger();
-    pull->close();
+    fetchMenu->close();
     QTRY_COMPARE_WITH_TIMEOUT(fetched.size(), 1, 10000);
     QVERIFY(fetched[0][1].toBool());
     QVERIFY(git(fixture.root, {"rev-parse", "refs/remotes/origin/main"}) != oldTracking);

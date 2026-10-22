@@ -49,7 +49,7 @@
 namespace {
 
 QStringList defaultCommands() {
-  return {"pull", "sync", "push", "separator", "commit", "separator", "stage", "unstage",
+  return {"pull", "fetch", "sync", "push", "separator", "commit", "separator", "stage", "unstage",
           "separator", "stash", "applyStash", "separator", "perspective", "gitFlow", "merge",
           "rebase", "spacer", "search"};
 }
@@ -1053,7 +1053,7 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   mCommands.insert("unstage", mUnstageAction);
   mCommands.insert("commit", mCommitAction);
   const RemoteActions::Provider provider = [this] { return currentView(); };
-  mCommandMenus.insert("pull", RemoteActions::pullMenu(this, provider));
+  mCommandMenus.insert("fetch", RemoteActions::fetchMenu(this, provider));
   mCommandMenus.insert("sync", RemoteActions::syncMenu(this, provider));
   mCommandMenus.insert("applyStash", RemoteActions::applyStashMenu(this, provider));
   if (auto apply = mCommands.value("applyStash")) apply->setProperty("toolbarLabel", tr("Apply"));
@@ -1097,8 +1097,14 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   }
   if (settings.value("toolbar/configVersion", 0).toInt() < 3) {
     auto legacyDefaults = defaultCommands();
+    legacyDefaults.removeOne("fetch");
     legacyDefaults.replace(legacyDefaults.indexOf("sync"), "fetch");
     if (commands == legacyDefaults) commands = defaultCommands();
+  }
+  if (settings.value("toolbar/configVersion", 0).toInt() < 4) {
+    auto previousDefaults = defaultCommands();
+    previousDefaults.removeOne("fetch");
+    if (commands == previousDefaults) commands = defaultCommands();
   }
   applyCommands(commands, settings.value("toolbar/textBelowIcons", true).toBool());
 }
@@ -1149,7 +1155,7 @@ void ToolBar::applyCommands(const QStringList &ids, bool textBelowIcons) {
     mGeneratedActions << addWidget(space);
   }
   if (!mCommandIds.contains("search")) mSearchField->clear();
-  QSettings().setValue("toolbar/configVersion", 3);
+  QSettings().setValue("toolbar/configVersion", 4);
   QSettings().setValue("toolbar/commands", mCommandIds);
   QSettings().setValue("toolbar/textBelowIcons", textBelowIcons);
 }
