@@ -146,9 +146,6 @@ static Hotkey toggleLogHotkey =
 static Hotkey toggleMaximizeHotkey = HotkeyManager::registerHotkey(
     "Ctrl+M", "view/toggleMaximize", "View/Toggle Maximize");
 
-static Hotkey toggleViewHotkey = HotkeyManager::registerHotkey(
-    nullptr, "view/toggleView", "View/Toggle Tree View");
-
 static Hotkey toggleMenuBarHotkey = HotkeyManager::registerHotkey(
     "Ctrl+B", "view/toggleMenuBar", "View/Toggle Menu Bar");
 
@@ -559,14 +556,6 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   mToggleMaximize->setShortcuts({QKeySequence("Shift+F11"), QKeySequence("Ctrl+M")});
   connect(mToggleMaximize, &QAction::triggered, this, [this](bool checked) {
     if (auto main = qobject_cast<MainWindow *>(window())) main->setPanelMaximized(checked);
-  });
-
-  mToggleView = viewMenu->addAction(tr("Show Tree View"));
-  toggleViewHotkey.use(mToggleView);
-  connect(mToggleView, &QAction::triggered, [this] {
-    RepoView *view = this->view();
-    bool diff = (view->viewMode() == RepoView::DoubleTree);
-    view->setViewMode(diff ? RepoView::Tree : RepoView::DoubleTree);
   });
 
   mToggleMenuBar = viewMenu->addAction(tr("Hide Menu Bar"));
@@ -1268,7 +1257,6 @@ void MenuBar::updateView() {
   mToggleNavigation->setChecked(win && win->isSideBarVisible());
   for (auto action : mFileFilterActions) action->setEnabled(view && view->commits().isEmpty());
   mToggleLog->setEnabled(view);
-  mToggleView->setEnabled(view);
   mToggleMaximize->setEnabled(view);
   mToggleMaximize->setChecked(win && win->isPanelMaximized());
   mToggleMaximize->setText(win && win->isPanelMaximized() ? tr("Restore View") : tr("Maximize View"));
@@ -1281,10 +1269,7 @@ void MenuBar::updateView() {
   if (!view)
     return;
 
-  bool diff = (view->viewMode() == RepoView::DoubleTree);
   mToggleLog->setText(view->isLogVisible() ? tr("Hide Log") : tr("Show Log"));
-  mToggleView->setText(diff ? tr("Show Tree View")
-                            : tr("Show Double Tree View"));
 }
 
 void MenuBar::updateRepository() {
@@ -1474,7 +1459,7 @@ QList<QPair<QString, QAction *>> MenuBar::toolbarCommands() const {
           {"stash", mStash}, {"applyStash", mStashApply}, {"popStash", mStashPop},
           {"stashSelection", mStashSelection}, {"renameStash", mStashRename},
           {"sync", mSynchronize}, {"fetchMore", mFetchMore}, {"refresh", mRefresh},
-          {"output", mToggleLog}, {"tree", mToggleView},
+          {"output", mToggleLog},
           {"main", findChild<QAction *>("command.main")},
           {"history", findChild<QAction *>("command.history")}};
 }

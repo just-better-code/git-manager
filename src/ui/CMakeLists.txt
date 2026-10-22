@@ -4,7 +4,6 @@ add_library(
   Badge.cpp
   BlameEditor.cpp
   BlameMargin.cpp
-  ColumnView.cpp
   CommitList.cpp
   CommitGraphPicker.cpp
   CommitToolBar.cpp
@@ -59,7 +58,6 @@ add_library(
   DiffTreeModel.cpp
   TreeProxy.cpp
   TreeView.cpp
-  TreeWidget.cpp
   ViewDelegate.cpp
   ConfigKeys.cpp)
 

@@ -53,12 +53,6 @@ class RepoView : public QSplitter {
   Q_OBJECT
 
 public:
-  enum ViewMode {
-    DoubleTree,
-    // Diff,
-    Tree,
-  };
-
   enum MergeFlag {
     Default = 0x0,
     Merge = 0x1,
@@ -116,10 +110,6 @@ public:
   void unstage();
   bool isUnstageEnabled() const;
 
-  // mode
-  ViewMode viewMode() const;
-  void setViewMode(ViewMode mode);
-
   // workdir
   bool isWorkingDirectoryDirty() const;
 
@@ -135,7 +125,6 @@ public:
   QList<git::Commit> commits() const;
   git::Diff diff() const;
   git::Diff workingTreeDiff() const;
-  git::Tree tree() const;
 
   // background tasks
   void cancelRemoteTransfer();

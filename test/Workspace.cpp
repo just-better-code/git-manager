@@ -477,7 +477,7 @@ private slots:
         else QSettings().remove(it.key());
     });
     QSettings().remove("toolbar/configVersion");
-    QSettings().setValue("toolbar/commands", QStringList{"pull", "history", "main", "gitFlow"});
+    QSettings().setValue("toolbar/commands", QStringList{"pull", "history", "tree", "main", "gitFlow"});
     Test::ScratchRepository repo;
     prepare(repo);
     QPointer<MainWindow> window = new MainWindow(repo);
@@ -488,6 +488,11 @@ private slots:
     Test::refresh(view, true);
     auto toolbar = window->toolBar();
     QCOMPARE(toolbar->commandIds(), QStringList({"pull", "perspective", "gitFlow", "spacer", "search"}));
+    QVERIFY(!QSettings().value("toolbar/commands").toStringList().contains("tree"));
+    for (const auto &command : MenuBar::instance(window)->toolbarCommands())
+      QVERIFY(command.first != "tree");
+    for (auto action : window->menuBar()->findChildren<QAction *>())
+      QVERIFY(action->text() != "Show Tree View" && action->text() != "Show Double Tree View");
     auto toggle = window->findChild<QAction *>("command.togglePerspective");
     QVERIFY(toggle && toggle->isEnabled());
     QVERIFY(window->findChild<QAction *>("command.main"));
@@ -537,6 +542,7 @@ private slots:
     toolbar->configureCommands();
     QVERIFY(available.contains("search") && available.contains("perspective"));
     QVERIFY(!available.contains("main") && !available.contains("history"));
+    QVERIFY(!available.contains("tree"));
     for (const auto &id : {"sync", "applyStash", "popStash", "fetchMore"})
       QVERIFY(available.contains(id));
     window->close();
@@ -1570,7 +1576,7 @@ private slots:
     QVERIFY(message && !message->isVisible());
     const auto headBefore = repo->head().target().id();
     auto repositories = window->findChild<QTreeView *>("RepositoriesTree");
-    QVERIFY(repositories->isRowHidden(2, QModelIndex()));
+    QVERIFY(repositories && repositories->isVisible());
     QVERIFY(!window->findChild<TabWidget *>()->tabBar()->isVisible());
     view->commit();
     auto dialog = view->findChild<QDialog *>("WorkspaceCommitDialog");

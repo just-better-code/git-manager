@@ -17,6 +17,7 @@
 class QStackedWidget;
 class QDialog;
 class DiffTreeModel;
+class DoubleTreeWidget;
 
 namespace git {
 class Diff;
@@ -73,10 +74,6 @@ public:
   void unstage();
   bool isUnstageEnabled() const;
 
-  // mode
-  RepoView::ViewMode viewMode() const;
-  void setViewMode(RepoView::ViewMode mode, bool spontaneous);
-
   QString file() const;
 
   QString commitMessage() const;
@@ -94,16 +91,11 @@ public:
   QString overrideUser() const;
   QString overrideEmail() const;
 
-signals:
-  void viewModeChanged(RepoView::ViewMode mode, bool spontaneous = false);
-
 private:
   enum DetailIndex { CommitIndex, EditorIndex };
 
-  enum ContentIndex { DiffIndex, TreeIndex };
-
   QStackedWidget *mDetail;
-  QStackedWidget *mContent;
+  DoubleTreeWidget *mContent;
   QLabel *mAuthorLabel;
   QString mOverrideUser;
   QString mOverrideEmail;
