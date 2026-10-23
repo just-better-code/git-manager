@@ -608,6 +608,11 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   connect(mUndoLastCommit, &QAction::triggered, this, [this] {
     if (auto current = view()) current->undoLastCommit();
   });
+  mRecoverIndex = new QAction(tr("Recover Saved Staging…"), this);
+  mRecoverIndex->setObjectName("command.recoverStaging");
+  connect(mRecoverIndex, &QAction::triggered, this, [this] {
+    if (auto current = view()) current->promptToRecoverStaging();
+  });
 
   mReset = new QAction(tr("Reset…"), this);
   mReset->setObjectName("command.reset");
@@ -663,6 +668,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     local->addAction(mAmendCommit);
     local->addAction(mReset);
     local->addAction(mUndoLastCommit);
+    local->addAction(mRecoverIndex);
     if (files) {
       local->addSeparator();
       take("file.discard");
@@ -710,6 +716,9 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   mFetchMore = remote->addAction(tr("Fetch More…"));
   mFetchMore->setObjectName("command.fetchMore");
   connect(mFetchMore, &QAction::triggered, this, [this] { if (view()) view()->promptToFetchMore(); });
+  mSetDepth = remote->addAction(tr("Set Depth…"));
+  mSetDepth->setObjectName("command.setDepth");
+  connect(mSetDepth, &QAction::triggered, this, [this] { if (view()) view()->promptToSetDepth(); });
 
   remote->addSeparator();
 
@@ -1283,6 +1292,7 @@ void MenuBar::updateRepository() {
   mIndexEditor->setEnabled(view && !view->repo().isBare());
   mAmendCommit->setEnabled(view);
   mUndoLastCommit->setEnabled(view && !view->repo().isBare() && view->repo().head().isValid());
+  mRecoverIndex->setEnabled(view && !view->repo().isBare());
   mReset->setEnabled(view && !view->repo().isBare() && view->repo().head().isValid());
 
   bool lfs = view && view->repo().lfsIsInitialized();
@@ -1299,7 +1309,8 @@ void MenuBar::updateRemote() {
   mPull->setEnabled(view && !view->repo().isBare());
   mPush->setEnabled(view);
   mFetchFrom->setEnabled(view);
-  mFetchMore->setEnabled(view && !view->repo().remotes().isEmpty() && git::Remote::supportsFetchDepth());
+  mFetchMore->setEnabled(view && !view->repo().remotes().isEmpty());
+  mSetDepth->setEnabled(view && !view->repo().remotes().isEmpty() && git::Remote::supportsFetchDepth());
   mSynchronize->setEnabled(view && !view->repo().isBare());
   mPullFrom->setEnabled(view);
   mPushTo->setEnabled(view);
@@ -1458,7 +1469,8 @@ QList<QPair<QString, QAction *>> MenuBar::toolbarCommands() const {
           {"indexEditor", mIndexEditor}, {"reset", mReset},
           {"stash", mStash}, {"applyStash", mStashApply}, {"popStash", mStashPop},
           {"stashSelection", mStashSelection}, {"renameStash", mStashRename},
-          {"sync", mSynchronize}, {"fetchMore", mFetchMore}, {"refresh", mRefresh},
+          {"sync", mSynchronize}, {"fetchMore", mFetchMore}, {"setDepth", mSetDepth},
+          {"recoverStaging", mRecoverIndex}, {"refresh", mRefresh},
           {"output", mToggleLog},
           {"main", findChild<QAction *>("command.main")},
           {"history", findChild<QAction *>("command.history")}};

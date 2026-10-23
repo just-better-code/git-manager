@@ -32,6 +32,7 @@ add_library(
   TagRef.cpp
   Tree.cpp
   UndoLastCommit.cpp
+  UndoIndexRecovery.cpp
   WorkingFileOperations.cpp
   WorkingTreeFiles.cpp)
 

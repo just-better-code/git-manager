@@ -26,7 +26,7 @@ QMenu *fetchMenu(QWidget *parent, const Provider &provider) {
     auto more = menu->addAction(QObject::tr("Fetch More…"), [view] { if (view) view->promptToFetchMore(); });
     more->setObjectName("remote.fetchMore");
     all->setEnabled(view && !view->repo().remotes().isEmpty());
-    more->setEnabled(view && !view->repo().remotes().isEmpty() && git::Remote::supportsFetchDepth());
+    more->setEnabled(view && !view->repo().remotes().isEmpty());
   });
   return menu;
 }

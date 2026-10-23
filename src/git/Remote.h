@@ -139,7 +139,14 @@ public:
   QString url() const;
   void setUrl(const QString &url);
 
-  Result fetch(Callbacks *callbacks, bool tags = false, bool prune = false, int depth = 0);
+  struct Head { QString name; Id target; };
+  Result heads(Callbacks *callbacks, QList<Head> &heads);
+  QStringList fetchRefspecs() const;
+  QStringList historyRefspecs() const;
+  Result rememberFetchRefspecs(const QString &expectedUrl, const QStringList &expected,
+                               const QStringList &additions);
+  Result fetch(Callbacks *callbacks, bool tags = false, bool prune = false, int depth = 0,
+               const QStringList &refspecs = {});
   static bool supportsFetchDepth();
   bool isShallow() const;
   Result push(Callbacks *callbacks, const QStringList &refspecs);

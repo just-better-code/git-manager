@@ -965,7 +965,8 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   const QMap<QString, QString> icons{
       {"fetch", "cloud-download"}, {"fetchAll", "cloud-download"},
       {"pull", "arrow-down-to-line"}, {"push", "cloud-upload"},
-      {"sync", "refresh-cw"}, {"fetchMore", "cloud-download"},
+      {"sync", "refresh-cw"}, {"fetchMore", "cloud-download"}, {"setDepth", "cloud-download"},
+      {"recoverStaging", "archive-restore"},
       {"commit", "git-commit-horizontal"}, {"amend", "git-commit-vertical"},
       {"stage", "plus"}, {"stageAll", "plus"},
       {"indexEditor", "git-compare-arrows"},
