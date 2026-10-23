@@ -43,6 +43,8 @@ add_library(
   RepoView.cpp
   RemoteCallbacks.cpp
   RemoteActions.cpp
+  RemoteHistoryDialog.cpp
+  UndoIndexRecoveryDialog.cpp
   SearchField.cpp
   SideBar.cpp
   SideBySideDiff.cpp

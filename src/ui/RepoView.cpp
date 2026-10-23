@@ -21,6 +21,8 @@
 #include "qtsupport.h"
 #include "ReferenceWidget.h"
 #include "RemoteCallbacks.h"
+#include "RemoteHistoryDialog.h"
+#include "UndoIndexRecoveryDialog.h"
 #include "SearchField.h"
 #include "DoubleTreeWidget.h"
 #include "IndexEditorDialog.h"
@@ -54,6 +56,7 @@
 #include "git2/config.h"
 #include "git2/repository.h"
 #include "git2/transaction.h"
+#include "git2/sys/errors.h"
 #include "host/Accounts.h"
 #include "index/Index.h"
 #include "log/LogEntry.h"
@@ -1203,71 +1206,62 @@ void RepoView::fetchAll() {
     fetch(remote, false, true, entry);
 }
 
-void RepoView::promptToFetchMore() {
-  auto dialog = new QDialog(this);
-  dialog->setObjectName("FetchMoreDialog");
+namespace {
+void showFetchError(RepoView *view, const QString &reason, const QString &details = {}) {
+  auto dialog = new QMessageBox(QMessageBox::Warning, RepoView::tr("Fetch failed"), reason, QMessageBox::Ok, view);
+  dialog->setObjectName("FetchErrorDialog");
+  dialog->setTextFormat(Qt::PlainText);
   dialog->setAttribute(Qt::WA_DeleteOnClose);
-  dialog->setWindowTitle(tr("Fetch More History"));
-  auto layout = new QFormLayout(dialog);
-  auto remotes = new QComboBox(dialog);
-  remotes->setObjectName("FetchMoreRemote");
-  for (const auto &remote : mRepo.remotes()) remotes->addItem(remote.name());
-  if (const auto remote = mRepo.defaultRemote(); remote.isValid()) remotes->setCurrentText(remote.name());
-  auto depth = new QSpinBox(dialog);
-  depth->setObjectName("FetchMoreDepth");
-  depth->setRange(1, INT_MAX - 1);
-  depth->setValue(100);
-  auto complete = new QCheckBox(tr("Fetch complete history (unshallow)"), dialog);
-  complete->setObjectName("FetchMoreComplete");
-  complete->setChecked(true);
-  auto explanation = new QLabel(tr("Depth counts commits from each remote branch tip. Complete history removes shallow boundaries."), dialog);
-  explanation->setWordWrap(true);
-  layout->addRow(explanation);
-  layout->addRow(tr("Remote"), remotes);
-  layout->addRow(tr("History depth"), depth);
-  layout->addRow(complete);
-  auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
-  layout->addRow(buttons);
-  depth->setProperty("countReady", false);
-  const auto update = [this, remotes, complete, depth, buttons, explanation] {
-    const auto remote = mRepo.lookupRemote(remotes->currentText());
-    complete->setEnabled(remote.isShallow());
-    if (!complete->isEnabled()) complete->setChecked(false);
-    depth->setEnabled(remote.isShallow() && !complete->isChecked() && depth->property("countReady").toBool());
-    if (remote.isValid() && !remote.isShallow()) explanation->setText(tr("This repository already has complete history. Use Fetch to retrieve new remote commits."));
-    buttons->button(QDialogButtonBox::Ok)->setEnabled(remote.isValid() && remote.isShallow() &&
-        git::Remote::supportsFetchDepth() && (complete->isChecked() || depth->property("countReady").toBool()));
-  };
-  connect(remotes, &QComboBox::currentTextChanged, dialog, update);
-  connect(complete, &QCheckBox::toggled, dialog, update);
-  connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
-  connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
-  connect(dialog, &QDialog::accepted, this, [this, remotes, complete, depth] {
-    fetch(mRepo.lookupRemote(remotes->currentText()), false, true, nullptr, nullptr, false,
-        complete->isChecked() ? INT_MAX : depth->value());
-  });
-  auto count = new QFutureWatcher<int>(dialog);
-  connect(count, &QFutureWatcher<int>::finished, dialog, [count, depth, update] {
-    const auto current = count->result();
-    if (current >= 0 && current < INT_MAX - 1) {
-      depth->setMinimum(current + 1);
-      depth->setValue(current > INT_MAX - 101 ? INT_MAX - 1 : current + 100);
-      depth->setProperty("countReady", true);
-    }
-    count->deleteLater();
-    update();
-  });
-  const auto root = mRepo.workdir().path();
-  count->setFuture(QtConcurrent::run([root] {
-    QProcess git;
-    git.start("git", {"-C", root, "rev-list", "--count", "--all"});
-    if (!git.waitForFinished(30000) || git.exitCode()) return -1;
-    bool ok = false;
-    const auto value = git.readAllStandardOutput().trimmed().toInt(&ok);
-    return ok ? value : -1;
-  }));
-  update();
+  dialog->setDetailedText(details);
   dialog->open();
+}
+}
+
+void RepoView::promptToFetchMore() {
+  (new RemoteHistoryDialog(RemoteHistoryDialog::AdditionalBranches, this))->open();
+}
+
+void RepoView::promptToSetDepth() {
+  (new RemoteHistoryDialog(RemoteHistoryDialog::SetDepth, this))->open();
+}
+
+void RepoView::promptToRecoverStaging() {
+  if (mRepo.isBare() || mWatcher || mUndoLastCommitBusy || mSelectiveStashBusy) return;
+  auto dialog = new UndoIndexRecoveryDialog(mRepo, this);
+  connect(dialog, &UndoIndexRecoveryDialog::stagingRestored, this, [this] { refresh(true); });
+  dialog->show();
+}
+
+void RepoView::queryRemoteHeads(const git::Remote &remote,
+    const std::function<void(git::Result, QList<git::Remote::Head>)> &completed) {
+  if (mWatcher || !remote.isValid()) {
+    git_error_set_str(GIT_ERROR_NET, "A remote operation is already running, or the remote is unavailable.");
+    completed(git::Result(GIT_ELOCKED), {});
+    return;
+  }
+  QPointer<LogEntry> entry = addLogEntry(remote.name(), tr("Read remote branches"));
+  entry->setBusy(true);
+  mWatcher = new QFutureWatcher<git::Result>(this);
+  auto callbacks = new RemoteCallbacks(RemoteCallbacks::Receive, entry, remote.url(), remote.name(), mWatcher, mRepo);
+  mCallbacks = callbacks;
+  auto heads = QSharedPointer<QList<git::Remote::Head>>::create();
+  connect(mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
+      [this, entry, callbacks, heads, completed] {
+    auto result = mWatcher->result();
+    if (callbacks->isCanceled()) {
+      git_error_set_str(GIT_ERROR_NET, "Reading remote branches was canceled.");
+      result = git::Result(GIT_EUSER);
+    }
+    if (entry) {
+      entry->setBusy(false);
+      if (!result) entry->addEntry(LogEntry::Error, result.errorString());
+    }
+    if (result) callbacks->storeDeferredCredentials();
+    mWatcher->deleteLater(); mWatcher = nullptr; mCallbacks = nullptr;
+    emit remoteOperationFinished("list", bool(result));
+    completed(result, *heads);
+  });
+  mWatcher->setFuture(QtConcurrent::run([remote, callbacks, heads] { return git::Remote(remote).heads(callbacks, *heads); }));
 }
 
 void RepoView::synchronize(bool pushFirst) {
@@ -1328,12 +1322,13 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
 
 QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
                                      bool interactive, LogEntry *parent,
-                                     QStringList *submodules, bool prune, int depth) {
+                                     QStringList *submodules, bool prune, int depth,
+                                     const QStringList &refspecs, const QStringList &remember) {
   if (mWatcher) {
     // Queue fetch.
     connect(mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
-            [this, rmt, tags, interactive, parent, submodules, prune, depth] {
-              fetch(rmt, tags, interactive, parent, submodules, prune, depth);
+            [this, rmt, tags, interactive, parent, submodules, prune, depth, refspecs, remember] {
+              fetch(rmt, tags, interactive, parent, submodules, prune, depth, refspecs, remember);
             });
 
     return QFuture<git::Result>();
@@ -1343,7 +1338,7 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
   QString title = tr("Fetch");
   git::Remote remote = rmt.isValid() ? rmt : mRepo.defaultRemote();
   QString text = remote.isValid() ? remote.name() : tr("<i>no remote</i>");
-  LogEntry *entry = interactive ? addLogEntry(text, title, parent)
+  QPointer<LogEntry> entry = interactive ? addLogEntry(text, title, parent)
                                 : new LogEntry(LogEntry::Entry, text,
                                                title); // Create unparented.
 
@@ -1352,23 +1347,44 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
         tr("Unable to fetch. No upstream is configured for the current "
            "branch, and there isn't a remote called 'origin'.");
     entry->addEntry(LogEntry::Error, err);
+    if (interactive) showFetchError(this, err);
+    emit remoteOperationFinished("fetch", false);
+    if (!interactive) delete entry.data();
     return QFuture<git::Result>();
+  }
+
+  const auto expectedUrl = remote.url();
+  const auto expectedConfigUrl = remember.isEmpty() ? QString()
+      : mRepo.gitConfig().value<QString>(QString("remote.%1.url").arg(remote.name()));
+  const auto expectedFetch = remote.fetchRefspecs();
+  if ((depth || !refspecs.isEmpty()) && rmt.isValid()) {
+    const auto current = mRepo.lookupRemote(remote.name());
+    if (!current.isValid() || current.url() != expectedUrl || current.fetchRefspecs() != expectedFetch) {
+      const auto reason = tr("The selected remote or its fetch configuration changed. Reopen the history dialog before fetching.");
+      entry->addEntry(LogEntry::Error, reason);
+      if (interactive) showFetchError(this, reason);
+      emit remoteOperationFinished("fetch", false);
+      if (!interactive) delete entry.data();
+      return {};
+    }
   }
 
   mWatcher = new QFutureWatcher<git::Result>(this);
   connect(
       mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
-      [this, remote, entry, interactive, parent] {
-        entry->setBusy(false);
+      [this, remote, entry, interactive, parent = QPointer<LogEntry>(parent), expectedUrl, expectedConfigUrl, expectedFetch, remember] {
+        if (entry) entry->setBusy(false);
 
         git::Result result = mWatcher->result();
-        const bool success = bool(result) && !mCallbacks->isCanceled();
+        bool success = bool(result) && !mCallbacks->isCanceled();
+        QString reason;
         if (mCallbacks->isCanceled()) {
-          entry->addEntry(LogEntry::Error, tr("Fetch canceled."));
+          if (entry) entry->addEntry(LogEntry::Error, tr("Fetch canceled."));
         } else if (!result) {
-          error(entry, tr("fetch from"), remote.name(), result.errorString());
+          reason = result.errorString();
+          if (entry) error(entry, tr("fetch from"), remote.name(), reason);
           // Add ssl hint.
-          if (result.error() == -GIT_ERROR_SSL) {
+          if (entry && result.error() == -GIT_ERROR_SSL) {
             git::Config config =
                 mRepo.isValid() ? mRepo.gitConfig() : git::Config::global();
             if (config.value<bool>("http.sslVerify", true)) {
@@ -1382,16 +1398,28 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
           }
         } else {
           mCallbacks->storeDeferredCredentials();
-          if (entry->entries().isEmpty()) {
+          if (!remember.isEmpty()) {
+            auto current = mRepo.lookupRemote(remote.name());
+            if (!current.isValid() || current.url() != expectedUrl)
+              reason = tr("Fetch completed, but the remote changed. Additional branches were not added to future Fetch operations.");
+            else {
+              const auto saved = current.rememberFetchRefspecs(expectedConfigUrl, expectedFetch, remember);
+              if (!saved) reason = saved.errorString();
+            }
+            if (!reason.isEmpty()) { success = false; if (entry) entry->addEntry(LogEntry::Error, reason); }
+          }
+          if (entry && entry->entries().isEmpty()) {
             entry->addEntry(tr("Everything up-to-date."));
-          } else if (!interactive) {
-            LogEntry *root = parent ? parent : mLogRoot;
-            root->addEntries({entry});
+          } else if (entry && !interactive) {
+            LogEntry *root = parent ? parent.data() : mLogRoot;
+            root->addEntries({entry.data()});
           }
         }
 
-        if (!entry->parent())
-          delete entry;
+        if (!success && !mCallbacks->isCanceled() && interactive) {
+          showFetchError(this, reason, mCallbacks->diagnosticDetails());
+        }
+        if (entry && !entry->parent()) delete entry.data();
 
         mWatcher->deleteLater();
         mWatcher = nullptr;
@@ -1407,8 +1435,8 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
 
   entry->setBusy(true);
   mWatcher->setFuture(
-      QtConcurrent::run([this, remote, tags, submodules, prune, depth] {
-        git::Result result = git::Remote(remote).fetch(mCallbacks, tags, prune, depth);
+      QtConcurrent::run([this, remote, tags, submodules, prune, depth, refspecs] {
+        git::Result result = git::Remote(remote).fetch(mCallbacks, tags, prune, depth, refspecs);
 
         if (result && submodules) {
           // Scan for unmodified submodules on the fetch thread.

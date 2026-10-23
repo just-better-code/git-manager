@@ -101,6 +101,7 @@ private:
   QAction *mCommit;
   QAction *mAmendCommit;
   QAction *mUndoLastCommit;
+  QAction *mRecoverIndex;
   QAction *mReset;
   QAction *mLfsUnlock;
   QAction *mLfsInitialize;
@@ -111,6 +112,7 @@ private:
   QAction *mFetchAll;
   QAction *mFetchFrom;
   QAction *mFetchMore;
+  QAction *mSetDepth;
   QAction *mPull;
   QAction *mPullFrom;
   QAction *mPush;

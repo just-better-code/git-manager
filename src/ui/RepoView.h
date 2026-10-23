@@ -186,8 +186,13 @@ public:
                              QStringList *submodules = nullptr);
   QFuture<git::Result> fetch(const git::Remote &remote, bool tags,
                              bool interactive, LogEntry *parent,
-                             QStringList *submodules, bool prune, int depth = 0);
+                             QStringList *submodules, bool prune, int depth = 0,
+                             const QStringList &refspecs = {}, const QStringList &remember = {});
   void promptToFetchMore();
+  void promptToSetDepth();
+  void queryRemoteHeads(const git::Remote &remote,
+      const std::function<void(git::Result, QList<git::Remote::Head>)> &completed);
+  void promptToRecoverStaging();
   void synchronize(bool pushFirst);
 
   // pull
