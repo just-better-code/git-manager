@@ -506,7 +506,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   connect(workingLayout, &QAction::triggered, this, [this] {
     if (view()) view()->setWorkspaceLayout(RepoView::WorkingTreeLayout);
   });
-  QAction *historyLayout = viewMenu->addAction(tr("History Perspective"));
+  QAction *historyLayout = viewMenu->addAction(Icons::get("command-history"), tr("History Perspective"));
   historyLayout->setObjectName("command.history");
   historyLayout->setCheckable(true);
   auto perspectiveGroup = new QActionGroup(this);
@@ -584,11 +584,11 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
 
   repository->addSeparator();
 
-  mStageAll = repository->addAction(tr("Stage All"));
+  mStageAll = repository->addAction(Icons::get("command-stage"), tr("Stage All"));
   stageAllHotkey.use(mStageAll);
   connect(mStageAll, &QAction::triggered, [this] { view()->stage(); });
 
-  mUnstageAll = repository->addAction(tr("Unstage All"));
+  mUnstageAll = repository->addAction(Icons::get("command-unstage"), tr("Unstage All"));
   unstageAllHotkey.use(mUnstageAll);
   connect(mUnstageAll, &QAction::triggered, [this] { view()->unstage(); });
 
@@ -599,10 +599,11 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   repository->addSeparator();
 
   mCommit = repository->addAction(tr("Commit"));
+  mCommit->setObjectName("command.commit");
   commitHotkey.use(mCommit);
   connect(mCommit, &QAction::triggered, [this] { view()->commit(); });
 
-  mAmendCommit = repository->addAction(tr("Amend Commit"));
+  mAmendCommit = repository->addAction(Icons::get("command-amend"), tr("Amend Commit"));
   amendCommitHotkey.use(mAmendCommit);
   connect(mAmendCommit, &QAction::triggered, [this] { view()->amendCommit(); });
 
@@ -812,7 +813,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
 
   branch->addSeparator();
 
-  mMerge = branch->addAction(tr("Merge..."));
+  mMerge = branch->addAction(Icons::get("command-merge"), tr("Merge..."));
   mergeHotkey.use(mMerge);
   connect(mMerge, &QAction::triggered, [this] {
     RepoView *view = this->view();
@@ -825,7 +826,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     dialog->open();
   });
 
-  mRebase = branch->addAction(tr("Rebase..."));
+  mRebase = branch->addAction(Icons::get("command-rebase"), tr("Rebase..."));
   rebaseHotkey.use(mRebase);
   connect(mRebase, &QAction::triggered, [this] {
     RepoView *view = this->view();
@@ -893,7 +894,8 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   QMenu *gitFlow = new QMenu(tr("Git Flow"), branch);
   branch->insertMenu(branch->actions().first(), gitFlow);
   gitFlow->setObjectName("GitFlowMenu");
-  QAction *manageFlow = gitFlow->addAction(tr("Manage Workflow..."));
+  gitFlow->setIcon(Icons::flow("start"));
+  QAction *manageFlow = gitFlow->addAction(Icons::flow("configure"), tr("Manage Workflow..."));
   manageFlow->setShortcut(QKeySequence("Ctrl+Shift+G"));
   connect(gitFlow, &QMenu::aboutToShow, this, [this, manageFlow] {
     manageFlow->setEnabled(view() && !view()->repo().isBare());
@@ -903,7 +905,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
       (new GitFlowDialog(repo))->open();
   });
   gitFlow->addSeparator();
-  auto integrate = gitFlow->addAction(tr("Integrate Parent Branch..."));
+  auto integrate = gitFlow->addAction(Icons::flow("update"), tr("Integrate Parent Branch..."));
   connect(gitFlow, &QMenu::aboutToShow, this, [this, integrate] {
     bool enabled = false;
     if (view() && !view()->repo().isBare()) {
@@ -923,7 +925,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
       if (QString(topic) == "support" && QString(operation) == "finish") continue;
       QString title = QString("%1 %2...").arg(operation, topic);
       title[0] = title[0].toUpper();
-      auto action = gitFlow->addAction(title);
+      auto action = gitFlow->addAction(Icons::flow(operation), title);
       connect(gitFlow, &QMenu::aboutToShow, this, [this, action, topic, operation] {
         bool enabled = false;
         if (view() && !view()->repo().isBare()) {

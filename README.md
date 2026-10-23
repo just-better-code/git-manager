@@ -52,11 +52,11 @@
 
 Відповідність SmartGit ще розвивається. Прогалини й перевірки описані в [docs/SMARTGIT-PARITY.md](docs/SMARTGIT-PARITY.md). Discover виключений за вимогою користувача.
 
-Іконки основної панелі команд — монохромні, з кольором поточної теми. Іконка застосунку — Lucide `git-fork`.
+Іконки основної панелі команд — монохромні, з кольором поточної теми. Stage/Unstage, History, Merge/Rebase, Amend та дії Git Flow мають власні узгоджені значки в стилі Lucide; решта набору збережена. Іконка застосунку — Lucide `git-fork`.
 
 ## Подяки
 
-Дякуємо спільноті [Lucide](https://lucide.dev/) за набір іконок, який використовує Git Manager, та Cole Bemis і авторам [Feather](https://feathericons.com/), на якому він базується. Ліцензії ISC і Feather MIT збережені в [rsrc/lucide/LICENSE](rsrc/lucide/LICENSE) та Ubuntu-пакеті.
+Дякуємо спільноті [Lucide](https://lucide.dev/) за набір іконок, який використовує Git Manager, та Cole Bemis і авторам [Feather](https://feathericons.com/), на якому він базується. Ліцензії ISC і Feather MIT збережені в [rsrc/lucide/LICENSE](rsrc/lucide/LICENSE) та Ubuntu-пакеті. Власні значки команд у [rsrc/commands](rsrc/commands/README.md) мають ліцензію MIT проєкту й використовують ті самі пропорції та штрихи.
 
 ## Пакет для Ubuntu
 

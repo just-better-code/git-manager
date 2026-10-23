@@ -2,6 +2,7 @@
 #include "GitFlowDialog.h"
 #include "RepoView.h"
 #include "BranchNameInput.h"
+#include "Icons.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -25,6 +26,7 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
     : QDialog(view), mView(view), mFlow(view->repo().workdir().path(), this) {
   setObjectName("GitFlowDialog");
   setWindowTitle(tr("Git Flow"));
+  setWindowIcon(Icons::flow("start"));
   setWindowModality(Qt::WindowModal);
   setAttribute(Qt::WA_DeleteOnClose);
   resize(720, 650);
@@ -45,8 +47,10 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   recoveryLayout->addWidget(mRecoveryStatus);
   auto recoveryButtons = new QHBoxLayout;
   mContinue = new QPushButton(tr("Continue"), recoveryBox);
+  mContinue->setIcon(Icons::flow("continue"));
   mContinue->setObjectName("ContinueGitFlow");
   mAbort = new QPushButton(tr("Abort"), recoveryBox);
+  mAbort->setIcon(Icons::flow("abort"));
   mAbort->setObjectName("AbortGitFlow");
   recoveryButtons->addWidget(mContinue);
   recoveryButtons->addWidget(mAbort);
@@ -93,6 +97,7 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   mRemote->addItem(tr("Default remote"), QString());
   for (const auto &name : mFlow.remotes()) mRemote->addItem(name, name);
   mInitialize = new QPushButton(tr("Initialize workflow"), init);
+  mInitialize->setIcon(Icons::flow("configure"));
   form->addRow(tr("Model"), mPreset);
   form->addRow(tr("Production branch"), mMain);
   form->addRow(tr("Development branch"), mDevelop);
@@ -136,7 +141,7 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   mOperation = new QComboBox(operations);
   mOperation->setObjectName("FlowOperation");
   for (const auto &op : {"start", "finish", "update", "publish", "track"})
-    mOperation->addItem(QString::fromLatin1(op), op);
+    mOperation->addItem(Icons::flow(op), QString::fromLatin1(op), op);
   mOperation->setItemText(mOperation->findData("update"), tr("Integrate parent branch"));
   mName = new QComboBox(operations);
   mName->setObjectName("FlowBranchName");
@@ -174,6 +179,7 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   mAdvancedFinish = new QToolButton(operations);
   mAdvancedFinish->setObjectName("AdvancedFlowFinish");
   mAdvancedFinish->setText(tr("Advanced finish options"));
+  mAdvancedFinish->setIcon(Icons::flow("configure"));
   mAdvancedFinish->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
   mAdvancedFinish->setArrowType(Qt::RightArrow);
   mAdvancedFinish->setCheckable(true);
@@ -370,6 +376,7 @@ void GitFlowDialog::reload() {
 
 void GitFlowDialog::updateNames() {
   QString op = mOperation->currentData().toString();
+  mRun->setIcon(Icons::flow(op));
   QString topic = mTopic->currentData().toString();
   // The reference keeps support branches long-lived; it has no Finish Support.
   auto model = qobject_cast<QStandardItemModel *>(mOperation->model());

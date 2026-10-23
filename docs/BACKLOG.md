@@ -159,7 +159,8 @@
 - Переглянути відповідні локальні референси й узгодити glyph із реальною командою. Власні SVG мають використовувати той самий stroke/viewBox/currentColor, світлу/темну палітру та disabled state. Наявну атрибуцію Lucide зберегти.
 - Уточнення користувача: не змінювати всі іконки; користувач надасть конкретний список. До цього B020 очікує уточнення, SVG та mappings не змінювати.
 - Остаточний список: Stage, Unstage, History Perspective, усі Git Flow (адаптивні стани й розширені дії), Rebase, Merge, Amend Commit. Інші іконки залишити.
-- Статус: користувач відклав B020 в останню чергу й попросив завершити функціональні недоліки перед паузою. Жодних SVG/mapping/helper змін не зроблено; відновити після паузи окремим етапом.
+- Оновлений пріоритет 2026-10-23: користувач попросив «посунь іконки вверх». B020 береться зараз паралельно з завершенням поточного Step/recovery етапу, перед дальніми функціональними прогалинами. Погоджений список не розширювати; інші SVG/mappings залишити.
+- Реалізовано: 15 монохромних MIT SVG у стилі Lucide; Stage — document/check, Unstage — document/minus, graph/history, merge/rebase/amend та всі adaptive/menu/dialog Flow actions. CommandIcons **4 pass**, NativeHistoryRoutes **8**, Workspace Main/History + toolbar persistence **4**, FlowToolbar split routing **3**; нуль skips. Переглянуті Main/History, Flow та light/dark DPR sheets у `build/verification/revision10/`. Pixel assertions враховують лише 1-channel округлення Qt premultiplied antialiasing, як наявний palette test; production renderer не змінювався. Візуальне схвалення користувачем ще очікується.
 
 ## B021 — Прибрати Show Tree View
 
@@ -244,6 +245,6 @@
 
 ## B033 — Primary Commit під час чистої native pause
 
-- Follow-up інтеграції: `RepoView::isCommitEnabled()` досі делегує legacy CommitEditor. Перевірити реальну кнопку Commit після останньої Split piece та на Edit pause без staging: вона має відкривати recovery, навіть коли звичайний commit недоступний. Branch → Continue Rebase вже є окремим доступним входом.
+- Follow-up інтеграції: перевірити реальну кнопку Commit після останньої Split piece та на Edit pause без staging: вона має відкривати recovery. Branch → Continue Rebase є окремим входом. Початкове source-review припущення про legacy disabled state потребувало runtime-підтвердження.
 - Додати точкову UI-перевірку enabled state; не обмежуватися прямим викликом focusPanel, який обходить QAction. Також звірити видимість повідомлення про prepared staging після невдалого Split Abort: prefix може перекриватися native output.
-- Статус: знайдене під час source review місце для наступної перевірки, не runtime-verified висновок і не новий великий напрям.
+- Статус: перевірено в R10, помилка не підтвердилася. DetailView::isCommitEnabled() перевіряє валідний repository, а не кнопку прихованого composer. NativeHistoryRoutes **8 pass**: реальний toolbar click і QAction з меню відкривають native recovery у двох чистих pause; Continue зберігає tree/private bytes і не робить Push. Abort із HEAD.lock зберігає preparation diagnostic, після зняття lock успішно повторюється. Branch lock первинної fixture не спричиняв помилки, бо та гілка вже мала original OID; замінено правильним HEAD.lock. Production commit-enable/output логіку не змінювали.

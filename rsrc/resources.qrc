@@ -104,5 +104,20 @@
         <file>lucide/tag.svg</file>
         <file>lucide/terminal.svg</file>
         <file>lucide/user.svg</file>
+        <file alias="lucide/command-stage.svg">commands/stage.svg</file>
+        <file alias="lucide/command-unstage.svg">commands/unstage.svg</file>
+        <file alias="lucide/command-history.svg">commands/history.svg</file>
+        <file alias="lucide/command-merge.svg">commands/merge.svg</file>
+        <file alias="lucide/command-rebase.svg">commands/rebase.svg</file>
+        <file alias="lucide/command-amend.svg">commands/amend.svg</file>
+        <file alias="lucide/command-flow-start.svg">commands/flow-start.svg</file>
+        <file alias="lucide/command-flow-update.svg">commands/flow-update.svg</file>
+        <file alias="lucide/command-flow-finish.svg">commands/flow-finish.svg</file>
+        <file alias="lucide/command-flow-publish.svg">commands/flow-publish.svg</file>
+        <file alias="lucide/command-flow-track.svg">commands/flow-track.svg</file>
+        <file alias="lucide/command-flow-configure.svg">commands/flow-configure.svg</file>
+        <file alias="lucide/command-flow-continue.svg">commands/flow-continue.svg</file>
+        <file alias="lucide/command-flow-abort.svg">commands/flow-abort.svg</file>
+        <file alias="lucide/command-flow-recovery.svg">commands/flow-recovery.svg</file>
     </qresource>
 </RCC>
