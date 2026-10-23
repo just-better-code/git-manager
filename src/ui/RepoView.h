@@ -227,11 +227,14 @@ public:
 
   // Continuouing the current ongoing rebase
   void continueRebase();
+  void stepRebase();
   bool nativeInteractiveRebaseActive() const;
   bool rebaseOngoing() const;
-  InteractiveRebaseDialog *openInteractiveRebase(const QString &oldest = {});
+  InteractiveRebaseDialog *openInteractiveRebase(const QString &oldest = {},
+      const QString &preset = {}, const QStringList &commits = {});
   void openBisect();
-  void openSubtree(git::SubtreeWorkflow::Action action);
+  void openSubtree(git::SubtreeWorkflow::Action action,
+      const git::SubtreeWorkflow::Record &record = {});
 
   // squash
   void squash(const git::AnnotatedCommit &upstream, LogEntry *parent);
@@ -394,6 +397,7 @@ private:
 
   void notifyReferenceUpdated(const QString &name);
   void pushCommittedChanges(bool requested);
+  void clearSubtreePathFilter();
 
   void startLogTimer();
   bool suspendLogTimer();
@@ -434,6 +438,7 @@ private:
 
   ReferenceWidget *mRefs;
   PathspecWidget *mPathspec;
+  QString mSubtreePathFilter, mBeforeSubtreePathspec;
   CommitList *mCommits;
   DetailView *mDetails;
   QWidget *mSideBar;

@@ -11,6 +11,8 @@
 #include <QSignalSpy>
 #include <QTreeWidget>
 #include <QUrl>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 class TestInteractiveRebase : public QObject {
   Q_OBJECT
@@ -37,6 +39,237 @@ class TestInteractiveRebase : public QObject {
     return commit(root, "base.txt", "base\n", "Root");
   }
 private slots:
+  void historicalAuthorPreservesOtherIdentitiesAndHandlesEmptyCommits_data() {
+    QTest::addColumn<bool>("empty");
+    QTest::newRow("normal preserve author date") << false;
+    QTest::newRow("empty custom author date") << true;
+  }
+  void historicalAuthorPreservesOtherIdentitiesAndHandlesEmptyCommits() {
+    QFETCH(bool, empty); QTemporaryDir dir; init(dir.path());
+    if (empty) git(dir.path(), {"commit", "--allow-empty", "-m", "Selected"});
+    else commit(dir.path(), "selected", "selected bytes\n", "Selected");
+    git(dir.path(), {"commit", "--amend", "--allow-empty", "--no-edit", "--author", "Original Author <original@example.invalid>", "--date", "2001-02-03T04:05:06+02:00"});
+    const auto selected = QString::fromLatin1(git(dir.path(), {"rev-parse", "HEAD"}));
+    const auto originalDate = QString::fromUtf8(git(dir.path(), {"show", "-s", "--format=%aI", "HEAD"}));
+    commit(dir.path(), "tail", "tail bytes\n", "Tail");
+    const auto tailAuthor = git(dir.path(), {"show", "-s", "--format=%an%n%ae%n%aI", "HEAD"});
+    const auto originalTree = git(dir.path(), {"rev-parse", "HEAD^{tree}"});
+    write(dir.path(), "private", "private bytes\n");
+    git(dir.path(), {"config", "core.hooksPath", ".git/hooks"});
+    write(dir.path(), ".git/hooks/pre-commit", "#!/bin/sh\nprintf hook >> .git/author-hook-ran\n");
+    QVERIFY(QFile::setPermissions(dir.filePath(".git/hooks/pre-commit"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const auto plan = git::InteractiveRebase::inspect(dir.path(), selected); QVERIFY2(plan.ok(), qPrintable(plan.error));
+    auto entries = plan.plan.entries; entries[0].action = "author";
+    entries[0].authorName = "Renamed Author"; entries[0].authorEmail = "renamed@example.invalid";
+    const auto desiredDate = empty ? QString("1999-01-02T03:04:05-04:00") : originalDate;
+    entries[0].authorDate = desiredDate;
+    const auto result = git::InteractiveRebase::start(plan.plan, entries, false, false);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%an%n%ae%n%aI", "HEAD^"}),
+             ("Renamed Author\nrenamed@example.invalid\n" + desiredDate).toUtf8());
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%an%n%ae%n%aI", "HEAD"}), tailAuthor);
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD^"}), QByteArray("Selected"));
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD^{tree}"}), originalTree);
+    QCOMPARE(read(dir.path(), "private"), QByteArray("private bytes\n"));
+    QVERIFY(read(dir.path(), ".git/author-hook-ran").contains("hook"));
+  }
+  void splitPiecesRecoverMissingPartsOrAbortExactOriginal_data() {
+    QTest::addColumn<bool>("rootCommit"); QTest::addColumn<bool>("abortSplit"); QTest::addColumn<bool>("linkedLayout");
+    QTest::newRow("ordinary finish") << false << false << false;
+    QTest::newRow("ordinary abort") << false << true << false;
+    QTest::newRow("root finish") << true << false << false;
+    QTest::newRow("root abort") << true << true << false;
+    QTest::newRow("linked finish") << false << false << true;
+  }
+  void splitPiecesRecoverMissingPartsOrAbortExactOriginal() {
+    QFETCH(bool, rootCommit); QFETCH(bool, abortSplit); QFETCH(bool, linkedLayout);
+    QTemporaryDir storage, linked; QDir dir(storage.path()); init(dir.path());
+    write(dir.path(), "a", "a bytes\n"); write(dir.path(), "b", "b bytes\n"); git(dir.path(), {"add", "a", "b"});
+    git(dir.path(), rootCommit ? QStringList{"commit", "--amend", "-m", "Selected"} : QStringList{"commit", "-m", "Selected"});
+    const auto selected = QString::fromLatin1(git(dir.path(), {"rev-parse", "HEAD"}));
+    commit(dir.path(), "tail", "tail bytes\n", "Tail");
+    const auto original = git(dir.path(), {"rev-parse", "HEAD"}), tree = git(dir.path(), {"rev-parse", "HEAD^{tree}"});
+    if (linkedLayout) { git(dir.path(), {"worktree", "add", "-b", "topic", linked.path(), "HEAD"}); dir = QDir(linked.path()); }
+    const auto branch = linkedLayout ? QString("topic") : QString("main");
+    const auto gitdir = QString::fromUtf8(git(dir.path(), {"rev-parse", "--absolute-git-dir"}));
+    const auto primaryIndex = read(storage.path(), ".git/index");
+    write(dir.path(), "private", "private untracked bytes\n");
+    const auto plan = git::InteractiveRebase::inspect(dir.path(), selected); QVERIFY(plan.ok());
+    auto entries = plan.plan.entries; entries[0].action = "split";
+    auto result = git::InteractiveRebase::start(plan.plan, entries, false, false);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.active && result.state.splitActive && !result.state.editPaused);
+    QCOMPARE(git(dir.path(), {"rev-parse", "refs/heads/" + branch}), original);
+    if (rootCommit) QVERIFY(result.state.head.isEmpty());
+    if (rootCommit && !abortSplit) {
+      const auto before = read(gitdir, "index");
+      QPointer<InteractiveRebaseDialog> dialog = new InteractiveRebaseDialog(git::Repository::open(dir.path()));
+      dialog->show(); QVERIFY(QTest::qWaitForWindowExposed(dialog));
+      auto commitPiece = dialog->findChild<QPushButton *>("ContinueInteractiveRebase");
+      QTRY_VERIFY_WITH_TIMEOUT(commitPiece->isVisible() && commitPiece->isEnabled() && commitPiece->text() == "Commit Staged Piece", 15000);
+      QVERIFY(dialog->findChild<QPushButton *>("AmendInteractiveRebase")->isHidden());
+      const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+      if (!shots.isEmpty()) { QVERIFY(QDir().mkpath(shots)); QVERIFY(dialog->grab().save(QDir(shots).filePath("interactive-rebase-root-split.png"))); }
+      dialog->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+      QVERIFY(dialog.isNull()); QCOMPARE(read(gitdir, "index"), before);
+    }
+    // Emulate interrupted preparation before its HEAD reset, then reopen.
+    auto checkpoint = QJsonDocument::fromJson(read(gitdir, "git-manager/interactive-rebase/split")).object();
+    git(dir.path(), {"update-ref", "--no-deref", "HEAD", checkpoint.value("replay").toString()});
+    checkpoint["phase"] = "preparing";
+    write(gitdir, "git-manager/interactive-rebase/split", QJsonDocument(checkpoint).toJson(QJsonDocument::Compact));
+    auto current = git::InteractiveRebase::status(dir.path()); QVERIFY(current.ok());
+    result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.splitActive && result.state.canEditMessage);
+    if (rootCommit) {
+      QVERIFY(result.state.head.isEmpty());
+      checkpoint = QJsonDocument::fromJson(read(gitdir, "git-manager/interactive-rebase/split")).object(); checkpoint["phase"] = "preparing";
+      write(gitdir, "git-manager/interactive-rebase/split", QJsonDocument(checkpoint).toJson(QJsonDocument::Compact));
+      current = git::InteractiveRebase::status(dir.path());
+      result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue);
+      QVERIFY(result.ok() && result.state.splitActive && result.state.head.isEmpty());
+    }
+    git(dir.path(), {"update-index", "--force-remove", "b"});
+    if (rootCommit) git(dir.path(), {"update-index", "--force-remove", "base.txt"});
+    current = git::InteractiveRebase::status(dir.path());
+    result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue, "First piece");
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.splitActive && result.state.splitMissing);
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD"}), QByteArray("First piece"));
+    QVERIFY(git(dir.path(), {"for-each-ref", "--format=%(refname)", "refs/git-manager/"}).isEmpty());
+    current = git::InteractiveRebase::status(dir.path());
+    const auto firstPiece = git(dir.path(), {"rev-parse", "HEAD"});
+    result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue);
+    QVERIFY(result.ok() && result.state.splitMissing); QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), firstPiece);
+    if (abortSplit) {
+      current = git::InteractiveRebase::status(dir.path()); result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Abort);
+      QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), original);
+    } else {
+      write(dir.path(), "b", "separate draft\n"); current = git::InteractiveRebase::status(dir.path());
+      const auto before = read(gitdir, "index");
+      auto refused = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::RestoreSplit);
+      QVERIFY(!refused.ok()); QCOMPARE(read(dir.path(), "b"), QByteArray("separate draft\n")); QCOMPARE(read(gitdir, "index"), before);
+      write(dir.path(), "b", "b bytes\n");
+      write(dir.path(), "outside", "unrelated staged bytes\n"); git(dir.path(), {"add", "outside"});
+      const auto outside = git(dir.path(), {"ls-files", "--stage", "-z", "outside"});
+      current = git::InteractiveRebase::status(dir.path()); result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::RestoreSplit);
+      QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QCOMPARE(git(dir.path(), {"ls-files", "--stage", "-z", "outside"}), outside);
+      git(dir.path(), {"update-index", "--force-remove", "outside"});
+      current = git::InteractiveRebase::status(dir.path()); result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue, "Second piece");
+      QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.splitActive && !result.state.splitMissing);
+      current = git::InteractiveRebase::status(dir.path()); result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue);
+      QVERIFY2(result.ok(), qPrintable(result.error + result.output));
+      QCOMPARE(git(dir.path(), {"rev-parse", "HEAD^{tree}"}), tree);
+      const auto subjects = git(dir.path(), {"log", "--reverse", "--format=%s"});
+      QVERIFY(subjects.endsWith("First piece\nSecond piece\nTail"));
+      QCOMPARE(read(dir.path(), "outside"), QByteArray("unrelated staged bytes\n"));
+    }
+    QVERIFY(!git::InteractiveRebase::isActive(dir.path()));
+    QCOMPARE(git(dir.path(), {"symbolic-ref", "--short", "HEAD"}), branch.toUtf8());
+    QCOMPARE(read(dir.path(), "private"), QByteArray("private untracked bytes\n"));
+    QCOMPARE(read(dir.path(), "a"), QByteArray("a bytes\n")); QCOMPARE(read(dir.path(), "b"), QByteArray("b bytes\n"));
+    QCOMPARE(read(dir.path(), "tail"), QByteArray("tail bytes\n"));
+    if (linkedLayout) { QCOMPARE(read(storage.path(), ".git/index"), primaryIndex); QCOMPARE(git(storage.path(), {"rev-parse", "HEAD"}), original); }
+  }
+  void emptyRootSplitAndMissingCheckpointAbortRemainRecoverable() {
+    QTemporaryDir dir; init(dir.path()); git(dir.path(), {"rm", "base.txt"});
+    git(dir.path(), {"commit", "--amend", "--allow-empty", "-m", "Empty selected root"});
+    const auto selected = QString::fromLatin1(git(dir.path(), {"rev-parse", "HEAD"}));
+    commit(dir.path(), "tail", "tail\n", "Tail");
+    const auto original = git(dir.path(), {"rev-parse", "HEAD"}), tree = git(dir.path(), {"rev-parse", "HEAD^{tree}"});
+    const auto plan = git::InteractiveRebase::inspect(dir.path(), selected); QVERIFY(plan.ok());
+    auto entries = plan.plan.entries; entries[0].action = "split";
+    auto result = git::InteractiveRebase::start(plan.plan, entries, false, false);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.splitActive && result.state.head.isEmpty() && result.state.canEditMessage);
+    QVERIFY(QFile::remove(dir.filePath(".git/git-manager/interactive-rebase/split")));
+    auto current = git::InteractiveRebase::status(dir.path());
+    QVERIFY(current.ok() && current.state.splitActive && !current.state.planWarning.isEmpty());
+    QVERIFY(!git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue).ok());
+    result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Abort);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), original);
+    result = git::InteractiveRebase::start(plan.plan, entries, false, false); QVERIFY(result.ok());
+    result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Continue, "Empty root piece");
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.splitActive && !result.state.canEditMessage);
+    QCOMPARE(git(dir.path(), {"rev-list", "--count", "HEAD"}), QByteArray("1"));
+    result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Continue);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
+    QCOMPARE(git(dir.path(), {"log", "--reverse", "--format=%s"}), QByteArray("Empty root piece\nTail"));
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD^{tree}"}), tree);
+    QVERIFY(git(dir.path(), {"for-each-ref", "--format=%(refname)", "refs/git-manager/"}).isEmpty());
+  }
+  void splitContinueAnywayRequiresDiscardingRemainingDrafts() {
+    QTemporaryDir dir; init(dir.path());
+    write(dir.path(), "a", "a\n"); write(dir.path(), "b", "b\n"); git(dir.path(), {"add", "a", "b"}); git(dir.path(), {"commit", "-m", "Selected"});
+    const auto selected = QString::fromLatin1(git(dir.path(), {"rev-parse", "HEAD"}));
+    commit(dir.path(), "tail", "tail\n", "Tail");
+    const auto plan = git::InteractiveRebase::inspect(dir.path(), selected); QVERIFY(plan.ok());
+    auto entries = plan.plan.entries; entries[0].action = "split";
+    auto result = git::InteractiveRebase::start(plan.plan, entries, false, false); QVERIFY(result.ok());
+    git(dir.path(), {"update-index", "--force-remove", "b"}); auto current = git::InteractiveRebase::status(dir.path());
+    result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue, "Only a"); QVERIFY(result.ok() && result.state.splitMissing);
+    auto refused = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::ContinueAnyway);
+    QVERIFY(!refused.ok()); QCOMPARE(read(dir.path(), "b"), QByteArray("b\n"));
+    QVERIFY(QFile::remove(dir.filePath("b"))); current = git::InteractiveRebase::status(dir.path());
+    result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::ContinueAnyway);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
+    QVERIFY(!QFileInfo::exists(dir.filePath("b"))); QCOMPARE(read(dir.path(), "a"), QByteArray("a\n"));
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD^"}), QByteArray("Only a"));
+  }
+  void modifyStepPreservesReviewedReword_data() {
+    QTest::addColumn<bool>("rewordNext");
+    QTest::newRow("step next Pick") << false;
+    QTest::newRow("do not replace next Reword") << true;
+  }
+  void modifyStepPreservesReviewedReword() {
+    QFETCH(bool, rewordNext); QTemporaryDir dir; init(dir.path());
+    const auto selected = commit(dir.path(), "one", "one\n", "One");
+    commit(dir.path(), "two", "two\n", "Two"); commit(dir.path(), "tail", "tail\n", "Tail");
+    const auto plan = git::InteractiveRebase::inspect(dir.path(), selected); QVERIFY(plan.ok());
+    auto entries = plan.plan.entries; entries[0].action = "edit";
+    if (rewordNext) { entries[1].action = "reword"; entries[1].message = "Two reviewed"; }
+    auto result = git::InteractiveRebase::start(plan.plan, entries, false, false); QVERIFY(result.ok() && result.state.editPaused);
+    write(dir.path(), "one", "one amended\n"); git(dir.path(), {"add", "one"});
+    auto current = git::InteractiveRebase::status(dir.path()); result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Amend, "One amended");
+    QVERIFY(result.ok()); current = git::InteractiveRebase::status(dir.path());
+    result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Step);
+    if (rewordNext) {
+      QVERIFY(!result.ok()); QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD"}), QByteArray("One amended"));
+      current = git::InteractiveRebase::status(dir.path());
+    } else {
+      QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.active && result.state.editPaused);
+      QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD"}), QByteArray("Two")); current = result;
+    }
+    result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
+    QCOMPARE(git(dir.path(), {"log", "--reverse", "--format=%s"}), rewordNext ? QByteArray("Root\nOne amended\nTwo reviewed\nTail") : QByteArray("Root\nOne amended\nTwo\nTail"));
+    QCOMPARE(read(dir.path(), "one"), QByteArray("one amended\n"));
+  }
+  void authorAndSplitSurviveNativeConflicts_data() {
+    QTest::addColumn<QString>("mode");
+    QTest::newRow("author") << QString("author"); QTest::newRow("split") << QString("split");
+  }
+  void authorAndSplitSurviveNativeConflicts() {
+    QFETCH(QString, mode); QTemporaryDir dir; init(dir.path());
+    const auto selected = commit(dir.path(), "base.txt", "one\n", "One"); commit(dir.path(), "base.txt", "two\n", "Two");
+    const auto plan = git::InteractiveRebase::inspect(dir.path(), selected); QVERIFY(plan.ok());
+    auto entries = plan.plan.entries; entries.swapItemsAt(0, 1); entries[0].action = mode;
+    if (mode == "author") { entries[0].authorName = "Resolved Author"; entries[0].authorEmail = "resolved@example.invalid"; }
+    auto result = git::InteractiveRebase::start(plan.plan, entries, false, false);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.active && result.state.conflicts);
+    write(dir.path(), "base.txt", "first resolution\n"); git(dir.path(), {"add", "base.txt"}); auto current = git::InteractiveRebase::status(dir.path());
+    result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output));
+    if (mode == "split") {
+      QVERIFY(result.state.splitActive && result.state.canEditMessage);
+      result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Continue, "Resolved piece");
+      QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.splitActive && !result.state.splitMissing);
+      result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Continue);
+      QVERIFY2(result.ok(), qPrintable(result.error + result.output));
+    } else QCOMPARE(git(dir.path(), {"show", "-s", "--format=%an%n%ae", "HEAD"}), QByteArray("Resolved Author\nresolved@example.invalid"));
+    QVERIFY(result.state.active && result.state.conflicts);
+    write(dir.path(), "base.txt", "final resolution\n"); git(dir.path(), {"add", "base.txt"}); current = git::InteractiveRebase::status(dir.path());
+    result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
+    QCOMPARE(read(dir.path(), "base.txt"), QByteArray("final resolution\n"));
+  }
   void rootRewordReorderSquashFixupDropPreserveExactTreesAndNeverExecuteMessages() {
     QTemporaryDir directory; const auto root = directory.filePath("space ' repository");
     const auto first = init(root);

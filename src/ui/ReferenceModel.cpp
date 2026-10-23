@@ -33,6 +33,8 @@ ReferenceModel::ReferenceModel(const git::Repository &repo,
     : QAbstractItemModel(parent), mRepo(repo), mKinds(kinds) {
   connect(&mTrackingWatcher, &QFutureWatcher<TrackingResult>::finished, this,
           &ReferenceModel::trackingFinished);
+  connect(&mSubtreeWatcher, &QFutureWatcher<git::SubtreeDiscovery::Result>::finished,
+          this, &ReferenceModel::subtreesFinished);
   if (repo.isValid()) {
     git::RepositoryNotifier *notifier = repo.notifier();
     connect(notifier, &git::RepositoryNotifier::referenceAdded, this,
@@ -49,9 +51,39 @@ ReferenceModel::ReferenceModel(const git::Repository &repo,
 }
 
 ReferenceModel::~ReferenceModel() {
+  disconnect(&mSubtreeWatcher, nullptr, this, nullptr);
+  if (mSubtreeCancel) mSubtreeCancel->store(true);
   disconnect(&mTrackingWatcher, nullptr, this, nullptr);
   if (mTrackingCancel) mTrackingCancel->store(true);
   mTrackingWatcher.waitForFinished();
+}
+
+void ReferenceModel::requestSubtrees() {
+  if (!mHierarchical || !(mKinds & ReferenceView::LocalBranches) || !mRepo.isValid() || mSubtreeTaskActive) return;
+  mSubtreeTaskActive = true;
+  mRunningSubtreeGeneration = mSubtreeGeneration;
+  mSubtreeCancel = std::make_shared<std::atomic_bool>(false);
+  const auto root = mRepo.isBare() ? mRepo.dir().path() : mRepo.workdir().path();
+  const auto cancel = mSubtreeCancel;
+  mSubtreeWatcher.setFuture(QtConcurrent::run([root, cancel] { return git::SubtreeDiscovery::read(root, cancel); }));
+}
+
+void ReferenceModel::subtreesFinished() {
+  mSubtreeTaskActive = false;
+  if (mRunningSubtreeGeneration != mSubtreeGeneration) { requestSubtrees(); return; }
+  const auto result = mSubtreeWatcher.result();
+  if (result.canceled || !mHierarchical) return;
+  mSubtrees = result; mSubtreeLoading = false;
+  beginResetModel(); buildHierarchy(); endResetModel();
+  emit subtreeRootsChanged(mSubtrees.rootCommits);
+}
+
+git::SubtreeWorkflow::Record ReferenceModel::subtreeForRef(const git::Reference &ref) const {
+  if (!ref.isValid()) return {};
+  const auto key = ref.qualifiedName();
+  const auto records = mSubtrees.refs.value(key);
+  if (records.size() != 1 || mSubtrees.refObjectIds.value(key) != ref.target().id().toString()) return {};
+  return records.first();
 }
 
 ReferenceModel::TrackingResult ReferenceModel::readTracking(
@@ -243,6 +275,8 @@ void ReferenceModel::buildHierarchy() {
     return node.data();
   };
   Node *stashes = nullptr;
+  Node *locals = nullptr;
+  QHash<QString, git::Reference> subtreeBranches;
   QMap<QString, Node *> remoteRoots;
   auto remoteRoot = [&](const QString &name) {
     if (remoteRoots.contains(name)) return remoteRoots.value(name);
@@ -254,7 +288,7 @@ void ReferenceModel::buildHierarchy() {
   };
   for (const auto &list : mRefs) {
     Node *root = nullptr;
-    if (list.type == Branches) root = append(mRoot.data(), tr("Local Branches"), ":local", "git-branch");
+    if (list.type == Branches) locals = root = append(mRoot.data(), tr("Local Branches"), ":local", "git-branch");
     else if (list.type == Tags) root = append(mRoot.data(), tr("Tags"), ":tags", "tag");
     else {
       auto remotes = mRepo.remotes();
@@ -278,6 +312,11 @@ void ReferenceModel::buildHierarchy() {
         }
         continue;
       }
+      const auto subtree = subtreeForRef(ref);
+      if (ref.isLocalBranch() && !subtree.prefix.isEmpty()) {
+        subtreeBranches.insert(ref.qualifiedName(), ref);
+        continue;
+      }
       auto parent = root;
       auto shortName = ref.name();
       if (list.type == Remotes) {
@@ -296,9 +335,26 @@ void ReferenceModel::buildHierarchy() {
         if (!folder) folder = append(parent, parts[i], parent->path + "/" + parts[i], folderIcon(path));
         parent = folder;
       }
-      append(parent, parts.last(), ref.name(), ref.isTag() ? "tag" :
+      auto node = append(parent, parts.last(), ref.name(), !subtree.prefix.isEmpty() ? "folder-open" : ref.isTag() ? "tag" :
           ref.isDetachedHead() ? "git-commit-horizontal" : "git-branch", ref);
+      node->subtree = subtree;
     }
+  }
+  if (!mSubtrees.records.isEmpty() || mSubtreeLoading || !mSubtrees.error.isEmpty()) {
+    auto section = append(mRoot.data(), tr("Subtrees"), ":subtrees", "folder-open");
+    section->tooltip = mSubtreeLoading ? tr("Reading native subtree history…") : mSubtrees.error;
+    for (const auto &record : mSubtrees.records) {
+      const auto local = subtreeBranches.value("refs/heads/" + record.localBranch);
+      const auto verified = subtreeForRef(local);
+      const auto ref = verified.prefix == record.prefix ? local : git::Reference();
+      auto node = append(section, record.prefix + (ref.isValid() ? " — " + record.localBranch : QString()),
+          ":subtree/" + record.prefix, "folder-open", ref);
+      node->subtree = record; node->subtreeNode = true;
+      node->tooltip = tr("Subtree folder: %1\nLocal branch: %2\nRemote: %3\nRemote branch: %4")
+          .arg(record.prefix, record.localBranch, record.remote, record.branch);
+    }
+    const int position = locals ? 1 : 0;
+    mRoot->children.move(mRoot->children.size() - 1, position);
   }
   // Keep the section order from the reference: local branches, each remote,
   // tags, then stashes. Within every section folders precede real references.
@@ -312,7 +368,7 @@ void ReferenceModel::buildHierarchy() {
         if (a->children.isEmpty() != b->children.isEmpty()) return !a->children.isEmpty();
         return a->text.localeAwareCompare(b->text) < 0;
       });
-      int count = node->ref.isValid() ? 1 : 0;
+      int count = node->ref.isValid() || !node->subtree.prefix.isEmpty() ? 1 : 0;
       for (const auto &child : node->children) count += finish(child.data());
       return count;
   };
@@ -323,6 +379,9 @@ void ReferenceModel::buildHierarchy() {
 }
 
 void ReferenceModel::update() {
+  ++mSubtreeGeneration;
+  if (mSubtreeCancel) mSubtreeCancel->store(true);
+  mSubtreeLoading = mWantHierarchy && (mKinds & ReferenceView::LocalBranches) && mRepo.isValid();
   ++mTrackingGeneration;
   if (mTrackingCancel) mTrackingCancel->store(true);
   mTracking.clear();
@@ -416,6 +475,7 @@ void ReferenceModel::update() {
   if (mHierarchical) buildHierarchy();
   endResetModel();
   requestTracking();
+  requestSubtrees();
 }
 
 QModelIndex ReferenceModel::firstRemote() {
@@ -537,6 +597,8 @@ QVariant ReferenceModel::data(const QModelIndex &index, int role) const {
     switch (role) {
       case Qt::DisplayRole: return node->text + trackingText(node, false);
       case Qt::EditRole: return node->path;
+      case ReferenceView::FilterTextRole:
+        return node->path + ' ' + node->subtree.prefix + ' ' + node->subtree.localBranch + ' ' + node->subtree.remote + '/' + node->subtree.branch;
       case Qt::ToolTipRole: return (node->tooltip.isEmpty()
           ? (node->ref.isValid() ? node->ref.name() : node->text) : node->tooltip) + trackingText(node, true);
       case Qt::DecorationRole: return node->icon.isEmpty() ? QVariant() : QVariant::fromValue(Icons::get(node->icon));
@@ -549,6 +611,10 @@ QVariant ReferenceModel::data(const QModelIndex &index, int role) const {
         return node->stash.isValid() ? QVariant::fromValue(node->stash) : QVariant();
       case ReferenceView::StashIdRole:
         return node->stash.isValid() ? QVariant(node->stash.id().toString()) : QVariant();
+      case ReferenceView::SubtreeRecordRole:
+        return node->subtree.prefix.isEmpty() ? QVariant() : QVariant::fromValue(node->subtree);
+      case ReferenceView::SubtreePrefixRole:
+        return node->subtreeNode ? QVariant(node->subtree.prefix) : QVariant();
       case Qt::FontRole: {
         QFont font;
         font.setBold(node->parent == mRoot.data() || (node->ref.isValid() && node->ref.isHead()));
@@ -616,7 +682,8 @@ QVariant ReferenceModel::data(const QModelIndex &index, int role) const {
 
 Qt::ItemFlags ReferenceModel::flags(const QModelIndex &index) const {
   if (mHierarchical && index.isValid() &&
-      !static_cast<Node *>(index.internalPointer())->ref.isValid()) return Qt::ItemIsEnabled;
+      !static_cast<Node *>(index.internalPointer())->ref.isValid() &&
+      static_cast<Node *>(index.internalPointer())->subtree.prefix.isEmpty()) return Qt::ItemIsEnabled;
   return QAbstractItemModel::flags(index);
 }
 

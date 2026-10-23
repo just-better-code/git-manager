@@ -131,6 +131,8 @@ private:
   QAction *mInteractiveRebase;
   QAction *mBisect;
   QAction *mContinueRebase;
+  QAction *mStepRebase;
+  QList<QAction *> mHistoryActions;
   QAction *mSquash;
   QAction *mAbort;
 

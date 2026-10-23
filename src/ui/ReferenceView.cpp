@@ -117,7 +117,7 @@ public:
   void setUnified(bool enabled) {
     mUnified = enabled;
     mTabs->setVisible(!enabled);
-    if (enabled) mField->setPlaceholderText(tr("Filter branches, remotes, tags and stashes"));
+    if (enabled) mField->setPlaceholderText(tr("Filter branches, remotes, tags, stashes and subtrees"));
     updateGeometry();
   }
 
@@ -143,6 +143,8 @@ private:
 ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
                              bool popup, QWidget *parent)
     : QTreeView(parent), mPopup(popup) {
+  qRegisterMetaType<git::SubtreeWorkflow::Record>();
+  qRegisterMetaType<git::SubtreeWorkflow::Action>();
   // Constrain height.
   setMinimumHeight(kHeight);
   setMaximumHeight(kHeight);
@@ -164,6 +166,8 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
   // Set model.
   FilterProxyModel *model = new FilterProxyModel(this);
   mSource = new ReferenceModel(repo, kinds, this);
+  connect(static_cast<ReferenceModel *>(mSource), &ReferenceModel::subtreeRootsChanged,
+          this, &ReferenceView::subtreeRootsChanged);
   model->setSourceModel(mSource);
   setModel(model);
 
@@ -232,7 +236,7 @@ void ReferenceView::setHierarchical(bool enabled) {
   static_cast<Header *>(header())->setUnified(enabled);
   auto proxy = static_cast<FilterProxyModel *>(model());
   proxy->setRecursiveFilteringEnabled(enabled);
-  proxy->setFilterRole(enabled ? Qt::EditRole : Qt::DisplayRole);
+  proxy->setFilterRole(enabled ? int(FilterTextRole) : int(Qt::DisplayRole));
   setIndentation(enabled ? 14 : 20);
   setRootIndex(QModelIndex());
   setRootIsDecorated(enabled);
@@ -354,11 +358,28 @@ void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
     menu.exec(event->globalPos());
     return;
   }
+  const auto subtree = index.data(SubtreeRecordRole).value<git::SubtreeWorkflow::Record>();
+  const auto subtreeActions = [this, subtree](QMenu &menu) {
+    for (const auto &operation : QList<QPair<QString, git::SubtreeWorkflow::Action>>{
+        {tr("Pull Subtree…"), git::SubtreeWorkflow::Pull}, {tr("Split Subtree…"), git::SubtreeWorkflow::Split},
+        {tr("Push Subtree…"), git::SubtreeWorkflow::Push}}) {
+      auto action = menu.addAction(operation.first, this, [this, subtree, kind = operation.second] {
+        emit subtreeOperationRequested(kind, subtree);
+      });
+      action->setObjectName(operation.second == git::SubtreeWorkflow::Pull ? "subtree.pull" :
+          operation.second == git::SubtreeWorkflow::Split ? "subtree.split" : "subtree.push");
+    }
+  };
   git::Reference ref = index.data(Qt::UserRole).value<git::Reference>();
-  if (!ref.isValid())
+  if (!ref.isValid()) {
+    if (!subtree.prefix.isEmpty()) {
+      QMenu menu; menu.setObjectName("SubtreeContextMenu"); subtreeActions(menu); menu.exec(event->globalPos());
+    }
     return;
+  }
 
   QMenu menu;
+  if (!subtree.prefix.isEmpty()) { menu.setObjectName("SubtreeContextMenu"); subtreeActions(menu); menu.addSeparator(); }
   QAction *checkout =
       menu.addAction(tr("Checkout"), [this, &ref] { this->checkout(ref); });
 

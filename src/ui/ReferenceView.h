@@ -13,6 +13,7 @@
 #include <QTreeView>
 #include <QSet>
 #include "git/Commit.h"
+#include "git/SubtreeDiscovery.h"
 
 namespace git {
 class Reference;
@@ -25,7 +26,8 @@ class ReferenceView : public QTreeView {
   Q_OBJECT
 
 public:
-  enum Role { QualifiedNameRole = Qt::UserRole + 1, StashCommitRole, StashIdRole };
+  enum Role { QualifiedNameRole = Qt::UserRole + 1, StashCommitRole, StashIdRole,
+              SubtreeRecordRole, SubtreePrefixRole, FilterTextRole };
   enum Kind {
     InvalidRef = 0x1, // invalid element
     DetachedHead = 0x2,
@@ -59,6 +61,8 @@ public:
 
 signals:
   void checkedOut();
+  void subtreeOperationRequested(git::SubtreeWorkflow::Action action, const git::SubtreeWorkflow::Record &record);
+  void subtreeRootsChanged(const QSet<QString> &roots);
 
 protected:
   void showEvent(QShowEvent *event) override;

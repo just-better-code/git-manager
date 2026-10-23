@@ -91,7 +91,7 @@ public:
     git::Reference head = mRepo.head();
     bool all = mRepo.appConfig().value<bool>(ConfigKeys::kRefsKey, true);
     git::Reference ref = index.data(Qt::UserRole).value<git::Reference>();
-    if (all && ref && !ref.isHead() && !ref.isStash() && head.isValid())
+    if (all && ref && !ref.isHead() && !ref.isStash() && head.isValid() && !index.data(ReferenceView::SubtreeRecordRole).isValid())
       current = findReference(model(), head);
 
     QItemSelectionModel::setCurrentIndex(current, command);
@@ -146,6 +146,8 @@ ReferenceWidget::ReferenceWidget(const git::Repository &repo,
 
   mView = new ReferenceView(repo, kinds, false, this);
   mView->setSelectionModel(new SelectionModel(mView->model(), repo));
+  connect(mView, &ReferenceView::subtreeOperationRequested, this, &ReferenceWidget::subtreeOperationRequested);
+  connect(mView, &ReferenceView::subtreeRootsChanged, this, &ReferenceWidget::subtreeRootsChanged);
 
   // Close the drop-down list of branches if it has just been checked out.
   connect(mView, &ReferenceView::checkedOut, this, [this, button] {
@@ -164,7 +166,7 @@ ReferenceWidget::ReferenceWidget(const git::Repository &repo,
 
   // Handle selection change.
   QItemSelectionModel *selection = mView->selectionModel();
-  connect(selection, &QItemSelectionModel::currentChanged, [this] {
+  connect(selection, &QItemSelectionModel::currentChanged, this, [this] {
     if (!mSpontaneous)
       return;
 
@@ -174,16 +176,23 @@ ReferenceWidget::ReferenceWidget(const git::Repository &repo,
       if (mView->isVisible()) mView->setFocus();
       return;
     }
+    if (const auto subtree = currentSubtree(); !subtree.prefix.isEmpty()) {
+      mLabel->setText(mView->currentIndex().data().toString().toHtmlEscaped());
+      if (!mView->currentReference().isValid()) { emit subtreeSelected(subtree); return; }
+    }
     emit referenceChanged(currentReference());
     if (mView->isVisible())
       mView->setFocus();
   });
 
-  connect(mView, &ReferenceView::clicked, [this](const QModelIndex &index) {
+  connect(mView, &ReferenceView::clicked, this, [this](const QModelIndex &index) {
     if (auto stash = index.data(ReferenceView::StashCommitRole).value<git::Commit>(); stash.isValid()) {
       emit stashSelected(stash);
       if (mView->isVisible()) mView->setFocus();
       return;
+    }
+    if (const auto subtree = index.data(ReferenceView::SubtreeRecordRole).value<git::SubtreeWorkflow::Record>(); !subtree.prefix.isEmpty()) {
+      if (!index.data(Qt::UserRole).isValid()) { emit subtreeSelected(subtree); return; }
     }
     const auto ref = index.data(Qt::UserRole).value<git::Reference>();
     if (ref.isValid()) emit referenceSelected(ref);
@@ -192,13 +201,14 @@ ReferenceWidget::ReferenceWidget(const git::Repository &repo,
   // Handle model reset.
   QAbstractItemModel *model = mView->model();
   connect(model, &QAbstractItemModel::modelAboutToBeReset,
-          [this] {
-            mStoredRef = currentReference();
+          this, [this] {
+            mStoredRef = mView->currentReference();
             mStoredStashId = mView->currentIndex().data(ReferenceView::StashIdRole).toString();
+            mStoredSubtreePrefix = mView->currentIndex().data(ReferenceView::SubtreePrefixRole).toString();
             mSpontaneous = false;
           });
 
-  connect(model, &QAbstractItemModel::modelReset, [this] {
+  connect(model, &QAbstractItemModel::modelReset, this, [this] {
     // Try to restore the previous selection.
     if (!mStoredStashId.isEmpty()) {
       const auto indexes = mView->model()->match(mView->model()->index(0, 0),
@@ -213,11 +223,22 @@ ReferenceWidget::ReferenceWidget(const git::Repository &repo,
       mStoredRef = mRepo.head();
     }
     if (mStoredRef.isValid()) {
-      select(mStoredRef);
+      // Restoring navigation metadata is not a new repository selection.
+      select(mStoredRef, true);
     }
 
-    if (!currentReference().isValid())
-      select(mRepo.head());
+    if (!mStoredSubtreePrefix.isEmpty() && !mView->currentIndex().isValid()) {
+      const auto indexes = mView->model()->match(mView->model()->index(0, 0),
+          ReferenceView::SubtreePrefixRole, mStoredSubtreePrefix, 1, Qt::MatchFixedString | Qt::MatchRecursive);
+      if (!indexes.isEmpty()) {
+        mView->setCurrentIndex(indexes.first()); mSpontaneous = true;
+        mLabel->setText(indexes.first().data().toString().toHtmlEscaped());
+        return;
+      }
+    }
+
+    if (!mView->currentIndex().isValid())
+      select(mRepo.head(), true);
     mSpontaneous = true;
     if (!mStoredStashId.isEmpty()) emit referenceChanged(currentReference());
   });
@@ -252,6 +273,10 @@ git::Reference ReferenceWidget::currentReference() const {
 
 git::Commit ReferenceWidget::currentStash() const {
   return mView->currentIndex().data(ReferenceView::StashCommitRole).value<git::Commit>();
+}
+
+git::SubtreeWorkflow::Record ReferenceWidget::currentSubtree() const {
+  return mView->currentIndex().data(ReferenceView::SubtreeRecordRole).value<git::SubtreeWorkflow::Record>();
 }
 
 /*!

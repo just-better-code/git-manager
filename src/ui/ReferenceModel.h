@@ -58,12 +58,17 @@ public:
                       int role = Qt::DisplayRole) const override;
   Qt::ItemFlags flags(const QModelIndex &index) const override;
 
+signals:
+  void subtreeRootsChanged(const QSet<QString> &roots);
+
 private:
   struct Node {
     QString text, path, icon, tooltip;
     QString trackingKey, objectId;
     git::Reference ref;
     git::Commit stash;
+    git::SubtreeWorkflow::Record subtree;
+    bool subtreeNode = false;
     int stashIndex = -1;
     Node *parent = nullptr;
     QList<QSharedPointer<Node>> children;
@@ -76,6 +81,9 @@ private:
   static TrackingResult readTracking(const QString &root, const std::shared_ptr<std::atomic_bool> &cancel);
   void requestTracking();
   void trackingFinished();
+  void requestSubtrees();
+  void subtreesFinished();
+  git::SubtreeWorkflow::Record subtreeForRef(const git::Reference &ref) const;
   QString trackingText(const Node *node, bool tooltip) const;
   void buildHierarchy();
   QModelIndex nodeIndex(Node *node) const;
@@ -94,6 +102,11 @@ private:
   bool mTrackingLoading = false;
   bool mTrackingTaskActive = false;
   QString mTrackingError;
+  git::SubtreeDiscovery::Result mSubtrees;
+  QFutureWatcher<git::SubtreeDiscovery::Result> mSubtreeWatcher;
+  std::shared_ptr<std::atomic_bool> mSubtreeCancel;
+  quint64 mSubtreeGeneration = 0, mRunningSubtreeGeneration = 0;
+  bool mSubtreeTaskActive = false, mSubtreeLoading = false;
 };
 
 #endif // REFERENCEMODEL_H
