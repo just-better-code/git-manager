@@ -9,6 +9,7 @@
 
 #include "CommitList.h"
 #include "Badge.h"
+#include "Icons.h"
 #include "Location.h"
 #include "MainWindow.h"
 #include "ProgressIndicator.h"
@@ -27,6 +28,7 @@
 #include "git/Patch.h"
 #include "git/RevWalk.h"
 #include "git/Signature.h"
+#include "git/SubtreeDiscovery.h"
 #include "git/TagRef.h"
 #include "git/Tree.h"
 #include "ui/HotkeyManager.h"
@@ -154,6 +156,12 @@ class CommitModel : public QAbstractListModel {
   friend class PickerModel;
 
 public:
+  void setSubtreeRoots(const QSet<QString> &roots) {
+    if (mSubtreeRoots == roots) return;
+    mSubtreeRoots = roots;
+    if (!mRows.isEmpty()) emit dataChanged(index(0, 0), index(mRows.size() - 1, 0),
+        {CommitList::SubtreeRootRole, Qt::ToolTipRole});
+  }
   CommitModel(const git::Repository &repo, QObject *parent = nullptr)
       : QAbstractListModel(parent), mRepo(repo) {
     // Connect progress timer.
@@ -364,8 +372,12 @@ public:
       case CommitList::Role::LocalOnlyRole:
         return !status && mPublication.valid ? QVariant(row.localOnly) : QVariant();
 
+      case CommitList::SubtreeRootRole:
+        return !status && mSubtreeRoots.contains(row.commit.id().toString());
+
       case Qt::ToolTipRole:
-        return status ? QVariant() : QVariant(publicationDescription(data(index, CommitList::LocalOnlyRole)));
+        return status ? QVariant() : QVariant(publicationDescription(data(index, CommitList::LocalOnlyRole)) +
+            (data(index, CommitList::SubtreeRootRole).toBool() ? '\n' + tr("Root of an imported subtree.") : QString()));
 
       case CommitList::Role::GraphRole: {
         QVariantList columns;
@@ -754,6 +766,7 @@ private:
   QList<Row> mRows;
   QList<Parent> mParents;
   PublicationSnapshot mPublication;
+  QSet<QString> mSubtreeRoots;
   std::shared_ptr<std::atomic_bool> mPublicationCanceled;
 
   // walker settings
@@ -792,9 +805,12 @@ public:
     const auto &row = mRows[index.row()];
     if (role == Qt::DisplayRole) return row.commit.summary();
     if (role == Qt::ToolTipRole) return row.commit.id().toString() + "\n" + row.commit.summary() +
-        "\n" + publicationDescription(data(index, CommitList::LocalOnlyRole));
+        "\n" + publicationDescription(data(index, CommitList::LocalOnlyRole)) +
+        (data(index, CommitList::SubtreeRootRole).toBool() ? '\n' + tr("Root of an imported subtree.") : QString());
     if (role == CommitList::LocalOnlyRole)
       return mState.publication.valid ? QVariant(row.localOnly) : QVariant();
+    if (role == CommitList::SubtreeRootRole)
+      return mState.subtreeRoots.contains(row.commit.id().toString());
     if (role == CommitList::CommitRole) return QVariant::fromValue(row.commit);
     if (role == CommitList::GraphRole || role == CommitList::GraphColorRole) {
       QVariantList columns;
@@ -815,7 +831,13 @@ public:
 signals:
   void loadingChanged(bool loading);
 private:
-  struct State { git::Repository repo; git::RevWalk walker; QList<CommitModel::Parent> parents; PublicationSnapshot publication; };
+  struct State {
+    git::Repository repo;
+    git::RevWalk walker;
+    QList<CommitModel::Parent> parents;
+    PublicationSnapshot publication;
+    QSet<QString> subtreeRoots;
+  };
   struct Result { State state; QList<CommitModel::Row> rows; };
   void request(bool reset, QStringList roots = {}, bool includeTracked = false) {
     mLoading = true;
@@ -835,6 +857,7 @@ private:
       auto result = watcher->result();
       watcher->deleteLater();
       if (generation != mGeneration) return;
+      const bool subtreeRootsChanged = mState.subtreeRoots != result.state.subtreeRoots;
       mState = std::move(result.state);
       if (!result.rows.isEmpty()) {
         const int first = mRows.size();
@@ -842,6 +865,8 @@ private:
         mRows.append(result.rows);
         endInsertRows();
       }
+      if (subtreeRootsChanged && !mRows.isEmpty())
+        emit dataChanged(index(0, 0), index(mRows.size() - 1, 0), {CommitList::SubtreeRootRole, Qt::ToolTipRole});
       mLoading = false;
       setProperty("loading", false);
       emit loadingChanged(false);
@@ -852,6 +877,7 @@ private:
     watcher->setFuture(QtConcurrent::run([path, roots, filter, includeTracked, reset, state, canceled]() mutable {
       Result result;
       result.state = state;
+      result.state.subtreeRoots = git::SubtreeDiscovery::cached(path).rootCommits;
       if (reset) {
         if (!result.state.repo.isValid()) return result;
         result.state.publication = publicationSnapshot(result.state.repo.dir().path(), state.publication, canceled);
@@ -905,6 +931,12 @@ private:
 class ListModel : public QAbstractListModel {
 public:
   ListModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
+  void setSubtreeRoots(const QSet<QString> &roots) {
+    if (mSubtreeRoots == roots) return;
+    mSubtreeRoots = roots;
+    if (!mCommits.isEmpty()) emit dataChanged(index(0, 0), index(mCommits.size() - 1, 0),
+        {CommitList::SubtreeRootRole, Qt::ToolTipRole});
+  }
 
   void setList(const QList<git::Commit> &commits) {
     beginResetModel();
@@ -929,6 +961,10 @@ public:
 
       case CommitList::Role::CommitRole:
         return QVariant::fromValue(mCommits.at(index.row()));
+      case CommitList::SubtreeRootRole:
+        return mSubtreeRoots.contains(mCommits.at(index.row()).id().toString());
+      case Qt::ToolTipRole:
+        return data(index, CommitList::SubtreeRootRole).toBool() ? tr("Root of an imported subtree.") : QString();
     }
 
     return QVariant();
@@ -936,6 +972,7 @@ public:
 
 private:
   QList<git::Commit> mCommits;
+  QSet<QString> mSubtreeRoots;
 };
 
 class CommitDelegate : public QStyledItemDelegate {
@@ -1141,6 +1178,13 @@ public:
     } else {
       const QFontMetrics &fm = opt.fontMetrics;
       QRect star = rect;
+
+      if (index.data(CommitList::SubtreeRootRole).toBool()) {
+        const int side = fm.height();
+        Icons::get("folder-open").paint(painter, QRect(rect.left(), rect.top(), side, side),
+            Qt::AlignCenter, selected ? QIcon::Selected : QIcon::Normal);
+        rect.setLeft(rect.left() + side + 4);
+      }
 
       QDateTime date = commit.committer().date().toLocalTime();
       QString timestamp =
@@ -1668,6 +1712,11 @@ void CommitList::setCommits(const QList<git::Commit> &commits) {
   static_cast<ListModel *>(mList)->setList(commits);
 }
 
+void CommitList::setSubtreeRoots(const QSet<QString> &roots) {
+  static_cast<CommitModel *>(mModel)->setSubtreeRoots(roots);
+  static_cast<ListModel *>(mList)->setSubtreeRoots(roots);
+}
+
 void CommitList::selectReference(const git::Reference &ref) {
   if (!ref.isValid())
     return;
@@ -1822,6 +1871,7 @@ void CommitList::setModel(QAbstractItemModel *model) {
         // Assume this selection is deliberate
         mSelectionIsDefault = false;
 
+        emit historySelectionChanged();
         notifySelectionChanged();
       });
 
@@ -1912,6 +1962,18 @@ void CommitList::contextMenuEvent(QContextMenuEvent *event) {
           index.data(CommitRole).value<git::Commit>().setStarred(!anyStarred);
     });
 
+    const auto selectedHistory = selectedCommits();
+    if (selectedHistory.size() > 1) {
+      QStringList ids;
+      for (const auto &selected : selectedHistory) ids << selected.id().toString();
+      auto squash = menu.addAction(Icons::get("git-merge"), tr("Squash Selected Commits…"), [view, ids] {
+        view->openInteractiveRebase({}, "squash", ids);
+      });
+      squash->setObjectName("commit.squashCommits");
+      squash->setEnabled(!view->repo().isBare() && view->repo().head().isLocalBranch() &&
+          view->repo().state() == GIT_REPOSITORY_STATE_NONE);
+    }
+
     // single selection
     if (selectionModel()->selectedIndexes().size() <= 1) {
       menu.addSeparator();
@@ -1989,13 +2051,25 @@ void CommitList::contextMenuEvent(QContextMenuEvent *event) {
         dialog->open();
       });
 
+      const QStringList presets{"edit", "split", "reword", "author"};
+      const QStringList labels{tr("Modify Commit…"), tr("Split Commit…"), tr("Edit Commit Message…"), tr("Edit Commit Author…")};
+      const QStringList ids{"modifyCommit", "splitCommit", "editCommitMessage", "editCommitAuthor"};
+      for (int i = 0; i < presets.size(); ++i) {
+        auto action = menu.addAction(labels[i], [view, commit, preset = presets[i]] {
+          view->openInteractiveRebase(commit.id().toString(), preset, {commit.id().toString()});
+        });
+        action->setObjectName("commit." + ids[i]);
+        action->setEnabled(!view->repo().isBare() && view->repo().head().isLocalBranch() &&
+            view->repo().state() == GIT_REPOSITORY_STATE_NONE);
+      }
+
       auto interactive = menu.addAction(tr("Rebase Interactively From…"), [view, commit] {
         view->openInteractiveRebase(commit.id().toString());
       });
       interactive->setObjectName("commit.rebaseInteractivelyFrom");
       interactive->setEnabled(!view->repo().isBare());
 
-      menu.addAction(tr("Squash..."), [view, commit] {
+      menu.addAction(tr("Squash Merge…"), [view, commit] {
         MergeDialog *dialog =
             new MergeDialog(RepoView::Squash, view->repo(), view);
         connect(dialog, &QDialog::accepted, [view, dialog] {
@@ -2216,17 +2290,13 @@ QModelIndex CommitList::findCommit(const git::Commit &commit) {
     return !tmp.isValid() ? index : QModelIndex();
   }
 
-  // Find the id.
-  QDateTime date = commit.committer().date();
+  // Commit dates need not follow ancestry or the model's topological order.
   for (int i = 0; i < model->rowCount(); ++i) {
     QModelIndex index = model->index(i, 0);
     if (git::Commit tmp = index.data(CommitRole).value<git::Commit>()) {
       if (tmp == commit)
         return index;
 
-      // Cut off search if we find an older commit.
-      if (tmp.committer().date() < date)
-        return QModelIndex();
     }
 
     // Load more commits.

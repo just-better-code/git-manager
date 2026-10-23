@@ -68,7 +68,8 @@ void RepositoryWatcher::scheduleNotification() { mTimer.start(); }
 void RepositoryWatcher::updateGitWatches() {
   const QDir common(mCommonDir);
   mGitFiles = {mRepo.dir().filePath("HEAD"), mRepo.dir().filePath("index"),
-                common.filePath("packed-refs"), common.filePath("config")};
+                common.filePath("packed-refs"), common.filePath("config"),
+                common.filePath("shallow")};
   QStringList directories{mRepo.dir().absolutePath(), common.absolutePath()};
   const auto refs = common.filePath("refs");
   if (QFileInfo(refs).isDir()) {

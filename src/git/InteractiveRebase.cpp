@@ -7,10 +7,12 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QDateTime>
 #include <QLockFile>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSet>
 #include <QHash>
 #include <QTemporaryDir>
@@ -67,11 +69,13 @@ QProcessEnvironment environment() {
   return env;
 }
 QString run(const QString &root, const QStringList &args, QByteArray &out,
-            int *code = nullptr, const QString &editorDir = {}, const QByteArray &input = {}) {
+            int *code = nullptr, const QString &editorDir = {}, const QByteArray &input = {},
+            const QString &alternateIndex = {}) {
   QProcess process;
   auto env = environment();
   env.insert("GIT_EDITOR", editorDir.isEmpty() ? QString("true") : quote(QDir(editorDir).filePath("message-editor")));
   if (!editorDir.isEmpty()) env.insert("GIT_SEQUENCE_EDITOR", quote(QDir(editorDir).filePath("sequence-editor")));
+  if (!alternateIndex.isEmpty()) env.insert("GIT_INDEX_FILE", alternateIndex);
   process.setProcessEnvironment(env); process.setWorkingDirectory(root);
   process.setProcessChannelMode(QProcess::MergedChannels);
 #ifdef Q_OS_UNIX
@@ -140,7 +144,7 @@ bool hexId(const QString &id) {
   static const QRegularExpression pattern("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\z"); return pattern.match(id).hasMatch();
 }
 QString protectUntracked(const QString &root, const QStringList &trees, const QStringList &commits,
-                       QByteArray *inventory = nullptr) {
+                       QByteArray *inventory = nullptr, const QSet<QByteArray> &ownedPaths = {}) {
   QByteArray ignored, out;
   auto error = run(root, {"ls-files", "--others", "-z"}, ignored);
   if (!error.isEmpty()) return error;
@@ -166,6 +170,7 @@ QString protectUntracked(const QString &root, const QStringList &trees, const QS
     if (path.isEmpty()) continue;
     while (path.endsWith('/')) path.chop(1);
     const auto original = path;
+    if (ownedPaths.contains(original)) continue;
     bool collision = paths.contains(path) || directories.contains(path);
     while (!collision && path.lastIndexOf('/') >= 0) { path.truncate(path.lastIndexOf('/')); collision = paths.contains(path); }
     if (collision) return QObject::tr("Untracked or ignored path '%1' may be overwritten by this rebase. Move or back it up outside the repository before proceeding; no Git changes were made.").arg(QString::fromUtf8(original));
@@ -180,6 +185,55 @@ QString validateHelpers(const QString &dir) {
   if (error.isEmpty() && bytes != messageEditor) error = QObject::tr("The private message editor changed. Use native Git to inspect or abort this rebase.");
   return error;
 }
+QJsonObject stored(const QString &path) {
+  QByteArray bytes; return read(path, bytes).isEmpty() ? QJsonDocument::fromJson(bytes).object() : QJsonObject();
+}
+QJsonObject planned(const QString &gitdir, const QString &id) {
+  for (const auto &entry : stored(QDir(privateDir(gitdir)).filePath("manifest")).value("entries").toArray())
+    if (entry.toObject().value("id").toString() == id) return entry.toObject();
+  return {};
+}
+QSet<QByteArray> splitPaths(const QJsonObject &split) {
+  QSet<QByteArray> result;
+  for (const auto &path : split.value("paths").toArray()) result.insert(QByteArray::fromBase64(path.toString().toLatin1()));
+  return result;
+}
+QString treeEntries(const QString &root, const QString &tree, QHash<QByteArray, QByteArray> &entries) {
+  if (tree.isEmpty()) return {};
+  QByteArray out; auto error = run(root, {"ls-tree", "-r", "-z", tree}, out); if (!error.isEmpty()) return error;
+  for (const auto &record : out.split('\0')) {
+    const int tab = record.indexOf('\t'); if (tab < 0) continue;
+    entries.insert(record.mid(tab + 1), record.left(tab));
+  }
+  return {};
+}
+QString authorError(const QJsonObject &entry) {
+  const auto name = entry.value("authorName").toString(), email = entry.value("authorEmail").toString();
+  static const QRegularExpression invalid("[\\x00-\\x1f\\x7f<>]");
+  if (name.trimmed().isEmpty() || email.trimmed().isEmpty() || name.contains(invalid) || email.contains(invalid) || email.contains(QRegularExpression("\\s")))
+    return QObject::tr("Enter an author name and email without control characters or angle brackets.");
+  if (!QDateTime::fromString(entry.value("authorDate").toString(), Qt::ISODate).isValid())
+    return QObject::tr("Use an ISO 8601 author date, including its time-zone offset.");
+  return {};
+}
+QString createCommit(const QString &root, const QJsonObject &entry, const QString &message, bool amend, bool allowEmpty = false) {
+  auto error = authorError(entry); if (!error.isEmpty()) return error;
+  if (message.trimmed().isEmpty() || message.contains(QChar::Null)) return QObject::tr("Enter a non-empty commit message.");
+  QTemporaryFile file; const auto bytes = message.toUtf8();
+  if (!file.open() || file.write(bytes) != bytes.size() || !file.flush()) return QObject::tr("Could not prepare the commit message.");
+  QStringList args{"commit", "--file", file.fileName(), "--author", entry.value("authorName").toString() + " <" + entry.value("authorEmail").toString() + ">",
+      "--date", entry.value("authorDate").toString()};
+  if (amend) args << "--amend";
+  if (allowEmpty) args << "--allow-empty";
+  QByteArray out; return run(root, args, out);
+}
+QString finishCheckpoints(const QString &root, git::InteractiveRebaseResult &result);
+QString cleanupPrivate(const QString &root, const QString &gitdir, const QString &owner);
+QString splitAction(const QString &root, const git::InteractiveRebaseState &state,
+                    git::InteractiveRebase::Action action, const QString &message,
+                    git::InteractiveRebaseResult &result);
+QString stepTodo(const QString &root, const git::InteractiveRebaseState &state);
+QString prepareSplitAbort(const QString &root, const QJsonObject &split);
 std::unique_ptr<QLockFile> lock(const QString &root, QString &error) {
   QByteArray out; error = run(root, {"rev-parse", "--git-common-dir"}, out);
   if (!error.isEmpty()) return {};
@@ -207,33 +261,89 @@ git::InteractiveRebaseResult git::InteractiveRebase::status(const QString &root)
   if (!state.active) return result;
   const QDir dir(QDir(state.gitdir).filePath("rebase-merge"));
   QByteArray fingerprint;
-  for (const auto name : {"head-name", "orig-head", "onto", "git-rebase-todo", "done", "stopped-sha", "amend", "git-manager-owner"}) {
+  QString preparedSplit;
+  for (const auto name : {"head-name", "orig-head", "onto", "git-rebase-todo", "done", "stopped-sha", "amend", "git-manager-owner", "git-manager-split"}) {
     QByteArray bytes;
     if (QFileInfo::exists(dir.filePath(name))) { result.error = read(dir.filePath(name), bytes); if (!result.ok()) return result; }
     fingerprint += name; fingerprint += '\0'; fingerprint += bytes; fingerprint += '\0';
     if (QString(name) == "head-name") state.branch = QString::fromUtf8(bytes).trimmed();
     if (QString(name) == "amend") state.editPaused = !bytes.isEmpty();
+    if (QString(name) == "stopped-sha") state.sourceId = QString::fromLatin1(bytes).trimmed();
+    if (QString(name) == "git-manager-split") preparedSplit = QString::fromLatin1(bytes).trimmed();
   }
-  result.error = run(root, {"rev-parse", "--verify", "HEAD"}, out); if (!result.ok()) return result;
-  state.head = QString::fromLatin1(out).trimmed(); fingerprint += out;
+  QJsonObject manifest;
+  QString ownerNonce;
   if (QFileInfo::exists(dir.filePath("git-manager-owner"))) {
     QByteArray owner, bytes;
     auto error = read(dir.filePath("git-manager-owner"), owner);
+    ownerNonce = QString::fromLatin1(owner).trimmed();
+    state.ownerNonce = ownerNonce;
     if (error.isEmpty()) error = read(QDir(privateDir(state.gitdir)).filePath("manifest"), bytes);
-    const auto manifest = QJsonDocument::fromJson(bytes).object();
+    manifest = QJsonDocument::fromJson(bytes).object();
     if (!error.isEmpty() || owner.trimmed() != manifest.value("owner").toString().toLatin1())
       state.planWarning = QObject::tr("The saved plan is unavailable or belongs to another rebase. Abort remains available; inspect the private files before continuing.");
     state.owned = true; fingerprint += bytes + error.toUtf8();
   }
+  const auto entry = state.owned ? planned(state.gitdir, state.sourceId) : QJsonObject();
+  state.pauseKind = entry.value("action").toString();
+  if (state.pauseKind != "author" && state.pauseKind != "split") state.pauseKind = state.editPaused ? "edit" : QString();
+  QJsonObject split;
+  const auto splitPath = QDir(privateDir(state.gitdir)).filePath("split");
+  if (state.owned && QFileInfo::exists(splitPath)) {
+    QByteArray bytes; const auto error = read(splitPath, bytes);
+    split = QJsonDocument::fromJson(bytes).object(); fingerprint += bytes + error.toUtf8();
+    if (!error.isEmpty() || split.value("owner").toString() != ownerNonce) {
+      state.planWarning = QObject::tr("The saved Split checkpoint is invalid. Abort or inspect the private recovery files."); split = {};
+    }
+    if (split.value("source").toString() != state.sourceId) split = {};
+  }
+  QByteArray headBytes; result.error = read(QDir(state.gitdir).filePath("HEAD"), headBytes); if (!result.ok()) return result;
+  const bool unbornSplit = state.owned && !ownerNonce.isEmpty() && headBytes.trimmed() == "ref: refs/git-manager/rebase-split-" + ownerNonce.toLatin1();
+  int headCode = -1;
+  result.error = run(root, {"rev-parse", "--verify", "--quiet", "HEAD"}, out, &headCode); if (!result.ok()) return result;
+  if (headCode && !(headCode == 1 && unbornSplit)) { result.error = QObject::tr("The paused rebase HEAD could not be read."); return result; }
+  state.head = headCode ? QString() : QString::fromLatin1(out).trimmed(); fingerprint += out;
+  fingerprint += headBytes;
   state.fingerprint = QCryptographicHash::hash(fingerprint, QCryptographicHash::Sha256);
   result.error = run(root, {"ls-files", "-u", "-z"}, out); if (!result.ok()) return result;
   state.conflicts = !out.isEmpty();
   int stagedCode = -1;
-  result.error = run(root, {"diff", "--cached", "--quiet", "HEAD", "--"}, out, &stagedCode);
+  QStringList diff{"diff", "--cached", "--quiet"}; if (!state.head.isEmpty()) diff << "HEAD"; diff << "--";
+  result.error = run(root, diff, out, &stagedCode);
   if (!result.ok() || stagedCode > 1) { if (result.ok()) result.error = QString::fromUtf8(out); return result; }
   state.canEditMessage = !state.conflicts && !state.editPaused && stagedCode == 1;
-  result.error = run(root, {"show", "--no-patch", "--format=%B", "HEAD"}, out); if (!result.ok()) return result;
-  state.message = QString::fromUtf8(out);
+  if (!state.head.isEmpty()) { result.error = run(root, {"show", "--no-patch", "--format=%B", "HEAD"}, out); if (!result.ok()) return result; state.message = QString::fromUtf8(out); }
+  if (state.pauseKind == "author") state.message = entry.value("message").toString();
+  if (!split.isEmpty()) {
+    state.splitActive = true; state.editPaused = false; state.pauseKind = "split";
+    state.message = split.value("message").toString();
+    QHash<QByteArray, QByteArray> current, target;
+    result.error = treeEntries(root, state.head, current);
+    if (result.ok()) result.error = treeEntries(root, split.value("tree").toString(), target);
+    if (!result.ok()) return result;
+    bool complete = true; const auto paths = splitPaths(split);
+    for (const auto &path : paths) if (current.value(path) != target.value(path)) complete = false;
+    int pieces = 0;
+    if (!state.head.isEmpty()) {
+      const auto base = split.value("base").toString();
+      if (!base.isEmpty()) {
+        int ancestor = -1; result.error = run(root, {"merge-base", "--is-ancestor", base, state.head}, out, &ancestor);
+        if (!result.ok() || ancestor) { state.planWarning = QObject::tr("Split HEAD no longer descends from its saved base. Inspect history or Abort."); }
+      }
+      result.error = run(root, {"rev-list", "--count", base.isEmpty() ? state.head : base + ".." + state.head}, out); if (!result.ok()) return result;
+      pieces = out.trimmed().toInt();
+    }
+    state.canEditMessage = !state.conflicts && (stagedCode == 1 || (!pieces && paths.isEmpty()));
+    state.splitMissing = !state.canEditMessage && !complete;
+  }
+  if (unbornSplit && split.isEmpty()) {
+    state.splitActive = true; state.editPaused = false; state.canEditMessage = false;
+    state.planWarning = QObject::tr("The unborn Split checkpoint is unavailable. Abort after protecting any untracked draft files.");
+  }
+  if (preparedSplit == state.sourceId && !preparedSplit.isEmpty() && split.isEmpty()) {
+    state.splitActive = true; state.editPaused = false; state.canEditMessage = false;
+    state.planWarning = QObject::tr("The prepared Split checkpoint is missing. Abort after protecting untracked drafts, or restore the private recovery file.");
+  }
   auto count = [&](const QString &name) {
     QByteArray bytes; if (!read(dir.filePath(name), bytes).isEmpty()) return 0;
     int count = 0; for (const auto &line : bytes.split('\n')) if (!line.trimmed().isEmpty() && !line.startsWith('#')) ++count;
@@ -243,6 +353,11 @@ git::InteractiveRebaseResult git::InteractiveRebase::status(const QString &root)
   state.description = state.conflicts ? QObject::tr("Resolve and stage conflicts, then Continue; Skip discards the current commit.")
       : state.editPaused ? QObject::tr("Stopped for editing. Amend the current commit as needed, then Continue.")
                          : QObject::tr("Native interactive rebase is paused. Review Git output, then Continue, Skip or Abort.");
+  if (state.splitActive) state.description = state.canEditMessage
+      ? QObject::tr("Split: unstage or stage the desired first/next piece, then Continue to commit that piece. This remains paused until a final Continue.")
+      : state.splitMissing ? QObject::tr("Split pieces do not contain all original changes. Stage another piece, Continue Anyway after discarding drafts, or Put Changes Into Index.")
+                           : QObject::tr("Split pieces cover the original changes. Continue once more to resume the native rebase.");
+  else if (state.pauseKind == "author") state.description += '\n' + QObject::tr("The planned author is applied before replay continues.");
   if (!state.planWarning.isEmpty()) state.description += '\n' + state.planWarning;
   return result;
 }
@@ -280,8 +395,11 @@ git::InteractiveRebaseResult git::InteractiveRebase::inspect(const QString &root
   for (const auto &id : out.trimmed().split('\n')) {
     if (id.isEmpty()) continue;
     InteractiveRebaseEntry entry; entry.id = QString::fromLatin1(id);
-    result.error = run(root, {"show", "--no-patch", "--format=%B", "--encoding=UTF-8", entry.id}, out); if (!result.ok()) return result;
-    entry.message = QString::fromUtf8(out); plan.entries << entry;
+    result.error = run(root, {"show", "--no-patch", "--format=%an%x00%ae%x00%aI%x00%B", "--encoding=UTF-8", entry.id}, out); if (!result.ok()) return result;
+    const auto fields = out.split('\0');
+    if (fields.size() != 4) { result.error = QObject::tr("Commit metadata contains unsupported null characters."); return result; }
+    entry.authorName = QString::fromUtf8(fields[0]); entry.authorEmail = QString::fromUtf8(fields[1]); entry.authorDate = QString::fromUtf8(fields[2]);
+    entry.message = QString::fromUtf8(fields[3]); plan.entries << entry;
     if (!plan.published) {
       result.error = run(root, {"for-each-ref", "--format=%(refname)", "--contains=" + entry.id, "refs/remotes/"}, out); if (!result.ok()) return result;
       plan.published = !out.trimmed().isEmpty();
@@ -309,7 +427,9 @@ git::InteractiveRebaseResult git::InteractiveRebase::start(const InteractiveReba
     result.error = QObject::tr("Review and explicitly accept merge flattening and known published history before starting."); return result;
   }
   QHash<QString, QString> original;
-  for (const auto &entry : plan.entries) original.insert(entry.id, entry.message);
+  QHash<QString, InteractiveRebaseEntry> sourceEntries;
+  for (const auto &entry : plan.entries) { original.insert(entry.id, entry.message); sourceEntries.insert(entry.id, entry); }
+  QJsonArray storedEntries;
   QSet<QString> seen;
   QByteArray todo;
   QHash<QString, QByteArray> messages;
@@ -318,12 +438,26 @@ git::InteractiveRebaseResult git::InteractiveRebase::start(const InteractiveReba
   QByteArray squashMessage;
   auto finishGroup = [&] { if (!squashMessage.isEmpty()) for (const auto &id : group) messages[id] = squashMessage; group.clear(); squashMessage.clear(); };
   for (const auto &entry : entries) {
-    if (!original.contains(entry.id) || seen.contains(entry.id) || !QStringList{"pick", "reword", "edit", "squash", "fixup", "drop"}.contains(entry.action) || entry.message.contains(QChar::Null)) {
+    if (!original.contains(entry.id) || seen.contains(entry.id) || !QStringList{"pick", "reword", "edit", "squash", "fixup", "drop", "author", "split"}.contains(entry.action) || entry.message.contains(QChar::Null)) {
       result.error = QObject::tr("The plan must contain each original commit exactly once and only supported actions."); return result;
     }
     seen.insert(entry.id);
     if ((entry.action == "squash" || entry.action == "fixup") && !previous) { result.error = QObject::tr("Squash and Fixup need an earlier retained commit."); return result; }
     auto action = entry.action;
+    const auto source = sourceEntries.value(entry.id);
+    QJsonObject storedEntry{{"id", entry.id}, {"action", action}, {"message", entry.message},
+        {"authorName", entry.authorName.isEmpty() ? source.authorName : entry.authorName},
+        {"authorEmail", entry.authorEmail.isEmpty() ? source.authorEmail : entry.authorEmail},
+        {"authorDate", entry.authorDate.isEmpty() ? source.authorDate : entry.authorDate}};
+    const bool authorChanged = storedEntry.value("authorName").toString() != source.authorName ||
+        storedEntry.value("authorEmail").toString() != source.authorEmail || storedEntry.value("authorDate").toString() != source.authorDate;
+    if (authorChanged && (action == "pick" || action == "reword")) { action = "author"; storedEntry["action"] = action; }
+    if (authorChanged && action != "author" && action != "split" && action != "drop") { result.error = QObject::tr("Use Author or Split to change planned authors."); return result; }
+    if (action == "author" || action == "split") {
+      result.error = authorError(storedEntry); if (!result.ok()) return result;
+      if (entry.message.trimmed().isEmpty()) { result.error = QObject::tr("Enter a non-empty commit message."); return result; }
+    }
+    storedEntries << storedEntry;
     if ((action == "edit" || action == "fixup" || action == "drop") && entry.message != original.value(entry.id)) {
       result.error = QObject::tr("Use Pick, Reword or Squash to edit a planned message; Edit pauses for manual amendments."); return result;
     }
@@ -335,7 +469,7 @@ git::InteractiveRebaseResult git::InteractiveRebase::start(const InteractiveReba
     }
     if (action == "squash" || action == "fixup") group << entry.id;
     if (action != "drop") previous = true;
-    todo += action.toLatin1() + ' ' + entry.id.toLatin1() + '\n';
+    todo += (action == "author" || action == "split" ? QByteArray("edit") : action.toLatin1()) + ' ' + entry.id.toLatin1() + '\n';
   }
   finishGroup();
   if (seen.size() != original.size()) { result.error = QObject::tr("Keep every original row in the plan; use Drop to remove a commit."); return result; }
@@ -350,7 +484,7 @@ git::InteractiveRebaseResult git::InteractiveRebase::start(const InteractiveReba
   if (QFileInfo::exists(dir) && !QDir(dir).removeRecursively()) { result.error = QObject::tr("Could not clear an old private rebase plan."); return result; }
   if (!QDir().mkpath(dir) || !QFile::setPermissions(dir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)) { result.error = QObject::tr("Could not create the private rebase directory."); return result; }
   const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
-  QJsonObject manifest{{"head", plan.head}, {"branch", plan.branch}, {"owner", owner}};
+  QJsonObject manifest{{"head", plan.head}, {"branch", plan.branch}, {"owner", owner}, {"entries", storedEntries}};
   QJsonObject hashes;
   auto save = [&](const QString &name, const QByteArray &bytes, bool executable = false) {
     if (!result.ok()) return;
@@ -374,7 +508,8 @@ git::InteractiveRebaseResult git::InteractiveRebase::start(const InteractiveReba
   auto current = status(plan.workdir); result.state = current.state;
   if (result.error.isEmpty() && !current.ok()) result.error = current.error;
   if (result.error.isEmpty() && code && !result.state.active) result.error = result.output;
-  if (!result.state.active && result.ok()) QDir(dir).removeRecursively();
+  if (result.ok()) result.error = finishCheckpoints(plan.workdir, result);
+  if (!result.state.active && result.ok()) result.error = cleanupPrivate(plan.workdir, plan.gitdir, owner);
   return result;
 }
 
@@ -382,13 +517,15 @@ git::InteractiveRebaseResult git::InteractiveRebase::resume(const InteractiveReb
   InteractiveRebaseResult result;
   auto operationLock = lock(snapshot.workdir, result.error); if (!result.ok()) return result;
   auto fresh = status(snapshot.workdir); if (!fresh.ok()) return fresh;
+  result.state = fresh.state;
   if (!fresh.state.active || fresh.state.fingerprint != snapshot.fingerprint || fresh.state.gitdir != snapshot.gitdir) {
     result.error = QObject::tr("The rebase state changed. Reload before continuing, skipping or aborting."); return result;
   }
-  if (action != Continue && action != Skip && action != Abort && action != Amend) { result.error = QObject::tr("Choose a valid rebase action."); return result; }
+  if (action < Continue || action > RestoreSplit) { result.error = QObject::tr("Choose a valid rebase action."); return result; }
   if (action != Abort && !fresh.state.planWarning.isEmpty()) { result.error = fresh.state.planWarning; return result; }
   result.error = protectFlags(snapshot.workdir); if (!result.ok()) return result;
   if (action == Amend) {
+    if (fresh.state.splitActive) { result.error = QObject::tr("Use Continue to create a Split piece rather than amending its base commit."); return result; }
     if (!fresh.state.editPaused || fresh.state.conflicts || message.contains(QChar::Null)) { result.error = QObject::tr("Amend is available only at a resolved Edit pause."); return result; }
     QStringList args{"commit", "--amend"};
     QTemporaryFile file;
@@ -418,7 +555,9 @@ git::InteractiveRebaseResult git::InteractiveRebase::resume(const InteractiveReb
         for (const auto &word : line.split(' ')) if (idPattern.match(QString::fromLatin1(word)).hasMatch()) commits << QString::fromLatin1(word);
     }
   }
-  result.error = protectUntracked(snapshot.workdir, trees, commits); if (!result.ok()) return result;
+  const auto split = stored(QDir(privateDir(snapshot.gitdir)).filePath("split"));
+  const auto owned = fresh.state.splitActive ? splitPaths(split) : QSet<QByteArray>();
+  result.error = protectUntracked(snapshot.workdir, trees, commits, nullptr, owned); if (!result.ok()) return result;
   const auto dir = privateDir(snapshot.gitdir);
   if (fresh.state.owned && action != Abort) {
     result.error = validateHelpers(dir); if (!result.ok()) return result;
@@ -432,10 +571,39 @@ git::InteractiveRebaseResult git::InteractiveRebase::resume(const InteractiveReb
       if (QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()) != it.value().toString()) { result.error = QObject::tr("The private rebase plan changed. Inspect it with native Git or Abort."); return result; }
     }
   }
+  if (action != Abort && (fresh.state.splitActive || fresh.state.pauseKind == "split")) {
+    result.error = splitAction(snapshot.workdir, fresh.state, action, message, result);
+    auto current = status(snapshot.workdir); result.state = current.state;
+    if (result.error.isEmpty()) result.error = current.error;
+    if (result.ok()) result.error = finishCheckpoints(snapshot.workdir, result);
+    if (!result.state.active && result.ok()) result.error = cleanupPrivate(snapshot.workdir, snapshot.gitdir, fresh.state.ownerNonce);
+    return result;
+  }
+  if (action == RestoreSplit || action == ContinueAnyway) { result.error = QObject::tr("No Split is active."); return result; }
+  QString resolutionMessage = message;
+  if (action == Continue && fresh.state.pauseKind == "author") {
+    if (fresh.state.conflicts) { result.error = QObject::tr("Resolve and stage the conflicts before applying the planned author."); return result; }
+    const auto entry = planned(snapshot.gitdir, fresh.state.sourceId);
+    result.error = createCommit(snapshot.workdir, entry, message.isEmpty() ? entry.value("message").toString() : message,
+                                fresh.state.editPaused, !fresh.state.editPaused);
+    result.changed = true;
+    if (!result.ok()) { result.state = status(snapshot.workdir).state; return result; }
+    resolutionMessage.clear();
+  }
+  if (action == Step) {
+    if (!fresh.state.editPaused) { result.error = QObject::tr("Step is available at an Edit pause."); return result; }
+    result.error = stepTodo(snapshot.workdir, fresh.state); if (!result.ok()) return result;
+  }
+  if (action == Abort && fresh.state.splitActive && !owned.isEmpty()) {
+    result.error = prepareSplitAbort(snapshot.workdir, split);
+    result.changed = true;
+    if (!result.ok()) { result.state = status(snapshot.workdir).state; return result; }
+    result.output += QObject::tr("Split draft paths were prepared for Abort. If Git cannot finish aborting, review their staging and retry.\n");
+  }
   QTemporaryDir temporary;
   QString editorDir = fresh.state.owned && action != Abort ? dir : QString();
-  if (!message.isEmpty()) {
-    if (action != Continue || !fresh.state.canEditMessage || message.trimmed().isEmpty() || message.contains(QChar::Null)) {
+  if (!resolutionMessage.isEmpty()) {
+    if (action != Continue || !fresh.state.canEditMessage || resolutionMessage.trimmed().isEmpty() || resolutionMessage.contains(QChar::Null)) {
       result.error = QObject::tr("A resolution message can be changed only for a staged, resolved conflict before Continue."); return result;
     }
     if (editorDir.isEmpty()) {
@@ -443,19 +611,273 @@ git::InteractiveRebaseResult git::InteractiveRebase::resume(const InteractiveReb
       editorDir = temporary.path();
       result.error = write(QDir(editorDir).filePath("message-editor"), messageEditor, true);
     }
-    if (result.ok()) result.error = write(QDir(editorDir).filePath("override-message"), message.toUtf8());
+    if (result.ok()) result.error = write(QDir(editorDir).filePath("override-message"), resolutionMessage.toUtf8());
     if (!result.ok()) return result;
   }
   QByteArray out; int code = -1;
-  result.error = run(snapshot.workdir, {"rebase", action == Continue ? "--continue" : action == Skip ? "--skip" : "--abort"}, out, &code,
+  result.error = run(snapshot.workdir, {"rebase", action == Continue || action == Step ? "--continue" : action == Skip ? "--skip" : "--abort"}, out, &code,
       editorDir);
   if (!editorDir.isEmpty()) QFile::remove(QDir(editorDir).filePath("override-message"));
-  result.output = QString::fromUtf8(out); result.changed = true;
+  result.output += QString::fromUtf8(out); result.changed = true;
   auto current = status(snapshot.workdir); result.state = current.state;
   if (result.error.isEmpty() && !current.ok()) result.error = current.error;
   const bool nextConflict = result.state.active && result.state.conflicts &&
       result.state.fingerprint != fresh.state.fingerprint;
   if (result.error.isEmpty() && code && !nextConflict) result.error = result.output;
-  if (!result.state.active && fresh.state.owned && result.ok()) QDir(dir).removeRecursively();
+  if (result.ok() && action != Abort) result.error = finishCheckpoints(snapshot.workdir, result);
+  if (!result.state.active && fresh.state.owned && result.ok()) result.error = cleanupPrivate(snapshot.workdir, snapshot.gitdir, fresh.state.ownerNonce);
   return result;
+}
+
+namespace {
+QString splitPath(const QString &gitdir) { return QDir(privateDir(gitdir)).filePath("split"); }
+QString saveSplit(const QString &gitdir, const QJsonObject &split) {
+  return write(splitPath(gitdir), QJsonDocument(split).toJson(QJsonDocument::Compact));
+}
+QString rootRef(const QString &owner) { return "refs/git-manager/rebase-split-" + owner; }
+QString cleanupPrivate(const QString &root, const QString &gitdir, const QString &owner) {
+  if (QRegularExpression("\\A[0-9a-f-]{36}\\z").match(owner).hasMatch()) {
+    const auto ref = rootRef(owner);
+    QByteArray out; int code = -1;
+    auto error = run(root, {"rev-parse", "--verify", "--quiet", ref}, out, &code); if (!error.isEmpty()) return error;
+    if (!code) {
+      const auto id = QString::fromLatin1(out).trimmed();
+      error = run(root, {"symbolic-ref", "-q", "HEAD"}, out, &code); if (!error.isEmpty()) return error;
+      if (!code && QString::fromUtf8(out).trimmed() == ref) return QObject::tr("The private Split branch is still checked out. Its recovery ref was retained.");
+      error = run(root, {"update-ref", "-d", ref, id}, out); if (!error.isEmpty()) return error;
+    }
+  }
+  if (QFileInfo::exists(privateDir(gitdir)) && !QDir(privateDir(gitdir)).removeRecursively())
+    return QObject::tr("The rebase finished, but its private recovery files could not be removed.");
+  return {};
+}
+QString detachRoot(const QString &root, const QJsonObject &split) {
+  if (!split.value("root").toBool()) return {};
+  QByteArray out; int code = -1;
+  auto error = run(root, {"rev-parse", "--verify", "--quiet", "HEAD"}, out, &code); if (!error.isEmpty() || code) return error;
+  const auto id = QString::fromLatin1(out).trimmed(), ref = rootRef(split.value("owner").toString());
+  error = run(root, {"symbolic-ref", "-q", "HEAD"}, out, &code); if (!error.isEmpty()) return error;
+  if (!code && QString::fromUtf8(out).trimmed() == ref) {
+    error = run(root, {"checkout", "--detach", "HEAD"}, out); if (!error.isEmpty()) return error;
+    error = run(root, {"update-ref", "-d", ref, id}, out);
+  }
+  return error;
+}
+QString guardRemaining(const QString &root, const git::InteractiveRebaseState &state,
+                       const QSet<QByteArray> &owned, bool abort = false) {
+  QStringList trees{state.head}, commits;
+  const QDir dir(QDir(state.gitdir).filePath("rebase-merge"));
+  for (const auto name : {"orig-head", "onto"}) {
+    QByteArray bytes; auto error = read(dir.filePath(name), bytes); if (!error.isEmpty()) return error;
+    trees << QString::fromLatin1(bytes).trimmed();
+  }
+  if (!abort) {
+    for (const auto &entry : stored(QDir(privateDir(state.gitdir)).filePath("manifest")).value("entries").toArray()) commits << entry.toObject().value("id").toString();
+  }
+  return protectUntracked(root, trees, commits, nullptr, owned);
+}
+QString prepareSplit(const QString &root, const git::InteractiveRebaseState &state, const QJsonObject &entry) {
+  const auto manifest = stored(QDir(privateDir(state.gitdir)).filePath("manifest"));
+  auto split = stored(splitPath(state.gitdir));
+  QByteArray out;
+  if (split.value("source").toString() != state.sourceId) {
+    auto error = run(root, {"cat-file", "commit", "HEAD"}, out); if (!error.isEmpty()) return error;
+    QString base, tree;
+    for (const auto &line : out.left(out.indexOf("\n\n")).split('\n')) {
+      if (line.startsWith("tree ")) tree = QString::fromLatin1(line.mid(5));
+      if (line.startsWith("parent ") && base.isEmpty()) base = QString::fromLatin1(line.mid(7));
+    }
+    error = run(root, {"diff-tree", "--root", "--no-commit-id", "--no-renames", "-r", "--name-only", "-z", "HEAD"}, out); if (!error.isEmpty()) return error;
+    QJsonArray paths;
+    for (const auto &path : out.split('\0')) {
+      if (path.isEmpty()) continue;
+      if (QString::fromUtf8(path).toUtf8() != path) return QObject::tr("This Split contains a filename outside UTF-8; its recovery paths cannot be represented safely.");
+      paths << QString::fromLatin1(path.toBase64());
+    }
+    split = entry;
+    split["source"] = state.sourceId; split["owner"] = manifest.value("owner");
+    split["replay"] = state.head; split["tree"] = tree; split["base"] = base;
+    split["root"] = base.isEmpty(); split["phase"] = "preparing"; split["paths"] = paths;
+    error = saveSplit(state.gitdir, split); if (!error.isEmpty()) return error;
+    error = write(QDir(state.gitdir).filePath("rebase-merge/git-manager-split"), state.sourceId.toLatin1() + '\n');
+    if (!error.isEmpty()) return error;
+  }
+  if (split.value("phase").toString() == "preparing") {
+    if (state.head == split.value("replay").toString()) {
+      if (split.value("root").toBool()) {
+        int exists = -1; const auto error = run(root, {"rev-parse", "--verify", "--quiet", rootRef(split.value("owner").toString())}, out, &exists);
+        if (!error.isEmpty()) return error;
+        if (!exists) return QObject::tr("The private Split ref already exists. Inspect it before preparing the root split.");
+      }
+      auto error = split.value("root").toBool()
+          ? run(root, {"symbolic-ref", "HEAD", rootRef(split.value("owner").toString())}, out)
+          : run(root, {"reset", "--soft", split.value("base").toString()}, out);
+      if (!error.isEmpty()) return error;
+    } else if ((!split.value("root").toBool() && state.head != split.value("base").toString()) ||
+               (split.value("root").toBool() && !state.head.isEmpty())) {
+      return QObject::tr("Split preparation was interrupted and HEAD changed. Inspect the checkpoint or Abort.");
+    }
+    split["phase"] = "ready";
+    return saveSplit(state.gitdir, split);
+  }
+  return {};
+}
+QString workingDifference(const QString &root, const QString &gitdir, const QString &tree,
+                          QSet<QByteArray> &dirty, QHash<QByteArray, QByteArray> &entries) {
+  auto error = treeEntries(root, tree, entries); if (!error.isEmpty()) return error;
+  QTemporaryFile index(QDir(gitdir).filePath("git-manager-split-read-XXXXXX"));
+  if (!index.open()) return index.errorString();
+  const auto path = index.fileName(); index.remove();
+  const auto cleanup = qScopeGuard([&] { QFile::remove(path); QFile::remove(path + ".lock"); });
+  QByteArray out;
+  error = run(root, {"-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "read-tree", tree.isEmpty() ? "--empty" : tree}, out, nullptr, {}, {}, path);
+  if (!error.isEmpty()) return error;
+  int refresh = -1;
+  error = run(root, {"-c", "core.fsmonitor=false", "update-index", "--refresh"}, out, &refresh, {}, {}, path);
+  if (!error.isEmpty()) return error;
+  if (refresh > 1) return QString::fromUtf8(out).trimmed().isEmpty() ? QObject::tr("Could not refresh the private Split comparison index.") : QString::fromUtf8(out).trimmed();
+  error = run(root, {"-c", "core.fsmonitor=false", "diff-files", "--name-only", "--no-renames", "-z"}, out, nullptr, {}, {}, path);
+  if (error.isEmpty()) for (const auto &item : out.split('\0')) if (!item.isEmpty()) dirty.insert(item);
+  return error;
+}
+bool matchesWorking(const QString &root, const QByteArray &path, const QSet<QByteArray> &dirty,
+                    const QHash<QByteArray, QByteArray> &tree) {
+  if (tree.contains(path)) return !dirty.contains(path);
+  const QFileInfo file(QDir(root).filePath(QString::fromUtf8(path)));
+  return !file.exists() && !file.isSymLink();
+}
+QString restoreSplit(const QString &root, const git::InteractiveRebaseState &state, const QJsonObject &split) {
+  const auto paths = splitPaths(split);
+  QSet<QByteArray> headDirty, targetDirty;
+  QHash<QByteArray, QByteArray> head, target;
+  auto error = workingDifference(root, state.gitdir, state.head, headDirty, head); if (!error.isEmpty()) return error;
+  error = workingDifference(root, state.gitdir, split.value("tree").toString(), targetDirty, target); if (!error.isEmpty()) return error;
+  QByteArray out;
+  QStringList args{"diff", "--cached", "--name-only", "--no-renames", "-z"}; if (!state.head.isEmpty()) args << state.head; args << "--";
+  error = run(root, args, out); if (!error.isEmpty()) return error;
+  for (const auto &path : out.split('\0'))
+    if (paths.contains(path)) return QObject::tr("Commit or unstage the current Split staging before restoring missing parts.");
+  QByteArray restore;
+  for (const auto &path : paths) {
+    if (!matchesWorking(root, path, targetDirty, target) && !matchesWorking(root, path, headDirty, head))
+      return QObject::tr("Split path '%1' has a separate working draft. Stage or back it up before restoring original parts.").arg(QString::fromUtf8(path));
+    if (head.value(path) != target.value(path)) restore += path + '\0';
+  }
+  if (restore.isEmpty()) return {};
+  error = guardRemaining(root, state, paths); if (!error.isEmpty()) return error;
+  QTemporaryFile file; if (!file.open() || file.write(restore) != restore.size() || !file.flush()) return QObject::tr("Could not prepare Split recovery paths.");
+  return run(root, {"--literal-pathspecs", "restore", "--source=" + split.value("tree").toString(), "--staged", "--worktree",
+      "--pathspec-from-file=" + file.fileName(), "--pathspec-file-nul"}, out);
+}
+QString cleanSplitDraft(const QString &root, const git::InteractiveRebaseState &state, const QJsonObject &split) {
+  QSet<QByteArray> dirty; QHash<QByteArray, QByteArray> head;
+  auto error = workingDifference(root, state.gitdir, state.head, dirty, head); if (!error.isEmpty()) return error;
+  for (const auto &path : splitPaths(split))
+    if (!matchesWorking(root, path, dirty, head)) return QObject::tr("Stage or discard remaining Split working changes before continuing; they will not be silently removed.");
+  return {};
+}
+QString splitAction(const QString &root, const git::InteractiveRebaseState &state,
+                    git::InteractiveRebase::Action action, const QString &message,
+                    git::InteractiveRebaseResult &result) {
+  using Workflow = git::InteractiveRebase;
+  if (action == Workflow::Skip || action == Workflow::Step) return QObject::tr("Finish this Split with Continue or Continue Anyway, or Abort the rebase.");
+  auto split = stored(splitPath(state.gitdir));
+  const auto entry = planned(state.gitdir, state.sourceId);
+  if (split.value("source").toString() == state.sourceId && split.value("phase").toString() == "preparing") {
+    result.changed = true;
+    return prepareSplit(root, state, entry);
+  }
+  if (!state.splitActive) {
+    if (state.conflicts) return QObject::tr("Resolve and stage this commit's conflicts before preparing its Split.");
+    if (!state.editPaused) {
+      auto error = createCommit(root, entry, message.isEmpty() ? entry.value("message").toString() : message, false, true);
+      result.changed = true; if (!error.isEmpty()) return error;
+    }
+    const auto current = Workflow::status(root); if (!current.ok()) return current.error;
+    result.changed = true;
+    return prepareSplit(root, current.state, entry);
+  }
+  auto error = detachRoot(root, split); if (!error.isEmpty()) return error;
+  if (action == Workflow::RestoreSplit) { result.changed = true; return restoreSplit(root, state, split); }
+  if (action == Workflow::Continue && state.canEditMessage) {
+    error = createCommit(root, split, message.isEmpty() ? split.value("message").toString() : message, false, splitPaths(split).isEmpty());
+    result.changed = true; if (!error.isEmpty()) return error;
+    return detachRoot(root, split);
+  }
+  if (state.canEditMessage) return QObject::tr("Commit the staged Split piece before continuing anyway.");
+  if (state.splitMissing && action != Workflow::ContinueAnyway) return {};
+  error = cleanSplitDraft(root, state, split); if (!error.isEmpty()) return error;
+  error = guardRemaining(root, state, {}); if (!error.isEmpty()) return error;
+  QByteArray out; int code = -1;
+  error = run(root, {"rebase", "--continue"}, out, &code, privateDir(state.gitdir));
+  result.changed = true; result.output += QString::fromUtf8(out);
+  if (!error.isEmpty()) return error;
+  const auto current = Workflow::status(root);
+  if (!current.ok()) return current.error;
+  if (code && !current.state.conflicts) return QString::fromUtf8(out);
+  return {};
+}
+QString prepareSplitAbort(const QString &root, const QJsonObject &split) {
+  QByteArray out; auto error = run(root, {"ls-files", "--cached", "-z"}, out); if (!error.isEmpty()) return error;
+  QSet<QByteArray> indexed; for (const auto &path : out.split('\0')) if (!path.isEmpty()) indexed.insert(path);
+  QByteArray paths;
+  for (const auto &path : splitPaths(split)) {
+    const QFileInfo file(QDir(root).filePath(QString::fromUtf8(path)));
+    if (indexed.contains(path) || file.exists() || file.isSymLink()) paths += path + '\0';
+  }
+  if (paths.isEmpty()) return {};
+  QTemporaryFile file;
+  if (!file.open() || file.write(paths) != paths.size() || !file.flush()) return QObject::tr("Could not prepare owned Split paths for Abort.");
+  return run(root, {"--literal-pathspecs", "add", "--force", "--all", "--pathspec-from-file=" + file.fileName(), "--pathspec-file-nul"}, out);
+}
+QString stepTodo(const QString &, const git::InteractiveRebaseState &state) {
+  const auto path = QDir(state.gitdir).filePath("rebase-merge/git-rebase-todo");
+  QByteArray bytes; auto error = read(path, bytes); if (!error.isEmpty()) return error;
+  auto lines = bytes.split('\n');
+  for (auto &line : lines) {
+    const auto words = line.trimmed().split(' ');
+    if (words.isEmpty() || words[0].isEmpty() || words[0].startsWith('#') || words[0] == "drop" || words[0] == "d") continue;
+    if (words[0] != "pick" && words[0] != "p" && words[0] != "edit" && words[0] != "e")
+      return QObject::tr("Step supports the next Pick or Edit. Use Continue to preserve a reviewed Reword, Squash or Fixup group.");
+    if (words.size() > 1) {
+      const auto entry = planned(state.gitdir, QString::fromLatin1(words[1]));
+      if (entry.value("action").toString() == "author" || entry.value("action").toString() == "split")
+        return QObject::tr("Use Continue to preserve the next planned Author or Split action.");
+    }
+    if (words[0] == "pick" || words[0] == "p") line = "edit" + line.mid(line.indexOf(' '));
+    return write(path, lines.join('\n'));
+  }
+  return {};
+}
+QString finishCheckpoints(const QString &root, git::InteractiveRebaseResult &result) {
+  for (int pass = 0; pass <= 500; ++pass) {
+    auto current = git::InteractiveRebase::status(root); result.state = current.state;
+    if (!current.ok()) return current.error;
+    if (!current.state.active || !current.state.owned || current.state.conflicts || !current.state.planWarning.isEmpty()) return {};
+    const auto entry = planned(current.state.gitdir, current.state.sourceId);
+    if (entry.value("action").toString() == "split") {
+      const auto old = stored(splitPath(current.state.gitdir));
+      if (old.value("source").toString() != current.state.sourceId || old.value("phase").toString() == "preparing") {
+        if (!current.state.editPaused && old.isEmpty()) return {};
+        auto error = prepareSplit(root, current.state, entry); if (!error.isEmpty()) return error;
+        current = git::InteractiveRebase::status(root); result.state = current.state;
+        return current.error;
+      }
+      return {};
+    }
+    if (entry.value("action").toString() != "author" || !current.state.editPaused) return {};
+    auto error = createCommit(root, entry, entry.value("message").toString(), true, true);
+    if (!error.isEmpty()) return error;
+    current = git::InteractiveRebase::status(root); if (!current.ok()) return current.error;
+    error = protectFlags(root); if (!error.isEmpty()) return error;
+    error = guardRemaining(root, current.state, {}); if (!error.isEmpty()) return error;
+    QByteArray out; int code = -1;
+    error = run(root, {"rebase", "--continue"}, out, &code, privateDir(current.state.gitdir));
+    result.output += QString::fromUtf8(out);
+    if (!error.isEmpty()) return error;
+    auto next = git::InteractiveRebase::status(root); result.state = next.state; if (!next.ok()) return next.error;
+    if (code && !next.state.conflicts) return QString::fromUtf8(out);
+  }
+  return QObject::tr("Too many automatic author checkpoints. Inspect the native rebase state.");
+}
 }

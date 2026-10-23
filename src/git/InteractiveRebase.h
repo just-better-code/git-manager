@@ -7,6 +7,7 @@
 namespace git {
 struct InteractiveRebaseEntry {
   QString id, action = "pick", message;
+  QString authorName, authorEmail, authorDate;
 };
 struct InteractiveRebasePlan {
   QString workdir, gitdir, branch, head, oldest, base;
@@ -14,9 +15,10 @@ struct InteractiveRebasePlan {
   bool root = false, containsMerges = false, published = false;
 };
 struct InteractiveRebaseState {
-  QString workdir, gitdir, branch, head, description, message, planWarning;
+  QString workdir, gitdir, branch, head, description, message, planWarning, sourceId, pauseKind, ownerNonce;
   QByteArray fingerprint;
   bool active = false, owned = false, conflicts = false, editPaused = false, canEditMessage = false;
+  bool splitActive = false, splitMissing = false;
   int done = 0, total = 0;
 };
 struct InteractiveRebaseResult {
@@ -28,7 +30,7 @@ struct InteractiveRebaseResult {
 };
 class InteractiveRebase {
 public:
-  enum Action { Continue, Skip, Abort, Amend };
+  enum Action { Continue, Skip, Abort, Amend, Step, ContinueAnyway, RestoreSplit };
   static bool isActive(const QString &workdir);
   static InteractiveRebaseResult inspect(const QString &workdir, const QString &oldest);
   static InteractiveRebaseResult status(const QString &workdir);

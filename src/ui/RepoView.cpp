@@ -298,17 +298,34 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
   if (!Settings::instance()->value(Setting::Id::ShowCommitsInCompactMode).isValid())
     Settings::instance()->setValue(Setting::Id::ShowCommitsInCompactMode, true);
   mCommits = new CommitList(mIndex, mSideBar);
+  connect(mCommits, &CommitList::historySelectionChanged, menuBar, &MenuBar::updateBranch);
   mSideBar->setObjectName("JournalPanel");
   mCommits->setObjectName("CommitGraph");
   sidebarLayout->addWidget(mCommits);
 
   connect(commitToolBar, &CommitToolBar::settingsChanged, mCommits,
           &CommitList::resetSettings);
-  connect(mRefs, &ReferenceWidget::referenceChanged, mCommits,
-          &CommitList::setReference);
-  connect(mRefs, &ReferenceWidget::referenceSelected, mCommits,
-          &CommitList::selectReference);
+  connect(mRefs, &ReferenceWidget::referenceChanged, this, [this](const git::Reference &ref) {
+    clearSubtreePathFilter();
+    mCommits->setReference(ref);
+  });
+  connect(mRefs, &ReferenceWidget::referenceSelected, this, [this](const git::Reference &ref) {
+    clearSubtreePathFilter();
+    mCommits->selectReference(ref);
+  });
+  connect(mRefs, &ReferenceWidget::subtreeOperationRequested, this,
+      [this](git::SubtreeWorkflow::Action action, const git::SubtreeWorkflow::Record &record) {
+    openSubtree(action, record);
+  });
+  connect(mRefs, &ReferenceWidget::subtreeRootsChanged, mCommits, &CommitList::setSubtreeRoots);
+  connect(mRefs, &ReferenceWidget::subtreeSelected, this, [this](const git::SubtreeWorkflow::Record &record) {
+    if (mSubtreePathFilter.isEmpty()) mBeforeSubtreePathspec = mPathspec->pathspec();
+    mSubtreePathFilter = record.prefix;
+    mCommits->setReference(mRepo.head());
+    setPathspec(record.prefix);
+  });
   connect(mRefs, &ReferenceWidget::stashSelected, this, [this](const git::Commit &stash) {
+    clearSubtreePathFilter();
     mCommits->setReference(mRepo.stashRef());
     mCommits->selectRange(stash.id().toString());
   });
@@ -1859,6 +1876,11 @@ void RepoView::continueRebase() {
 
 bool RepoView::nativeInteractiveRebaseActive() const {
   return git::InteractiveRebase::isActive(mRepo.workdir().path());
+}
+
+void RepoView::stepRebase() {
+  if (nativeInteractiveRebaseActive())
+    openInteractiveRebase()->resumeWhenReady(git::InteractiveRebase::Step);
 }
 
 bool RepoView::rebaseOngoing() const {
@@ -3522,35 +3544,61 @@ void RepoView::openBisect() {
   dialog->show();
 }
 
-void RepoView::openSubtree(git::SubtreeWorkflow::Action action) {
+void RepoView::openSubtree(git::SubtreeWorkflow::Action action,
+    const git::SubtreeWorkflow::Record &record) {
   if (mRepo.isBare()) return;
+  auto selected = record;
+  if (selected.prefix.isEmpty()) selected = mRefs->currentSubtree();
   for (auto existing : findChildren<SubtreeDialog *>()) {
     if (!existing->isVisible()) continue;
-    if (existing->property("subtreeAction").toInt() == int(action)) {
+    if (existing->property("subtreeAction").toInt() == int(action) &&
+        existing->property("subtreePrefix").toString() == selected.prefix) {
       existing->raise(); existing->activateWindow(); return;
     }
     if (!existing->close()) return;
   }
-  auto dialog = new SubtreeDialog(mRepo, action, {}, this);
+  auto dialog = new SubtreeDialog(mRepo, action, selected, this);
   dialog->setProperty("subtreeAction", int(action));
+  dialog->setProperty("subtreePrefix", selected.prefix);
   mTrackedWindows.append(dialog);
   connect(dialog, &QObject::destroyed, this, [this, dialog] { mTrackedWindows.removeAll(dialog); });
   connect(dialog, &SubtreeDialog::repositoryChanged, this, [this] { refresh(true); });
   dialog->show();
 }
 
-InteractiveRebaseDialog *RepoView::openInteractiveRebase(const QString &oldest) {
+InteractiveRebaseDialog *RepoView::openInteractiveRebase(const QString &oldest,
+    const QString &preset, const QStringList &requestedCommits) {
   if (mRepo.isBare()) return nullptr;
   for (auto existing : findChildren<InteractiveRebaseDialog *>()) {
     if (existing->isVisible()) { existing->raise(); existing->activateWindow(); return existing; }
   }
   QString target = oldest;
+  QStringList selectedIds = requestedCommits;
+  if (!preset.isEmpty() && selectedIds.isEmpty())
+    for (const auto &commit : commits()) selectedIds << commit.id().toString();
+  if (target.isEmpty() && !selectedIds.isEmpty()) {
+    target = selectedIds.last();
+    if (selectedIds.size() > 1 && selectedIds.size() <= 500) {
+      const QSet<QString> selected(selectedIds.begin(), selectedIds.end());
+      QStringList oldestCandidates;
+      for (const auto &id : selectedIds) {
+        const auto commit = mRepo.lookupCommit(id);
+        if (!commit.isValid()) continue;
+        bool hasSelectedParent = false;
+        for (const auto &parent : commit.parents())
+          hasSelectedParent |= selected.contains(parent.id().toString());
+        if (!hasSelectedParent) oldestCandidates << id;
+      }
+      if (oldestCandidates.size() == 1) target = oldestCandidates.first();
+    }
+  }
   if (target.isEmpty()) {
     const auto selected = commits();
     if (selected.size() == 1 && selected.first().isValid()) target = selected.first().id().toString();
     else if (mRepo.head().isValid()) target = mRepo.head().target().id().toString();
   }
   auto dialog = new InteractiveRebaseDialog(mRepo, target, this);
+  if (!preset.isEmpty()) dialog->prepareAction(preset, selectedIds);
   mTrackedWindows.append(dialog);
   connect(dialog, &QObject::destroyed, this, [this, dialog] { mTrackedWindows.removeAll(dialog); });
   connect(dialog, &InteractiveRebaseDialog::repositoryChanged, this, [this] { refresh(true); });
@@ -3628,6 +3676,13 @@ void RepoView::refresh(bool restoreSelection) {
 
 void RepoView::setPathspec(const QString &path) {
   mPathspec->setPathspec(path);
+}
+
+void RepoView::clearSubtreePathFilter() {
+  if (mSubtreePathFilter.isEmpty()) return;
+  if (mPathspec->pathspec() == mSubtreePathFilter) setPathspec(mBeforeSubtreePathspec);
+  mSubtreePathFilter.clear();
+  mBeforeSubtreePathspec.clear();
 }
 
 git::Commit RepoView::nextRevision(const QString &path) const {

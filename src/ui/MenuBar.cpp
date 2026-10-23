@@ -773,6 +773,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   // Branch
   addMenu(local);
   QMenu *branch = addMenu(tr("Branch"));
+  connect(branch, &QMenu::aboutToShow, this, &MenuBar::updateBranch);
 
   mConfigureBranches = branch->addAction(tr("Configure Branches..."));
   mConfigureBranches->setMenuRole(QAction::NoRole);
@@ -850,7 +851,27 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   mContinueRebase->setObjectName("command.continueRebase");
   connect(mContinueRebase, &QAction::triggered, this, [this] { if (view()) view()->continueRebase(); });
 
-  mSquash = branch->addAction(tr("Squash..."));
+  mStepRebase = branch->addAction(Icons::get("arrow-right"), tr("Step Rebase"));
+  mStepRebase->setObjectName("command.stepRebase");
+  connect(mStepRebase, &QAction::triggered, this, [this] { if (view()) view()->stepRebase(); });
+
+  const QStringList historyIds{"modifyCommit", "splitCommit", "editCommitMessage", "editCommitAuthor", "squashCommits"};
+  const QStringList historyPresets{"edit", "split", "reword", "author", "squash"};
+  const QStringList historyLabels{tr("Modify Commit…"), tr("Split Commit…"), tr("Edit Commit Message…"),
+      tr("Edit Commit Author…"), tr("Squash Selected Commits…")};
+  const QStringList historyIcons{"pencil", "git-fork", "message-square", "user", "git-merge"};
+  branch->addSeparator();
+  for (int i = 0; i < historyIds.size(); ++i) {
+    auto action = branch->addAction(Icons::get(historyIcons[i]), historyLabels[i]);
+    action->setObjectName("command." + historyIds[i]);
+    action->setData(historyPresets[i]);
+    mHistoryActions << action;
+    connect(action, &QAction::triggered, this, [this, preset = historyPresets[i]] {
+      if (view()) view()->openInteractiveRebase({}, preset);
+    });
+  }
+
+  mSquash = branch->addAction(tr("Squash Merge…"));
   squashHotkey.use(mSquash);
   connect(mSquash, &QAction::triggered, [this] {
     RepoView *view = this->view();
@@ -1362,6 +1383,13 @@ void MenuBar::updateBranch() {
   mInteractiveRebase->setEnabled(view && !view->repo().isBare() && (head.isValid() || view->nativeInteractiveRebaseActive()));
   mBisect->setEnabled(view && !view->repo().isBare() && head.isValid());
   mContinueRebase->setEnabled(view && view->rebaseOngoing());
+  mStepRebase->setEnabled(view && view->nativeInteractiveRebaseActive());
+  const auto selected = view ? view->commits() : QList<git::Commit>();
+  const bool editableHistory = view && head.isValid() && head.isLocalBranch() &&
+      !view->repo().isBare() && view->repo().state() == GIT_REPOSITORY_STATE_NONE;
+  for (auto action : mHistoryActions)
+    action->setEnabled(editableHistory &&
+        (action->data().toString() == "squash" ? selected.size() >= 2 : selected.size() == 1));
   mSquash->setEnabled(head.isValid());
 
   bool merging = false;
@@ -1498,6 +1526,10 @@ QList<QPair<QString, QAction *>> MenuBar::toolbarCommands() const {
           {"push", mPush}, {"checkout", mCheckout}, {"newBranch", mNewBranch},
           {"merge", mMerge}, {"rebase", mRebase}, {"interactiveRebase", mInteractiveRebase},
           {"bisect", mBisect},
+          {"stepRebase", mStepRebase},
+          {"modifyCommit", mHistoryActions[0]}, {"splitCommit", mHistoryActions[1]},
+          {"editCommitMessage", mHistoryActions[2]}, {"editCommitAuthor", mHistoryActions[3]},
+          {"squashCommits", mHistoryActions[4]},
           {"subtreeAdd", mSubtreeActions[0]}, {"subtreePull", mSubtreeActions[1]},
           {"subtreeSplit", mSubtreeActions[2]}, {"subtreePush", mSubtreeActions[3]},
           {"stageAll", mStageAll},

@@ -74,6 +74,7 @@
         <file>lucide/arrow-down-to-line.svg</file>
         <file>lucide/arrow-down.svg</file>
         <file>lucide/arrow-up.svg</file>
+        <file>lucide/arrow-right.svg</file>
         <file>lucide/boxes.svg</file>
         <file>lucide/circle-alert.svg</file>
         <file>lucide/cloud-download.svg</file>
@@ -93,6 +94,8 @@
         <file>lucide/git-pull-request-arrow.svg</file>
         <file>lucide/list-tree.svg</file>
         <file>lucide/minus.svg</file>
+        <file>lucide/message-square.svg</file>
+        <file>lucide/pencil.svg</file>
         <file>lucide/panels-top-left.svg</file>
         <file>lucide/plus.svg</file>
         <file>lucide/refresh-cw.svg</file>
@@ -100,5 +103,6 @@
         <file>lucide/settings.svg</file>
         <file>lucide/tag.svg</file>
         <file>lucide/terminal.svg</file>
+        <file>lucide/user.svg</file>
     </qresource>
 </RCC>

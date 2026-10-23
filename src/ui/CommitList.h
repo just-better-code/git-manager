@@ -13,6 +13,7 @@
 #include "git/Reference.h"
 #include <QListView>
 #include <QTimer>
+#include <QSet>
 
 class Index;
 class QAbstractListModel;
@@ -27,7 +28,7 @@ class CommitList : public QListView {
   Q_OBJECT
 
 public:
-  enum Role { DiffRole = Qt::UserRole, CommitRole, GraphRole, GraphColorRole, LocalOnlyRole };
+  enum Role { DiffRole = Qt::UserRole, CommitRole, GraphRole, GraphColorRole, LocalOnlyRole, SubtreeRootRole };
   enum class RefsFilter {
     AllRefs,
     SelectedRef,
@@ -55,6 +56,7 @@ public:
   void setFilter(const QString &filter);
   void setPathspec(const QString &pathspec, bool index = false);
   void setCommits(const QList<git::Commit> &commits);
+  void setSubtreeRoots(const QSet<QString> &roots);
 
   void selectReference(const git::Reference &ref);
   void resetSelection(bool spontaneous = false);
@@ -77,6 +79,7 @@ public:
 
 signals:
   void statusChanged(bool dirty);
+  void historySelectionChanged();
   void diffSelected(const git::Diff diff, const QString &file = QString(),
                     bool spontaneous = false);
 

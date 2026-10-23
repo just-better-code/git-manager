@@ -30,6 +30,7 @@ add_library(
   SelectiveStash.cpp
   Signature.cpp
   Submodule.cpp
+  SubtreeDiscovery.cpp
   SubtreeWorkflow.cpp
   Tag.cpp
   TagRef.cpp
