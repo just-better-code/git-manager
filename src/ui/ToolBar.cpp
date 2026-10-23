@@ -967,15 +967,15 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
       {"pull", "arrow-down-to-line"}, {"push", "cloud-upload"},
       {"sync", "refresh-cw"}, {"fetchMore", "cloud-download"}, {"setDepth", "cloud-download"},
       {"recoverStaging", "archive-restore"},
-      {"commit", "git-commit-horizontal"}, {"amend", "git-commit-vertical"},
-      {"stage", "plus"}, {"stageAll", "plus"},
+      {"commit", "git-commit-horizontal"}, {"amend", "command-amend"},
+      {"stage", "command-stage"}, {"stageAll", "command-stage"},
       {"indexEditor", "git-compare-arrows"},
       {"reset", "git-commit-vertical"},
-      {"unstage", "minus"}, {"unstageAll", "minus"},
+      {"unstage", "command-unstage"}, {"unstageAll", "command-unstage"},
       {"stash", "archive"}, {"applyStash", "archive-restore"}, {"popStash", "archive-restore"},
       {"stashSelection", "archive"}, {"renameStash", "tag"},
-      {"refresh", "refresh-cw"}, {"merge", "git-merge"},
-      {"rebase", "git-compare-arrows"}, {"gitFlow", "git-branch"},
+      {"refresh", "refresh-cw"}, {"merge", "command-merge"},
+      {"rebase", "command-rebase"}, {"gitFlow", "command-flow-start"},
       {"interactiveRebase", "git-compare-arrows"}, {"bisect", "git-branch"},
       {"stepRebase", "arrow-right"}, {"modifyCommit", "pencil"},
       {"splitCommit", "git-fork"}, {"editCommitMessage", "message-square"},
@@ -983,7 +983,7 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
       {"subtreeAdd", "git-branch"}, {"subtreePull", "cloud-download"},
       {"subtreeSplit", "git-branch"}, {"subtreePush", "cloud-upload"},
       {"checkout", "git-pull-request-arrow"}, {"newBranch", "git-branch"},
-      {"perspective", "git-commit-vertical"}, {"search", "search"},
+      {"perspective", "command-history"}, {"search", "search"},
       {"output", "terminal"}};
   for (auto it = mCommands.cbegin(); it != mCommands.cend(); ++it) {
     it.value()->setProperty("toolbarCommandId", it.key());
@@ -1213,33 +1213,33 @@ void ToolBar::applyFlowContext(const git::GitFlowContext &context) {
   const bool pending = context.recovery.active || !context.recovery.error.isEmpty();
   const bool operations = context.available && context.configuration.initialized &&
                           context.error.isEmpty() && !pending;
-  QString hint, icon, action;
+  QString hint, action;
   switch (context.primary) {
   case git::GitFlowContext::Configure:
-    hint = tr("Configure this repository's Git Flow workflow."); icon = "settings"; action = "configure"; break;
+    hint = tr("Configure this repository's Git Flow workflow."); action = "configure"; break;
   case git::GitFlowContext::Start:
-    hint = tr("Start a new Git Flow feature."); icon = "git-branch"; action = "start"; break;
+    hint = tr("Start a new Git Flow feature."); action = "start"; break;
   case git::GitFlowContext::Integrate:
     hint = tr("Integrate %1 into %2 (%3 parent commits to include).")
         .arg(context.parent, context.branch).arg(context.parentAhead);
-    icon = "git-merge"; action = "update"; break;
+    action = "update"; break;
   case git::GitFlowContext::Finish:
     hint = tr("Finish Git Flow %1 %2.").arg(context.topic, context.name);
-    icon = "git-commit-horizontal"; action = "finish"; break;
+    action = "finish"; break;
   case git::GitFlowContext::Recover:
-    hint = tr("Continue or abort the pending Git Flow operation."); icon = "circle-alert"; action = "recovery"; break;
+    hint = tr("Continue or abort the pending Git Flow operation."); action = "recovery"; break;
   }
   if (!context.error.isEmpty()) hint = context.error;
   else if (!context.available) hint = tr("Git Flow engine is unavailable. Open configuration for details.");
   mFlowAction->setToolTip(hint);
-  mFlowAction->setIcon(Icons::get(icon));
+  mFlowAction->setIcon(Icons::flow(action));
   mFlowAction->setProperty("flowPrimaryAction", action);
   mFlowAction->setEnabled(currentView() && !currentView()->repo().isBare());
   mFlowMenu->clear();
   QPointer<RepoView> owner = currentView();
   auto operation = [this, owner](const QString &label, const QString &topic,
                                 const QString &op, const QString &name, bool enabled) {
-    auto item = mFlowMenu->addAction(label);
+    auto item = mFlowMenu->addAction(Icons::flow(op), label);
     item->setEnabled(enabled);
     item->setProperty("flowOperation", op);
     item->setProperty("flowTopic", topic);
@@ -1254,7 +1254,8 @@ void ToolBar::applyFlowContext(const git::GitFlowContext &context) {
   };
   if (pending) {
     for (bool abort : {false, true}) {
-      auto item = mFlowMenu->addAction(abort ? tr("Abort Pending Operation…") : tr("Continue Pending Operation…"));
+      auto item = mFlowMenu->addAction(Icons::flow(abort ? "abort" : "continue"),
+          abort ? tr("Abort Pending Operation…") : tr("Continue Pending Operation…"));
       item->setEnabled(context.available && context.recovery.active && context.error.isEmpty());
       connect(item, &QAction::triggered, this, [this, owner, abort] {
         if (!owner || owner != currentView()) return;
@@ -1281,7 +1282,7 @@ void ToolBar::applyFlowContext(const git::GitFlowContext &context) {
     }
   }
   mFlowMenu->addSeparator();
-  auto configure = mFlowMenu->addAction(tr("Configure…"));
+  auto configure = mFlowMenu->addAction(Icons::flow("configure"), tr("Configure…"));
   configure->setObjectName("ConfigureToolbarGitFlow");
   configure->setEnabled(!pending);
   connect(configure, &QAction::triggered, this, [this, owner] {
@@ -1325,7 +1326,7 @@ void ToolBar::updateView() {
   const bool history = view && view->workspaceLayout() == RepoView::HistoryLayout;
   mPerspectiveAction->setEnabled(view);
   mPerspectiveAction->setText(history ? tr("Main Perspective") : tr("History Perspective"));
-  mPerspectiveAction->setIcon(Icons::get(history ? "panels-top-left" : "git-commit-vertical"));
+  mPerspectiveAction->setIcon(Icons::get(history ? "panels-top-left" : "command-history"));
   mTerminalButton->setEnabled(view);
   mFileManagerButton->setEnabled(view);
   mRepoConfigAction->setEnabled(view);

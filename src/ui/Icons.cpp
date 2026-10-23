@@ -68,3 +68,7 @@ QIcon Icons::get(const QString &name, QPalette::ColorRole role) {
   if (!file.open(QIODevice::ReadOnly)) return {};
   return QIcon(new LucideEngine(file.readAll(), role));
 }
+
+QIcon Icons::flow(const QString &operation) {
+  return get("command-flow-" + operation);
+}
