@@ -213,3 +213,37 @@
 - Окрема subtree navigation category, root graph markers і точна SmartGit Reset semantics лишаються відкритими; не підміняти їх довільним destructive reset.
 - Джерело: [SmartGit Subtrees](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Repository/Subtrees).
 - Результат: core operations реалізовані, SubtreeWorkflow 7 pass без skips. Full/squash round trips на локальному bare remote, split index, annotation/rejoin, rejected no-force Push, retained Pull conflict, prefix/native BRE ambiguity, BISECT_START guard, linked worktree й Cancel перевірені. Screenshot Add переглянутий; навігація й Reset залишаються відкритими.
+
+## B029 — Edit Author, Split Commit і швидкі дії історії
+
+- Продовження B026 за [первинним описом SmartGit](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Branch/Rebase-Interactive): author вибраного історичного коміту; Modify із можливістю Step; Split із початковими змінами в Index, послідовними частинами й попередженням про відсутні частини перед фінальним Continue.
+- Швидкі Modify/Split/Edit Message/Edit Author/Squash Selected мають заповнювати той самий перевірюваний native plan, без запису Git до Rebase. Старий squash-merge позначити однозначно, не плутати з об'єднанням комітів історії.
+- Split має підтримати root без синтетичного зайвого коміту, reopen/Abort, збереження не пов'язаних bytes та явні Continue Anyway / Put Changes Into Index. Перевірки — тільки temp repositories.
+- Статус: core-сценарії завершено; межі Step наведені нижче.
+- Результат: core реалізовано в `89a9109d`, InteractiveRebase 24 pass без skips; HistoryActions 8, NativeHistoryRoutes 5. Author normal/empty/date, root/ordinary/linked Split, missing parts/Restore, interrupted preparation, Abort, Continue Anyway, native conflicts і Step перевірені. Step зберігає reviewed Reword/Squash/Fixup і явно відмовляє для цих наступних груп; загальна підтримка Step для них лишається відкритою. Виправлено успадкований date cutoff пошуку коміту, fixture лишилась із немонотонними датами. Увійшло до перевіреного пакета revision 9.
+
+## B030 — Subtree у навігації й графі
+
+- Продовження B028: persistent Subtrees category з реальними local refs, folder icons для доведених remote subtree refs, наскрізний фільтр prefix/ref/remote і контекстні Pull/Split/Push із захопленим Record.
+- Discovery існуючих native imports — cancellable asynchronous worker/cache; GUI й paint не обходять історію. Root markers — справжні parentless roots, не shallow boundary. Popup refs не змінювати.
+- Folder-only subtree вибирає історію prefix; при поверненні до звичайної гілки відновити попередній path filter, зберігши ручні зміни фільтра користувачем. Не створювати фальшиві Git references.
+- Статус: навігація реалізована. Точна Reset semantics та автоматичний subtree-aware Merge/Cherry-pick лишаються окремими прогалинами.
+- Результат: реалізовано в `89a9109d`, SubtreeNavigation 6 pass без skips: full/squash imports, genuine refs/контекст/фільтр, Main/History root markers, late metadata reset без втрати historical selection, cache/shallow refresh із незмінними refs. Screenshots переглянуті. Raw libgit2 header відрізняє root від shallow graft; Watcher стежить за shallow. Увійшло до перевіреного пакета revision 9.
+
+## B031 — Git Flow remote Track і явний Start fetch
+
+- Під час звірки Full/Light виявлено, що Track показував local topics замість cached remote-only candidates. Джерело має враховувати configured remote й буквальний custom prefix, відкидаючи local/symbolic/інший remote; лишити editable fallback із підказкою Fetch.
+- Start має Configured / Fetch / No Fetch, щоб native `gitflow.<topic>.start.fetch=true` не заважав явному локальному offline start. Лише явний вибір додає --fetch/--no-fetch; існуюча конфігурація й finish/recovery contract незмінні.
+- Статус: завершено в `626c28f1`. GitFlowRemoteStart 7 pass без skips: Full/Light, custom literal prefix/remote й remote-only decoys, actual Track/upstream, явний Fetch та No Fetch поверх протилежної конфігурації. GitFlowSequentialRecovery 6 pass після інтеграції; finish/recovery contract збережений.
+
+## B032 — Довготривалий Split checkpoint і ручний GC
+
+- Follow-up після поточного етапу: target tree після conflict resolution зберігається checkpoint JSON та звичайними native Git references/reflogs. Окремо перевірити forced reflog expire/prune під час довгої Split pause; Git GC не вважає довільний JSON коренем досяжності.
+- За підтвердженої втрати об'єктів додати private tree anchor ref із перевіреним owner nonce й terminal cleanup. Звичайні Split/reopen/Restore/Abort fixtures не є доказом recovery після ручного aggressive GC.
+- Статус: припущення для окремого native probe; не відтворена поточна помилка і не блокер звичайного сценарію цього етапу.
+
+## B033 — Primary Commit під час чистої native pause
+
+- Follow-up інтеграції: `RepoView::isCommitEnabled()` досі делегує legacy CommitEditor. Перевірити реальну кнопку Commit після останньої Split piece та на Edit pause без staging: вона має відкривати recovery, навіть коли звичайний commit недоступний. Branch → Continue Rebase вже є окремим доступним входом.
+- Додати точкову UI-перевірку enabled state; не обмежуватися прямим викликом focusPanel, який обходить QAction. Також звірити видимість повідомлення про prepared staging після невдалого Split Abort: prefix може перекриватися native output.
+- Статус: знайдене під час source review місце для наступної перевірки, не runtime-verified висновок і не новий великий напрям.
