@@ -58,9 +58,12 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   });
   connect(mAbort, &QPushButton::clicked, this, [this] {
     auto state = mFlow.recovery();
+    auto question = tr("Abort the pending %1 of %2?").arg(state.action, state.branch);
+    if (!state.completedBranches.isEmpty())
+      question += tr("\n\nAlready completed: %1. Only the current unfinished step will be aborted; "
+                     "completed merges and any tags are kept.").arg(state.completedBranches.join(", "));
     if (QMessageBox::question(this, tr("Abort Git Flow"),
-        tr("Abort the pending %1 of %2 and restore its pre-operation state?")
-            .arg(state.action, state.branch)) == QMessageBox::Yes)
+        question) == QMessageBox::Yes)
       launch(mFlow.recoveryArguments(true));
   });
   mControls = new QWidget(this);
@@ -292,12 +295,13 @@ void GitFlowDialog::reload() {
   if (!pending.error.isEmpty()) {
     mRecoveryStatus->setText(pending.error);
   } else if (pending.active) {
-    QString label = pending.action == "update" ? tr("Integration") : tr("Finish");
-    QString source = pending.action == "update" ? pending.parent : pending.branch;
-    QString target = pending.action == "update" ? pending.branch : pending.parent;
+    QString label = pending.action == "update" ? tr("Integration") : tr("Finish %1").arg(pending.branch);
     QString description = tr("%1: %2 → %3 (%4). Close this dialog to resolve and stage the conflicted files, "
                               "then reopen Git Flow and continue, or abort this operation.")
-        .arg(label, source, target, pending.strategy);
+        .arg(label, pending.source, pending.target, pending.strategy);
+    if (!pending.completedBranches.isEmpty())
+      description += tr(" Already completed: %1. Aborting cancels only the current unfinished step; "
+                        "completed merges and any tags are kept.").arg(pending.completedBranches.join(", "));
     if (pending.action == "finish" && !pending.savedOptions)
       description += tr(" Original finish options are unavailable; the local branch will be kept.");
     mRecoveryStatus->setText(description);
