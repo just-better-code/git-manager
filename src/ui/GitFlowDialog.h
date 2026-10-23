@@ -45,6 +45,8 @@ private:
   QComboBox *mOperation;
   QComboBox *mName;
   QComboBox *mStartPoint;
+  QComboBox *mStartFetch;
+  QLabel *mTrackHint;
   QCheckBox *mKeep;
   QCheckBox *mRebase;
   QLineEdit *mMessage;
