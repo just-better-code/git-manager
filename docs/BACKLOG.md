@@ -231,6 +231,8 @@
 - Folder-only subtree вибирає історію prefix; при поверненні до звичайної гілки відновити попередній path filter, зберігши ручні зміни фільтра користувачем. Не створювати фальшиві Git references.
 - Статус: навігація реалізована. Точна Reset semantics та автоматичний subtree-aware Merge/Cherry-pick лишаються окремими прогалинами.
 - Результат: реалізовано в `89a9109d`, SubtreeNavigation 6 pass без skips: full/squash imports, genuine refs/контекст/фільтр, Main/History root markers, late metadata reset без втрати historical selection, cache/shallow refresh із незмінними refs. Screenshots переглянуті. Raw libgit2 header відрізняє root від shallow graft; Watcher стежить за shallow. Увійшло до перевіреного пакета revision 9.
+- Продовження R11 у роботі: generic Merge/Cherry-Pick мають розпізнавати subtree source та застосовувати explicit prefix; full/squash import, commit/no-commit/squash modes, native pending/Commit/Abort/reopen. Невизначена або неоднозначна subtree identity не повинна мовчки переходити до root merge. Точний SmartGit Reset досі не доведений [офіційним описом](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Repository/Subtrees); staging-only restore не підміняє цей пункт.
+- Реалізовано й перевірено R11: SubtreeIntegration **13 pass**, SubtreeWorkflow **11**, RemoteActions Sync/Pull **12**, нуль skips. GUI проходить full/squash pending Merge Commit і conflict Cherry-pick Commit/Abort, Cancel та незмінний remote при auto-push preference. Виправлено реальний stale libgit2 index після зовнішнього native resolution: pending Commit виконує checked force reload, перевіряє конфлікти й комітить actual staged blobs. Abort зберігає outside staging або відмовляє до запису; staged rename guard має --no-renames. Reset лишається відкритим.
 
 ## B031 — Git Flow remote Track і явний Start fetch
 
@@ -249,3 +251,64 @@
 - Follow-up інтеграції: перевірити реальну кнопку Commit після останньої Split piece та на Edit pause без staging: вона має відкривати recovery. Branch → Continue Rebase є окремим входом. Початкове source-review припущення про legacy disabled state потребувало runtime-підтвердження.
 - Додати точкову UI-перевірку enabled state; не обмежуватися прямим викликом focusPanel, який обходить QAction. Також звірити видимість повідомлення про prepared staging після невдалого Split Abort: prefix може перекриватися native output.
 - Статус: перевірено в R10, помилка не підтвердилася. DetailView::isCommitEnabled() перевіряє валідний repository, а не кнопку прихованого composer. NativeHistoryRoutes **8 pass**: реальний toolbar click і QAction з меню відкривають native recovery у двох чистих pause; Continue зберігає tree/private bytes і не робить Push. Abort із HEAD.lock зберігає preparation diagnostic, після зняття lock успішно повторюється. Branch lock первинної fixture не спричиняв помилки, бо та гілка вже мала original OID; замінено правильним HEAD.lock. Production commit-enable/output логіку не змінювали.
+
+## B034 — Автоматизація Bisect
+
+- Продовження B027/parity: реальний Bisect Run з явним review команди, native exit semantics, видимим output, асинхронним виконанням і Stop без неявного Reset. Try Commit — лише після перевірки точного значення в офіційній документації.
+- Статус: реалізовано й перевірено в R11. Native Git state залишається джерелом істини; fixtures тільки в тимчасових репозиторіях.
+- Результат Bisect: `bb7bf9cc`, **27 pass**, нуль skips (`/tmp/git-manager-revision11-bisect-detailed.log`). Реальні програми/argv, 0/125/126/127/128, failed start/crash/dirty output, process-tree Stop, honest ambiguous search, actual Try OID, external identical session restart, linked worktree та UI Cancel перевірені. Try marker прив'язаний до Unix identity конкретного BISECT_START; native Run/Mark/Reset лишаються джерелом search state. До пакета R11 ще не включено на момент цього запису.
+
+## B035 — Hide View та окреме вікно Output
+
+- Window reference `111319` підтверджує Hide View із поверненням через Focus. Окремий Output зі збереженням того самого журналу й поверненням у workspace — розширення чинного пункту parity-таблиці; screenshot сам по собі не доводить окремого SmartGit Output. Не ламати 4/3 секції Main/History, Maximize/Restore, зміну репозиторію та повторне відкриття.
+- Статус: реалізовано й перевірено R11. WorkspacePanels **7 pass** + фінальна root coverage **4**, чинний Workspace focus/maximize/navigation/output **19**; нуль skips. Hide Files звільняє порожні containers, History metadata повертаються; inactive Attach очищає hidden flag правильного owner. Output використовує той самий LogModel, forwarding cancel/copy/live updates і збереження mode/geometry. Первинні focus failures — offscreen parent activation у fixture, production focus logic не змінена. Screenshot QA виявила pending root splitter relayout: перед grab тепер чекаємо hidden-child size 0 та суцільного visible coverage; оновлені Main/History зображення переглянуті, порожньої області немає.
+
+## Прямі правки користувача — пріоритет після зауваження про Git Flow
+
+Другорядні розширення припинено; спершу наступні щоденні сценарії та UI. Зелений тест внутрішніх properties не замінює видимого підпису й натискання справжньої кнопки.
+
+### B036 — Простий контекстний Git Flow
+
+- У feature видима primary дія Finish Feature або Integrate configured parent; на base — Start Feature. Загальний підпис Git Flow не пояснював дію, хоча context визначався.
+- Нові оригінали `.reference/Screenshot_20261023_194301.png`, `194351`, `194408`, `194428`, `194448`: компактні Start (name/base), Configure (Light/Full і лише потрібні поля), Integrate (Merge/Rebase/Fetch), Finish (merge/squash/rebase, message, delete local/fetch/delete remote). Advanced згорнутий, без загальної перевантаженої форми операцій.
+- Реальні fetch/integrate/finish/remote cleanup, а не візуальні checkbox. Fetch+Integrate має приносити нові remote parent commits у feature; конфлікт, Abort і cleanup retry чесно показують фактичний стан. Статус: код і цільові tests підготовлені; фінальна збірка ще попереду.
+
+### B037 — Discard на основній панелі
+
+- `.reference/Screenshot_20261023_194655.png`: окрема конфігурована кнопка Discard біля Stage/Unstage, не лише пункт у віддаленому меню. Підтвердження до втрати вибраних staged/Working changes; інші файли й staging зберігаються.
+- Статус: код і targeted Cancel/Accept/selection/persistence tests готові, ще не зібрані.
+
+### B038 — Меню кнопок та окремі команди
+
+- ПКМ кнопки з dropdown відкриває її список дій. Пункти dropdown мають іконки; окремі команди можна розмістити як самостійні toolbar-кнопки без dropdown. ПКМ порожнього toolbar лишає Compact Mode/Configure Toolbar.
+- Статус: у роботі; ephemeral stash не прив'язувати до нестабільного індексу.
+
+### B039 — About та Support Us
+
+- Виправити старий брендинг About: іконка git-fork, назва Git Manager, фактична версія/build, власний changelog; походження й ліцензії Gittyup/GitAhead зберігаються.
+- Support Us прибрати, включно з прихованим Donate в updater. Статус: код змінено, ще не зібрано.
+
+### B040 — Чіткі Merge та Checkout glyphs
+
+- Merge не має виглядати як Create Branch: два входи сходяться в один напрямок зі стрілкою. Checkout має окрему стрілку переходу, включно з меню. Інші іконки не перегенеровувати.
+- Статус: SVG/mappings змінено, render QA ще попереду.
+
+### B041 — Видалити Plugins
+
+- Нова пряма вказівка скасовує попереднє рішення залишити Plugins. Видалити сторінки, discovery/framework, script assets/docs/install rules. Корисні whitespace/line-length checks перенести в базовий C++ Diff, без нового plugin framework; Lua тем/лексерів/конфігурації не належить цій вимозі.
+- Статус: код і focused native checks tests готові, ще не зібрані.
+
+### B042 — Видалити External Diff та External Merge
+
+- Пряма вказівка користувача замінює всі попередні побажання щодо їхнього конфіга: прибрати налаштування, меню й виклики; лишити вбудовані diff та Conflict Solver. Звичайний external editor/file manager/terminal не є зовнішнім diff/merge.
+- Статус: у роботі.
+
+### B043 — Файлові фільтри в заголовку Files
+
+- Скріншоти користувача `у-нас.png` і `у-референсі.png`: Subdirectories/Unchanged/Unversioned/Ignored/Assume-Unchanged/Skipped мають бути inline кнопками біля text filter, з власними іконками, checked state та tooltip. Не ховати щоденне керування лише в меню.
+- Статус: у роботі; використовувати чинні createFileFilterActions і той самий persisted state, не дублювати логіку.
+
+### B044 — Стабільна геометрія загальних налаштувань програми
+
+- Уточнення користувача: це **конфіг програми**, Settings/Options. Вікно не повинно стрибати від сторінки чи її вмісту. Git Flow має власні надані скріншоти й окреме компактне компонування. Причина загального конфіга підтверджена: current-page-only sizeHint + currentChanged→adjustSize у SettingsDialog/ConfigDialog; повторний adjustSize на show.
+- Статус: діагностовано, виправлення в черзі цього етапу. Потрібен стабільний користувацький розмір, а не rigid fixed-size і не чергове підлаштування після кожного кліку.
