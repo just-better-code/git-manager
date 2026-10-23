@@ -40,7 +40,11 @@
 
 **Merge / Rebase** мають граф вибору коміту, пошук за повідомленням/ID/автором і **Branches…** для вибору гілок, remotes та тегів. Можна вибрати проміжний коміт, а не лише вершину гілки. Merge окремо пропонує **Create Merge-Commit**, **Merge to Working Tree** без коміту та **Squash-Merge** з подальшим окремим комітом. Звичайний merge і fast-forward only доступні в **More**. Зміна HEAD під час відкритого діалогу потребує його повторного відкриття.
 
-**Pull** має меню Fetch / Fetch All / Fetch More. **Sync** виконує Push→Pull або Pull→Push; порядок обирається в його меню й зберігається. Другий крок виконується після успіху першого, включно з завершенням merge/rebase та оновленням підмодулів. Помилка чи конфлікт зупиняє послідовність. **Apply** показує всі stash і застосовує вибраний без видалення; Pop лишається окремою командою. Sync, Apply, Pop і Fetch More можна розміщувати через Configure Toolbar. Власний склад toolbar зберігається; лише попередній незмінений default мігрує на Pull / Sync / Push.
+**Fetch** має меню Fetch All / Fetch More; основна кнопка виконує звичайний Fetch. Fetch More вибирає додаткові remote branches; окремий **Remote → Set Depth…** керує shallow history. **Sync** виконує Push→Pull або Pull→Push; порядок обирається в його меню й зберігається. Другий крок виконується після успіху першого, включно з завершенням merge/rebase та оновленням підмодулів. Помилка чи конфлікт зупиняє послідовність. **Apply** показує всі stash і застосовує вибраний без видалення; Pop лишається окремою командою. Ці команди доступні через Configure Toolbar; власний склад toolbar зберігається.
+
+**Branch → Rebase Interactively…** або контекст коміту → **Rebase Interactively From…** відкриває план від вибраного коміту до HEAD: Pick/Reword/Edit/Squash/Fixup/Drop і перестановка. Після Edit можна закрити діалог, підготувати зміни, відкрити його через Commit, виконати Amend Paused Commit і Continue. Конфлікти мають native Continue/Skip/Abort; автоматичного Push немає. Справжній root підтримується; недоступний parent shallow-межі вимагає Fetch More. Flatten merges і відомі published commits потребують явного підтвердження.
+
+**Branch → Bisect…** знаходить коміт, що спричинив проблему: виберіть Good/Bad через граф і позначайте результати перевірки кандидатів. Сесію можна закрити й відкрити знову; Reset повертає початкову гілку. **Remote → Subtree** додає Add/Pull/Split/Push із full/squash history, optional local branch, annotation/rejoin та явним no-force Push. Незавершені конфлікти залишаються доступними у звичайному workspace. Edit Author, Split Commit та додаткова навігація subtree ще в беклозі.
 
 Відповідність SmartGit ще розвивається. Прогалини й перевірки описані в [docs/SMARTGIT-PARITY.md](docs/SMARTGIT-PARITY.md). Discover виключений за вимогою користувача.
 
@@ -52,9 +56,9 @@
 
 ## Пакет для Ubuntu
 
-Пакет **Alpha 1** (`0.2.0-alpha.1`, Ubuntu revision 7) розташований у `build/packages/git-manager_0.2.0~alpha.1-7_amd64.deb`. Поточна збірка призначена для **Ubuntu 26.04, amd64**. Відкрийте пакет у системному встановлювачі, після встановлення повністю перезапустіть **Git Manager**. Пакет оновлює попередні preview-збірки й початкову Alpha 1. Залежності Qt встановлюються пакетним менеджером; git-flow-next уже включений у пакет. Сумісність цього бінарника зі старішими Ubuntu не заявляється.
+Пакет **Alpha 1** (`0.2.0-alpha.1`, Ubuntu revision 8) розташований у `build/packages/git-manager_0.2.0~alpha.1-8_amd64.deb`. Поточна збірка призначена для **Ubuntu 26.04, amd64**. Відкрийте пакет у системному встановлювачі, після встановлення повністю перезапустіть **Git Manager**. Пакет оновлює попередні preview-збірки й початкову Alpha 1. Залежності Qt встановлюються пакетним менеджером; git-flow-next уже включений у пакет. Сумісність цього бінарника зі старішими Ubuntu не заявляється.
 
-Revision 7 додає Delete from Index із native Undo/Redo, відновлення saved staging після Undo, Fetch More для додаткових гілок та окремий Set Depth. Git Flow recovery правильно показує наступний конфлікт і межі Abort під час багатокрокового finish. Доробки попередніх revision збережені. Відтворення пакета: `bash scripts/dev.sh package '0.2.0~alpha.1-7'`.
+Revision 8 додає native Interactive Rebase, Bisect і Subtree Add/Pull/Split/Push. Commit/Continue/Abort правильно маршрутизують paused native rebase; refresh більше не стирає наявну чернетку повідомлення Git-операцією. Доробки попередніх revision збережені. Відтворення пакета: `bash scripts/dev.sh package '0.2.0~alpha.1-8'`.
 
 Пакет уже надає команду `git-manager`. Необов’язковий короткий псевдонім, стандартно `gm`, налаштовується одним рядком у **Edit → Options → General → Command line**. **Apply** створює shortcut і зберігає вибір; саме введення тексту нічого не встановлює. Сторінка Plugins залишається у конфігурації.
 

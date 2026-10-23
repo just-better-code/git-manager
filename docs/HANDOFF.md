@@ -2,9 +2,20 @@
 
 Гол відновлений користувачем 2026-10-23, статус active. Попередня revision 6 завершена й доставлена перед паузою; реалізація ще не отримала особистого схвалення користувача. Пріоритет після відновлення — функціональні прогалини, B020 іконки лишаються останніми.
 
-Етап B022–B025 реалізовано й перевірено. Залишок 0.3 у parity-документі зберігається повністю; ціль active, особисте схвалення користувача ще відсутнє.
+Етап B022–B025 та core-сценарії B026–B028 реалізовано й перевірено. Залишок 0.3 у parity-документі зберігається; ціль active, особисте схвалення користувача ще відсутнє.
 
-## Revision 7 — поточний завершений етап
+## Revision 8 — поточний завершений етап
+
+- Коміт `1f08638a` — native Interactive Rebase, Bisect і Subtree Add/Pull/Split/Push з меню, context actions та configurable toolbar. Всі production/test sources були frozen перед центральною збіркою; worker-и захоплюють value snapshots, native write dialogs відстежуються RepoView і блокують закриття до завершення.
+- Interactive Rebase: root та діапазон selected→HEAD, reorder/Pick/Reword/Edit/Squash/Fixup/Drop; явні flatten/published confirmations; Edit → stage у workspace → Amend Paused Commit → Continue. Commit/Continue/Abort обходять старий libgit2 sequencer; автоматичного Push немає. Protect untracked/ignored collisions охоплює проміжні/цільові дерева, не блокує сторонній ignored build/. Raw parent не дає переписати shallow boundary як справжній root; assume/skip hidden flags відхиляються. Missing private manifest лишає native Abort.
+- Bisect: ancestor/non-ancestor bounds, Mark Good/Bad/Skip, first bad/ambiguous, reopen, guarded Reset. Owned --no-checkout session матеріалізує кандидата через --no-overwrite-ignore; ignored collision лишає Retry Checkout. Active session має clickable status і BISECTING у заголовку; external native session/linked worktree перевірені.
+- Subtree: full/squash Add/Pull, optional remote/local branch, Split із annotation/rejoin та guarded local fast-forward; Push explicit split OID без force. Native conflict не скидається автоматично. Discovery metadata/native trailers асинхронне, configuration зберігається лише після успіху й повторного lock/fingerprint check. BISECT_START відхиляє сторонню незавершену операцію.
+- Перевірки: BisectWorkflow 15 pass і SubtreeWorkflow 7 (`/tmp/git-manager-revision8-workflows.log`); InteractiveRebase основний прогін 10 pass, final external slot 3 (`rebase-external-final.log`); NativeHistoryRoutes final 5 (`history-final.log`), Workspace Main/History/Commit 4 (`workspace.log`). Усі скорочені назви — з prefix `/tmp/git-manager-revision8-`. Full CTest не повторювався. Screenshots `build/verification/revision8/` переглянуті, recovery ущільнений.
+- Початкові compile-only правки: explicit raw-string delimiter для shell helpers, QStringList concatenation, wrapper copy для non-const upstream API, fixture const qualifier. External editor fixture потребував shell quoting шляху з пробілами; production helper вже це робив. Native UI fixture чекає готовності worker після зміни Git state та натискає реальну Yes button, без послаблення assertions.
+- Пакет `0.2.0~alpha.1-8` зібраний після configure на code commit `1f08638a`; пройшов launcher/runtime/licenses, git-flow-next 2.1.0, реальний запуск 4 секунди та apt simulation **6→8**. Журнали `/tmp/git-manager-alpha1-revision8-{package,verification}.log`. Файл і готові сценарії одразу надані користувачеві; жодного push не виконувалося.
+- Наступне: Edit Author / Split Commit-Step та history shortcuts; subtree navigation/category/root markers/доведена Reset semantics; решта повного parity-переліку. B020 іконки лишаються останніми. Не повертати гол на паузу без нової прямої вказівки користувача.
+
+## Revision 7 — попередній етап
 
 - `9e636380`: phase-aware Flow recovery та чесний partial Abort. GitFlowSequentialRecovery — 6 pass (4 release/hotfix × Continue/Abort-second) із pinned engine 2.1.0, reopen UI, durable finish options, exact base/topic/tag refs/content та unchanged remote.
 - `d9928556`: Delete from Index draft → Save Index, presence-aware native Undo/Redo. IndexEditorDeletion — 12 pass: tracked/added/unborn/split/linked, deletion vs empty file, стороннє staging/flags, Working bytes, stale/lock, Cancel/reload, empty/nonempty/absent UndoRedo.
@@ -53,9 +64,9 @@
 
 ## Пакет для користувача
 
-Останній готовий пакет: [**Git Manager Alpha 1, revision 7** — `git-manager_0.2.0~alpha.1-7_amd64.deb`](../build/packages/git-manager_0.2.0~alpha.1-7_amd64.deb), Ubuntu 26.04 amd64. Містить desktop launcher та git-flow-next 2.1.0. Після встановлення повністю перезапустити застосунок.
+Останній готовий пакет: [**Git Manager Alpha 1, revision 8** — `git-manager_0.2.0~alpha.1-8_amd64.deb`](../build/packages/git-manager_0.2.0~alpha.1-8_amd64.deb), Ubuntu 26.04 amd64. Містить desktop launcher та git-flow-next 2.1.0. Після встановлення повністю перезапустити застосунок.
 
-SHA-256: `8da08791748b03fc2ccd1b2ad3806a60f0c09a82f93cf14035f1e2dbf49f5d80`.
+SHA-256: `9e016855157278b15fe8790c8d33bef555f4117fc51262f9ea8041c69606ddfa`.
 
 Артефакти `build/` і локальні журнали не зберігаються в Git. `.16` не створювався: після `.15` користувач замовив Alpha 1.
 

@@ -190,3 +190,26 @@
 - Native git-flow-next 2.1.0 probe відтворив finish release/hotfix: перший conflict topic→production, другий production→development. Другий journal має currentStep=update_children/currentChildBranch; старий UI показував topic→production та обіцяв повний pre-operation rollback.
 - Recovery source/target/strategy має походити з поточної фази journal. Abort другого кроку скасовує unfinished child update, зберігаючи вже завершені production merge/tag; UI має чесно це пояснювати. Durable options і локальні no-push/no-fetch guards лишаються чинними.
 - Статус: завершено в `9e636380`. GitFlowSequentialRecovery — 6 pass без skips (`/tmp/git-manager-revision7-flow-sequential.log`): 4 release/hotfix × Continue/Abort-second, reopen UI/engine, durable flags, exact refs/content/tag і unchanged remote. Native probe та C++/UI перевірки пройшли; screenshots переглянуті.
+
+## B026 — Native interactive rebase
+
+- Branch / контекст коміту → Rebase Interactively From: повний вибраний діапазон oldest→HEAD, Pick/Reword/Edit/Squash/Fixup/Drop і перестановка. Root підтримується явно; merges flatten лише з підтвердженням, відомі published commits — з окремим підтвердженням. Не обрізати план мовчки.
+- Native Git sequencer лишається джерелом стану. Reopen, Continue/Skip/Abort, staging конфліктів і Amend Paused Commit працюють через native Git, без автоматичного Push і без старого libgit2 rebase dispatcher. Користувацьке повідомлення — дані, а не виконуваний shell.
+- Захист ignored bytes і shallow ancestry обов'язковий. Окремий Author editor, Split commit та quick shortcuts залишаються наступною роботою.
+- Джерело поведінки: [SmartGit Rebase Interactive](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Branch/Rebase-Interactive).
+- Результат: реалізовано. InteractiveRebase основний прогін 10 pass; final external native session slot 3 pass після fixture quoting fix. NativeHistoryRoutes 5 pass: Commit focus/native Continue/Abort, очікування завершення worker, збереження draft та явна undoable заміна operation message. Ignored/untracked/flags, shallow parent, missing manifest Abort та no-push invariants перевірені. Screenshots plan/recovery переглянуті; Author/Split залишаються відкритими.
+
+## B027 — Bisect із відновленням сесії
+
+- Branch → Bisect: вибір good/bad через граф, Mark Good/Bad/Skip, first bad або чесний ambiguous result, reopen, Reset до початкової гілки. Підтримати linked worktree й non-ancestor good/bad.
+- Owned session використовує native `--no-checkout` + guarded checkout зі збереженням ignored/untracked bytes; після невдалого checkout доступний Retry. Зовнішні checkout-mode сесії теж відкриваються з guarded Reset.
+- Джерела: [Git bisect](https://git-scm.com/docs/git-bisect), [SmartGit Bisect](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Bisect).
+- Результат: реалізовано, BisectWorkflow 15 pass без skips. Реальні ancestor/non-ancestor, ambiguous skip, dirty/stale/locks/flags, ignored Retry, external session, linked-worktree Reset та UI Start/Cancel/reopen/Mark/Reset перевірені. Screenshot переглянутий; активна сесія позначена в головному вікні.
+
+## B028 — Subtree Add/Pull/Split/Push
+
+- Remote → Subtree: native Add/Pull у явну relative folder, optional new remote/local subtree branch, full/squash; Split із annotation/rejoin, fast-forward local branch; explicit no-force Push split commit до вибраної remote branch.
+- Зберігати working/index поза дозволеною операцією, перевіряти snapshot повторно після confirmation, залишати native merge conflict для звичайного resolution/Abort. Discovery existing native trailers виконується асинхронно.
+- Окрема subtree navigation category, root graph markers і точна SmartGit Reset semantics лишаються відкритими; не підміняти їх довільним destructive reset.
+- Джерело: [SmartGit Subtrees](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Repository/Subtrees).
+- Результат: core operations реалізовані, SubtreeWorkflow 7 pass без skips. Full/squash round trips на локальному bare remote, split index, annotation/rejoin, rejected no-force Push, retained Pull conflict, prefix/native BRE ambiguity, BISECT_START guard, linked worktree й Cancel перевірені. Screenshot Add переглянутий; навігація й Reset залишаються відкритими.
