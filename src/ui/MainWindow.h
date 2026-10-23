@@ -20,6 +20,7 @@ class ToolBar;
 class MenuBar;
 class QStackedWidget;
 class QSplitter;
+class QLabel;
 
 namespace git {
 class Submodule;
@@ -74,6 +75,7 @@ protected:
 private:
   void updateTabNames();
   void updateInterface();
+  void updateBisectStatus();
   void updateWindowTitle(int ahead = -1, int behind = -1);
   QWidget *focusedPanel() const;
   void saveNavigationState(int layout) const;
@@ -86,6 +88,7 @@ private:
 
   ToolBar *mToolBar;
   MenuBar *mMenuBar;
+  QLabel *mBisectStatus;
   QStackedWidget *mNavigationStack;
   QPointer<RepoView> mNavigationOwner;
   QPointer<QWidget> mLastFocusedPanel;

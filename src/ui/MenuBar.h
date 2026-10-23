@@ -118,6 +118,7 @@ private:
   QAction *mPush;
   QAction *mPushTo;
   QAction *mSynchronize;
+  QList<QAction *> mSubtreeActions;
 
   // Branch
   QAction *mConfigureBranches;
@@ -127,6 +128,8 @@ private:
   QAction *mRenameBranch;
   QAction *mMerge;
   QAction *mRebase;
+  QAction *mInteractiveRebase;
+  QAction *mBisect;
   QAction *mContinueRebase;
   QAction *mSquash;
   QAction *mAbort;

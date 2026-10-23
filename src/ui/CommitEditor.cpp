@@ -706,6 +706,7 @@ QString CommitEditor::message() const { return mMessage->toPlainText(); }
 void CommitEditor::offerUndoneMessage(const QString &message) {
   if (message.isEmpty()) return;
   mUndoneMessage = message;
+  mUseUndoneMessage->setText(tr("Use undone message"));
   if (mAmend->isChecked()) mAmend->setChecked(false);
   if (this->message().isEmpty()) setMessage(message);
   mUseUndoneMessage->setToolTip(tr("Replace the draft with the undone commit's message. "
@@ -715,12 +716,19 @@ void CommitEditor::offerUndoneMessage(const QString &message) {
 
 void CommitEditor::setDiff(const git::Diff &diff) {
   mDiff = diff;
+  const bool generatedDraft = mPopulate;
   updateButtons(false);
 
   // Pre-populate commit editor with the merge message.
   QString msg = RepoView::parentView(this)->repo().message();
-  if (!msg.isEmpty())
-    mMessage->setPlainText(msg);
+  if (!msg.isEmpty() && msg != message()) {
+    mUndoneMessage = msg;
+    if (message().isEmpty() || generatedDraft) setMessage(msg);
+    mUseUndoneMessage->setText(tr("Use operation message"));
+    mUseUndoneMessage->setToolTip(tr("Replace the draft with the Git operation's message. "
+                                    "Ctrl+Z restores your draft.\n\n%1").arg(msg));
+    mUseUndoneMessage->setVisible(message() != msg);
+  }
 }
 
 // public slots
@@ -774,7 +782,7 @@ void CommitEditor::updateButtons(bool yieldFocus) {
     mRebaseContinue->setVisible(false);
     mRebaseAbort->setVisible(false);
   } else {
-    const bool rebaseOngoing = view->repo().rebaseOngoing();
+    const bool rebaseOngoing = view->rebaseOngoing();
     mRebaseContinue->setVisible(rebaseOngoing);
     mRebaseAbort->setVisible(rebaseOngoing);
   }
@@ -931,7 +939,7 @@ void CommitEditor::updateButtons(bool yieldFocus) {
       (amending ? amendTargetMatches : (total > 0 || merging)));
   if (amending) mCommit->setText(tr("Amend Commit"));
   mCommitPush->setText(amending ? tr("Amend & Push") : tr("Commit & Push"));
-  mCommitPush->setEnabled(mCommit->isEnabled() && !repo.rebaseOngoing() &&
+  mCommitPush->setEnabled(mCommit->isEnabled() && !RepoView::parentView(this)->rebaseOngoing() &&
       ((head.isValid() && head.isLocalBranch()) || repo.isHeadUnborn()));
 
   // Update menu actions.

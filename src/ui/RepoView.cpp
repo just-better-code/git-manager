@@ -23,6 +23,9 @@
 #include "RemoteCallbacks.h"
 #include "RemoteHistoryDialog.h"
 #include "UndoIndexRecoveryDialog.h"
+#include "InteractiveRebaseDialog.h"
+#include "BisectDialog.h"
+#include "SubtreeDialog.h"
 #include "SearchField.h"
 #include "DoubleTreeWidget.h"
 #include "IndexEditorDialog.h"
@@ -499,6 +502,7 @@ void RepoView::diffSelected(const git::Diff diff, const QString &file,
 
 RepoView::~RepoView() {
   setProperty("closing", true);
+  for (auto tracked : mTrackedWindows) disconnect(tracked, nullptr, this, nullptr);
   if (auto focus = QApplication::focusWidget(); focus && isAncestorOf(focus)) focus->clearFocus();
   // Work around crash caused by clearing focus from the commit list
   // when it's destroyed. If it gets destroyed after the detail view
@@ -588,6 +592,10 @@ void RepoView::focusPanel(WorkspacePanel panel) {
     mLogTimer.stop();
   }
   if (panel == CommitPanel) {
+    if (nativeInteractiveRebaseActive()) {
+      openInteractiveRebase();
+      return;
+    }
     mFocusCommitRequested = !commits().isEmpty();
     if (!mCommits->selectRange("status", QString(), true)) mFocusCommitRequested = false;
     mDetails->focusCommitEditor();
@@ -1755,6 +1763,10 @@ void RepoView::merge(MergeFlags flags, const git::AnnotatedCommit &upstream,
 }
 
 void RepoView::mergeAbort(LogEntry *parent) {
+  if (nativeInteractiveRebaseActive()) {
+    abortRebase();
+    return;
+  }
   // Make sure that the we're still merging.
   if (mRepo.state() == GIT_REPOSITORY_STATE_NONE)
     return;
@@ -1822,6 +1834,10 @@ void RepoView::mergeAbort(LogEntry *parent) {
 }
 
 void RepoView::abortRebase() {
+  if (nativeInteractiveRebaseActive()) {
+    openInteractiveRebase()->resumeWhenReady(git::InteractiveRebase::Abort);
+    return;
+  }
   mRebaseCompleted = {};
   mRepo.rebaseAbort();
   mRebase = nullptr;
@@ -1829,12 +1845,24 @@ void RepoView::abortRebase() {
 }
 
 void RepoView::continueRebase() {
+  if (nativeInteractiveRebaseActive()) {
+    openInteractiveRebase()->resumeWhenReady(git::InteractiveRebase::Continue);
+    return;
+  }
   if (!mRebase) {
     // Rebase operation was started externally so before going on with rebasing,
     // create a log entry
     mRebase = addLogEntry(tr(""), tr("Continue ongoing rebase"));
   }
   mRepo.rebaseContinue(mDetails->commitMessage());
+}
+
+bool RepoView::nativeInteractiveRebaseActive() const {
+  return git::InteractiveRebase::isActive(mRepo.workdir().path());
+}
+
+bool RepoView::rebaseOngoing() const {
+  return nativeInteractiveRebaseActive() || git::Repository(mRepo).rebaseOngoing();
 }
 
 void RepoView::rebase(const git::AnnotatedCommit &upstream, LogEntry *parent,
@@ -2326,6 +2354,10 @@ bool RepoView::commit(const git::Signature &author,
                       const git::Signature &commiter, const QString &message,
                       const git::AnnotatedCommit &upstream, LogEntry *parent,
                       bool force, bool fakeSignature, bool pushAfter) {
+  if (nativeInteractiveRebaseActive()) {
+    openInteractiveRebase();
+    return false;
+  }
   // Check for detached head.
   git::Reference head = mRepo.head();
   if (!force && head.isValid() && !head.isLocalBranch()) {
@@ -2389,7 +2421,7 @@ bool RepoView::commit(const git::Signature &author,
 }
 
 void RepoView::pushCommittedChanges(bool requested) {
-  if (mSuppressAutomaticPush) return;
+  if (mSuppressAutomaticPush || rebaseOngoing()) return;
   // An explicit Commit & Push and the automatic policy produce one transfer.
   bool enable =
       Settings::instance()->value(Setting::Id::PushAfterEachCommit).toBool();
@@ -3476,6 +3508,54 @@ void RepoView::openTerminal() {
 
 void RepoView::openFileManager() {
   ShowTool::openFileManager(mRepo.workdir().absolutePath());
+}
+
+void RepoView::openBisect() {
+  if (mRepo.isBare()) return;
+  for (auto existing : findChildren<BisectDialog *>()) {
+    if (existing->isVisible()) { existing->raise(); existing->activateWindow(); return; }
+  }
+  auto dialog = new BisectDialog(mRepo, this);
+  mTrackedWindows.append(dialog);
+  connect(dialog, &QObject::destroyed, this, [this, dialog] { mTrackedWindows.removeAll(dialog); });
+  connect(dialog, &BisectDialog::repositoryChanged, this, [this] { refresh(true); });
+  dialog->show();
+}
+
+void RepoView::openSubtree(git::SubtreeWorkflow::Action action) {
+  if (mRepo.isBare()) return;
+  for (auto existing : findChildren<SubtreeDialog *>()) {
+    if (!existing->isVisible()) continue;
+    if (existing->property("subtreeAction").toInt() == int(action)) {
+      existing->raise(); existing->activateWindow(); return;
+    }
+    if (!existing->close()) return;
+  }
+  auto dialog = new SubtreeDialog(mRepo, action, {}, this);
+  dialog->setProperty("subtreeAction", int(action));
+  mTrackedWindows.append(dialog);
+  connect(dialog, &QObject::destroyed, this, [this, dialog] { mTrackedWindows.removeAll(dialog); });
+  connect(dialog, &SubtreeDialog::repositoryChanged, this, [this] { refresh(true); });
+  dialog->show();
+}
+
+InteractiveRebaseDialog *RepoView::openInteractiveRebase(const QString &oldest) {
+  if (mRepo.isBare()) return nullptr;
+  for (auto existing : findChildren<InteractiveRebaseDialog *>()) {
+    if (existing->isVisible()) { existing->raise(); existing->activateWindow(); return existing; }
+  }
+  QString target = oldest;
+  if (target.isEmpty()) {
+    const auto selected = commits();
+    if (selected.size() == 1 && selected.first().isValid()) target = selected.first().id().toString();
+    else if (mRepo.head().isValid()) target = mRepo.head().target().id().toString();
+  }
+  auto dialog = new InteractiveRebaseDialog(mRepo, target, this);
+  mTrackedWindows.append(dialog);
+  connect(dialog, &QObject::destroyed, this, [this, dialog] { mTrackedWindows.removeAll(dialog); });
+  connect(dialog, &InteractiveRebaseDialog::repositoryChanged, this, [this] { refresh(true); });
+  dialog->show();
+  return dialog;
 }
 
 void RepoView::ignore(const QString &name) {

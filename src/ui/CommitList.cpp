@@ -1989,6 +1989,12 @@ void CommitList::contextMenuEvent(QContextMenuEvent *event) {
         dialog->open();
       });
 
+      auto interactive = menu.addAction(tr("Rebase Interactively From…"), [view, commit] {
+        view->openInteractiveRebase(commit.id().toString());
+      });
+      interactive->setObjectName("commit.rebaseInteractivelyFrom");
+      interactive->setEnabled(!view->repo().isBare());
+
       menu.addAction(tr("Squash..."), [view, commit] {
         MergeDialog *dialog =
             new MergeDialog(RepoView::Squash, view->repo(), view);

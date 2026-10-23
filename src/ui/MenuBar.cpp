@@ -18,6 +18,7 @@
 #include "RepoView.h"
 #include "RemoteActions.h"
 #include "GitFlowDialog.h"
+#include "Icons.h"
 #include "DoubleTreeWidget.h"
 #include "FileContextMenu.h"
 #include "ToolBar.h"
@@ -214,6 +215,10 @@ static Hotkey mergeHotkey = HotkeyManager::registerHotkey(
 
 static Hotkey rebaseHotkey = HotkeyManager::registerHotkey(
     "Ctrl+Shift+R", "branch/rebase", "Branch/Rebase");
+static Hotkey interactiveRebaseHotkey = HotkeyManager::registerHotkey(
+    nullptr, "branch/interactiveRebase", "Branch/Interactive Rebase");
+static Hotkey bisectHotkey = HotkeyManager::registerHotkey(
+    nullptr, "branch/bisect", "Branch/Bisect");
 
 static Hotkey abortHotkey = HotkeyManager::registerHotkey(
     "Ctrl+Shift+A", "branch/abort", "Branch/Abort Merge");
@@ -752,6 +757,19 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     dialog->open();
   });
 
+  auto subtree = remote->addMenu(tr("Subtree"));
+  subtree->setObjectName("SubtreeMenu");
+  const QStringList subtreeNames{tr("Add…"), tr("Pull…"), tr("Split…"), tr("Push…")};
+  const QStringList subtreeIds{"subtreeAdd", "subtreePull", "subtreeSplit", "subtreePush"};
+  for (int i = 0; i < subtreeNames.size(); ++i) {
+    auto action = subtree->addAction(Icons::get("git-branch"), subtreeNames[i]);
+    action->setObjectName("command." + subtreeIds[i]);
+    mSubtreeActions << action;
+    connect(action, &QAction::triggered, this, [this, i] {
+      if (auto current = view()) current->openSubtree(git::SubtreeWorkflow::Action(i));
+    });
+  }
+
   // Branch
   addMenu(local);
   QMenu *branch = addMenu(tr("Branch"));
@@ -818,6 +836,15 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
 
     dialog->open();
   });
+
+  mInteractiveRebase = branch->addAction(Icons::get("git-compare-arrows"), tr("Rebase Interactively…"));
+  mInteractiveRebase->setObjectName("command.interactiveRebase");
+  interactiveRebaseHotkey.use(mInteractiveRebase);
+  connect(mInteractiveRebase, &QAction::triggered, this, [this] { if (view()) view()->openInteractiveRebase(); });
+  mBisect = branch->addAction(Icons::get("git-branch"), tr("Bisect…"));
+  mBisect->setObjectName("command.bisect");
+  bisectHotkey.use(mBisect);
+  connect(mBisect, &QAction::triggered, this, [this] { if (view()) view()->openBisect(); });
 
   mContinueRebase = branch->addAction(tr("Continue Rebase"));
   mContinueRebase->setObjectName("command.continueRebase");
@@ -1314,6 +1341,7 @@ void MenuBar::updateRemote() {
   mSynchronize->setEnabled(view && !view->repo().isBare());
   mPullFrom->setEnabled(view);
   mPushTo->setEnabled(view);
+  for (auto action : mSubtreeActions) action->setEnabled(view && !view->repo().isBare());
 }
 
 void MenuBar::updateBranch() {
@@ -1331,7 +1359,9 @@ void MenuBar::updateBranch() {
 
   mMerge->setEnabled(head.isValid());
   mRebase->setEnabled(head.isValid());
-  mContinueRebase->setEnabled(view && view->repo().rebaseOngoing());
+  mInteractiveRebase->setEnabled(view && !view->repo().isBare() && (head.isValid() || view->nativeInteractiveRebaseActive()));
+  mBisect->setEnabled(view && !view->repo().isBare() && head.isValid());
+  mContinueRebase->setEnabled(view && view->rebaseOngoing());
   mSquash->setEnabled(head.isValid());
 
   bool merging = false;
@@ -1363,8 +1393,10 @@ void MenuBar::updateBranch() {
   }
 
   git::Branch headBranch = head;
+  const bool nativeRebase = view && view->nativeInteractiveRebaseActive();
+  if (nativeRebase) text = tr("Rebase");
   mAbort->setText(tr("Abort %1").arg(text));
-  mAbort->setEnabled(headBranch.isValid() && merging);
+  mAbort->setEnabled(nativeRebase || (headBranch.isValid() && merging));
 }
 
 void MenuBar::updateSubmodules() {
@@ -1464,7 +1496,11 @@ void MenuBar::registerActions(QWidget *parent) const {
 QList<QPair<QString, QAction *>> MenuBar::toolbarCommands() const {
   return {{"fetch", mFetch}, {"fetchAll", mFetchAll}, {"pull", mPull},
           {"push", mPush}, {"checkout", mCheckout}, {"newBranch", mNewBranch},
-          {"merge", mMerge}, {"rebase", mRebase}, {"stageAll", mStageAll},
+          {"merge", mMerge}, {"rebase", mRebase}, {"interactiveRebase", mInteractiveRebase},
+          {"bisect", mBisect},
+          {"subtreeAdd", mSubtreeActions[0]}, {"subtreePull", mSubtreeActions[1]},
+          {"subtreeSplit", mSubtreeActions[2]}, {"subtreePush", mSubtreeActions[3]},
+          {"stageAll", mStageAll},
           {"unstageAll", mUnstageAll}, {"amend", mAmendCommit},
           {"indexEditor", mIndexEditor}, {"reset", mReset},
           {"stash", mStash}, {"applyStash", mStashApply}, {"popStash", mStashPop},

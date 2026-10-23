@@ -18,6 +18,7 @@
 #include "git/Reference.h"
 #include "git/Remote.h"
 #include "git/Repository.h"
+#include "git/SubtreeWorkflow.h"
 #include "git/Submodule.h"
 #include "git/Rebase.h"
 #include "host/Account.h"
@@ -31,6 +32,7 @@
 
 class CommitList;
 class DetailView;
+class InteractiveRebaseDialog;
 class EditorWindow;
 class History;
 class Index;
@@ -225,6 +227,11 @@ public:
 
   // Continuouing the current ongoing rebase
   void continueRebase();
+  bool nativeInteractiveRebaseActive() const;
+  bool rebaseOngoing() const;
+  InteractiveRebaseDialog *openInteractiveRebase(const QString &oldest = {});
+  void openBisect();
+  void openSubtree(git::SubtreeWorkflow::Action action);
 
   // squash
   void squash(const git::AnnotatedCommit &upstream, LogEntry *parent);

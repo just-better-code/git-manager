@@ -34,6 +34,9 @@
 #include <QAbstractItemView>
 #include <QSplitter>
 #include <QToolButton>
+#include <QLabel>
+#include <QFile>
+#include <QStatusBar>
 #include "util/Debug.h"
 
 namespace {
@@ -83,6 +86,16 @@ MainWindow::MainWindow(const git::Repository &repo, QWidget *parent,
   // Create tool bar.
   mToolBar = new ToolBar(this);
   addToolBar(Qt::TopToolBarArea, mToolBar);
+
+  mBisectStatus = new QLabel(this);
+  mBisectStatus->setObjectName("BisectStatus");
+  mBisectStatus->setTextFormat(Qt::RichText);
+  statusBar()->setSizeGripEnabled(false);
+  statusBar()->addPermanentWidget(mBisectStatus, 1);
+  statusBar()->hide();
+  connect(mBisectStatus, &QLabel::linkActivated, this, [this] {
+    if (auto current = currentView()) current->openBisect();
+  });
 
   // Initialize search.
   SearchField *searchField = mToolBar->searchField();
@@ -416,6 +429,7 @@ RepoView *MainWindow::addTab(const git::Repository &repo) {
           &MainWindow::updateInterface);
   connect(notifier, &git::RepositoryNotifier::stateChanged, this,
           [this] { updateWindowTitle(); });
+  connect(notifier, &git::RepositoryNotifier::stateChanged, this, &MainWindow::updateBisectStatus);
 
   emit tabs->tabAboutToBeInserted();
   tabs->setCurrentIndex(tabs->addTab(view, dir.dirName()));
@@ -687,6 +701,28 @@ void MainWindow::updateInterface() {
 
   updateWindowTitle(ahead, behind);
   mToolBar->updateButtons(ahead, behind);
+  updateBisectStatus();
+}
+
+void MainWindow::updateBisectStatus() {
+  if (mClosing) return;
+  const auto current = currentView();
+  if (!current || current->repo().isBare()) { statusBar()->hide(); return; }
+  const auto dir = current->repo().dir();
+  QFile start(dir.filePath("BISECT_START"));
+  if (!start.open(QIODevice::ReadOnly) || start.size() == 0) { statusBar()->hide(); return; }
+  const auto original = QString::fromUtf8(start.read(4096)).trimmed();
+  QFile candidateFile(dir.filePath("BISECT_HEAD"));
+  if (!candidateFile.exists()) candidateFile.setFileName(dir.filePath("BISECT_EXPECTED_REV"));
+  QString candidate;
+  if (candidateFile.open(QIODevice::ReadOnly)) candidate = QString::fromLatin1(candidateFile.read(256)).trimmed();
+  const auto head = current->repo().head();
+  const auto headId = head.isValid() ? head.target().id().toString() : QString();
+  const auto state = !candidate.isEmpty() && candidate != headId ? tr("checkout needed")
+      : candidate.isEmpty() ? tr("session active") : tr("candidate %1").arg(candidate.left(12));
+  mBisectStatus->setText(tr("<a href='bisect'>Bisect — %1</a>").arg(state.toHtmlEscaped()));
+  mBisectStatus->setToolTip(tr("Original: %1\nActual HEAD: %2\nOpen Bisect to inspect the native result or continue the search.").arg(original, headId));
+  statusBar()->show();
 }
 
 void MainWindow::updateWindowTitle(int ahead, int behind) {
@@ -741,7 +777,8 @@ void MainWindow::updateWindowTitle(int ahead, int behind) {
       break;
 
     case GIT_REPOSITORY_STATE_BISECT:
-      break; // FIXME?
+      state = tr("BISECTING");
+      break;
 
     case GIT_REPOSITORY_STATE_REBASE:
     case GIT_REPOSITORY_STATE_REBASE_INTERACTIVE:
