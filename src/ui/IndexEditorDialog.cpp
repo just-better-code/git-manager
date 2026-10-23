@@ -22,6 +22,11 @@
 #include <functional>
 #include <limits>
 
+namespace {
+constexpr int kIndexEntryCreated = 0x49450001;
+constexpr int kIndexEntryDeleted = 0x49450002;
+}
+
 class IndexEditorOverview : public QWidget {
 public:
   struct Span { int side, pair, block, first, count; QColor color; };
@@ -148,15 +153,25 @@ IndexEditorDialog::IndexEditorDialog(const git::Repository &repo, const QString 
     } else {
       for (int source : {0, 2}) {
         auto all = new QPushButton(source == 0 ? tr("Use all HEAD") : tr("Use all Working Tree"), pane);
+        all->setObjectName(source == 0 ? "UseAllHead" : "UseAllWorking");
         connect(all, &QPushButton::clicked, this, [this, source] {
           QByteArray bytes;
           QString error;
-          if (sourceBytes(source, bytes, error)) replaceIndex(bytes);
+          if (sourceBytes(source, bytes, error))
+            replaceIndex(bytes, source == 0 ? mSnapshot.headExists : mSnapshot.workingExists || mEditors[2]->modify());
           else mStatus->setText(error);
         });
         actions->addWidget(all);
         mEditButtons << all;
       }
+      mDeleteIndex = new QPushButton(Icons::get("minus"), tr("Delete from Index"), pane);
+      mDeleteIndex->setObjectName("DeleteIndexDraft");
+      mDeleteIndex->setToolTip(tr("Remove this file from the next commit when you Save Index. The Working Tree file is kept."));
+      connect(mDeleteIndex, &QPushButton::clicked, this, [this] {
+        replaceIndex({}, false);
+        mStatus->setText(tr("Deletion drafted. Save Index removes the entry and keeps the Working Tree. Edit or take content to recreate the entry."));
+      });
+      actions->addWidget(mDeleteIndex);
       column->addLayout(actions);
       auto hint = new QLabel(tr("Type freely here, or take blocks and lines from either side."), pane);
       hint->setWordWrap(true);
@@ -175,6 +190,25 @@ IndexEditorDialog::IndexEditorDialog(const git::Repository &repo, const QString 
       updateControls();
       mDiffTimer.start();
     });
+    if (side == 1) {
+      connect(mEditors[side], &TextEditor::notify, this, [this](Scintilla::NotificationData *notification) {
+        if (mApplying || !mReady || notification->nmhdr.code != Scintilla::Notification::Modified) return;
+        const int flags = int(notification->modificationType);
+        if (flags & SC_MOD_CONTAINER) {
+          const bool created = notification->token == kIndexEntryCreated;
+          if (!created && notification->token != kIndexEntryDeleted) return;
+          mIndexExists = flags & SC_PERFORMED_UNDO ? !created : created;
+        } else if ((flags & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) &&
+                   !(flags & (SC_PERFORMED_UNDO | SC_PERFORMED_REDO)) && !mIndexExists) {
+          mIndexExists = true;
+          mEditors[1]->addUndoAction(kIndexEntryCreated, UNDO_MAY_COALESCE);
+          mStatus->setText(tr("Index entry recreated in the draft. Save Index to keep it."));
+        } else return;
+        mNavigationDirty = true;
+        updateControls();
+        mDiffTimer.start();
+      });
+    }
     connect(mEditors[side], &TextEditor::savePointChanged, this, [this] {
       if (!mApplying) updateControls();
     });
@@ -292,7 +326,7 @@ bool IndexEditorDialog::editorBytes(int side, QByteArray &bytes, QString &error)
 }
 
 bool IndexEditorDialog::dirty() const {
-  return mReady && (mEditors[1]->modify() || mEditors[2]->modify());
+  return mReady && (mEditors[1]->modify() || mEditors[2]->modify() || mIndexExists != mSnapshot.indexExists);
 }
 
 bool IndexEditorDialog::sourceBytes(int side, QByteArray &bytes, QString &error) const {
@@ -323,7 +357,8 @@ void IndexEditorDialog::reload() {
 void IndexEditorDialog::save(Operation operation) {
   if (mBusy || !mReady) return;
   const int side = operation == SaveIndex ? 1 : 2;
-  if (!mEditors[side]->modify() && (side == 1 ? mSnapshot.indexExists : mSnapshot.workingExists)) return;
+  if (side == 1 ? !mEditors[1]->modify() && mIndexExists == mSnapshot.indexExists
+                : !mEditors[2]->modify() && mSnapshot.workingExists) return;
   QByteArray bytes;
   QString error;
   if (!editorBytes(side, bytes, error)) { mStatus->setText(error); return; }
@@ -332,8 +367,10 @@ void IndexEditorDialog::save(Operation operation) {
   mStatus->setText(operation == SaveIndex ? tr("Saving Index…") : tr("Saving Working Tree…"));
   updateControls();
   const auto snapshot = mSnapshot;
-  mWatcher.setFuture(QtConcurrent::run([snapshot, bytes, operation] {
-    return operation == SaveIndex ? git::IndexEditorState::saveIndex(snapshot, bytes)
+  const bool indexExists = mIndexExists;
+  mWatcher.setFuture(QtConcurrent::run([snapshot, bytes, operation, indexExists] {
+    return operation == SaveIndex ? (indexExists ? git::IndexEditorState::saveIndex(snapshot, bytes)
+                                               : git::IndexEditorState::removeIndex(snapshot))
                                   : git::IndexEditorState::saveWorking(snapshot, bytes);
   }));
 }
@@ -361,9 +398,11 @@ void IndexEditorDialog::complete() {
       mEditors[side]->setReadOnly(side == 0);
     }
     mReady = true;
+    mIndexExists = result.snapshot.indexExists;
     mLabels[0]->setText(result.snapshot.headExists ? tr("HEAD — read only") : tr("HEAD — file not present"));
     mStatus->setText(tr("Ready. Index and Working Tree save independently."));
   } else {
+    if (mOperation == SaveIndex) mIndexExists = result.snapshot.indexExists;
     mEditors[mOperation == SaveIndex ? 1 : 2]->setSavePoint();
     mStatus->setText(mOperation == SaveIndex ? tr("Index saved. Working Tree was kept.")
                                            : tr("Working Tree saved. Index was kept."));
@@ -379,27 +418,38 @@ void IndexEditorDialog::complete() {
 
 void IndexEditorDialog::updateControls() {
   mReload->setEnabled(!mBusy);
-  mSaveIndex->setEnabled(mReady && !mBusy && (mEditors[1]->modify() || !mSnapshot.indexExists));
+  mSaveIndex->setEnabled(mReady && !mBusy && (mEditors[1]->modify() || mIndexExists != mSnapshot.indexExists));
+  if (mDeleteIndex) mDeleteIndex->setEnabled(mReady && !mBusy && mIndexExists);
   mSaveWorking->setEnabled(mReady && !mBusy && (mEditors[2]->modify() || !mSnapshot.workingExists));
   for (auto editor : mEditors) if (editor) editor->setEnabled(mReady && !mBusy);
   for (auto button : mEditButtons) button->setEnabled(mReady && !mBusy);
   for (auto blocks : mBlocks) if (blocks) blocks->setEnabled(mReady && !mBusy && blocks->count() > 0);
   updateNavigation();
-  if (mEditors[1]) mLabels[1]->setText(tr("Index — next commit%1").arg(mEditors[1]->modify() ? " *" : ""));
+  if (mEditors[1]) {
+    const bool changed = mEditors[1]->modify() || mIndexExists != mSnapshot.indexExists;
+    mLabels[1]->setText((mIndexExists ? tr("Index — next commit%1") : tr("Index — file not present%1")).arg(changed ? " *" : ""));
+  }
   if (mEditors[2]) mLabels[2]->setText(tr("Working Tree%1").arg(mEditors[2]->modify() ? " *" : ""));
 }
 
-void IndexEditorDialog::replaceIndex(const QByteArray &bytes) {
+void IndexEditorDialog::replaceIndex(const QByteArray &bytes, bool exists) {
   QString text, error;
   if (!decode(bytes, text, error)) { mStatus->setText(error); return; }
   const auto utf8 = text.toUtf8();
   auto editor = mEditors[1];
   const auto position = editor->currentPos();
+  QScopedValueRollback guard(mApplying, true);
   editor->beginUndoAction();
   editor->setTargetRange(0, editor->textLength());
   editor->replaceTarget(utf8.size(), utf8.constData());
+  if (exists != mIndexExists)
+    editor->addUndoAction(exists ? kIndexEntryCreated : kIndexEntryDeleted, 0);
   editor->endUndoAction();
   editor->setSel(qMin(position, editor->textLength()), qMin(position, editor->textLength()));
+  mIndexExists = exists;
+  mNavigationDirty = true;
+  mStatus->setText(exists ? tr("Index entry drafted. Save Index to keep it; the Working Tree is unchanged.")
+                         : tr("Deletion drafted. Save Index removes the entry and keeps the Working Tree."));
   updateControls();
   rebuildBlocks();
 }

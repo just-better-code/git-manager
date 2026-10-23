@@ -34,7 +34,7 @@ private:
   void updateControls();
   void rebuildBlocks();
   void take(int side, bool selection);
-  void replaceIndex(const QByteArray &bytes);
+  void replaceIndex(const QByteArray &bytes, bool exists = true);
   void synchronizeScroll(int side);
   int correspondingLine(int pair, int line, bool toIndex) const;
   void navigateChange(bool previous);
@@ -63,8 +63,10 @@ private:
   bool mSyncingScroll = false, mNavigationDirty = true;
   QList<QPushButton *> mEditButtons;
   QPushButton *mSaveIndex, *mSaveWorking, *mReload;
+  QPushButton *mDeleteIndex = nullptr;
   QLabel *mStatus;
   Operation mOperation = Load;
   int mFocused = 1;
   bool mReady = false, mBusy = false, mApplying = false, mAllowClose = false;
+  bool mIndexExists = false;
 };
