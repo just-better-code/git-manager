@@ -5,11 +5,14 @@
 #include "ui/CommitGraphPicker.h"
 #include <QFile>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QPlainTextEdit>
+#include <QtConcurrent>
 
 class TestBisectWorkflow : public QObject {
   Q_OBJECT
@@ -47,6 +50,140 @@ class TestBisectWorkflow : public QObject {
     return commits;
   }
 private slots:
+  void automatedRunUsesNativeBoundsAndReturnsOriginalOnlyOnReset_data() {
+    QTest::addColumn<bool>("external");
+    QTest::newRow("protected no-checkout session") << false;
+    QTest::newRow("external native checkout session") << true;
+  }
+  void automatedRunUsesNativeBoundsAndReturnsOriginalOnlyOnReset() {
+    QFETCH(bool, external); QTemporaryDir dir, helpers; const auto commits = history(dir);
+    if (external) git(dir.path(), {"bisect", "start", commits.last(), commits.first()});
+    auto result = external ? git::BisectWorkflow::inspect(dir.path())
+        : git::BisectWorkflow::start(git::BisectWorkflow::inspect(dir.path()).snapshot, commits.first(), commits.last());
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    const auto refs = git(dir.path(), {"for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"});
+    write(helpers.filePath("outside"), "outside bytes\r\n");
+    result = git::BisectWorkflow::run(result.snapshot, "sh", {"-c", "test \"$(cat behavior.txt)\" = good"});
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.snapshot.active && result.snapshot.found);
+    QVERIFY(result.tests >= 2); QCOMPARE(result.snapshot.firstBad, commits[4]);
+    QCOMPARE(git::BisectWorkflow::inspect(dir.path()).snapshot.firstBad, commits[4]);
+    QCOMPARE(git(dir.path(), {"for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"}), refs);
+    QCOMPARE(read(helpers.filePath("outside")), QByteArray("outside bytes\r\n"));
+    QCOMPARE(read(dir.filePath("untracked.bin")), QByteArray("untracked\0bytes\r\n", 17));
+    result = git::BisectWorkflow::act(result.snapshot, git::BisectWorkflow::Reset);
+    QVERIFY2(result.ok(), qPrintable(result.error)); QCOMPARE(git(dir.path(), {"symbolic-ref", "HEAD"}), QByteArray("refs/heads/main"));
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), commits.last().toLatin1());
+  }
+  void automatedSkipRetainsHonestAmbiguousSession() {
+    QTemporaryDir dir; const auto commits = history(dir);
+    auto result = git::BisectWorkflow::start(git::BisectWorkflow::inspect(dir.path()).snapshot, commits.first(), commits.last());
+    QVERIFY(result.ok());
+    result = git::BisectWorkflow::run(result.snapshot, "sh", {"-c", "exit 125"});
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.snapshot.active && result.snapshot.ambiguous && !result.snapshot.found);
+    QVERIFY(!result.snapshot.skipped.isEmpty()); QVERIFY(result.snapshot.possibleBad.size() > 1);
+  }
+  void failedTestCommandsNeverClassifyOrDiscardBytes_data() {
+    QTest::addColumn<QString>("kind");
+    for (const auto kind : {"missing executable", "abort exit", "126 verification", "127 verification", "dirty output"}) QTest::newRow(kind) << QString(kind);
+  }
+  void failedTestCommandsNeverClassifyOrDiscardBytes() {
+    QFETCH(QString, kind); QTemporaryDir dir; const auto commits = history(dir);
+    auto result = git::BisectWorkflow::start(git::BisectWorkflow::inspect(dir.path()).snapshot, commits.first(), commits.last()); QVERIFY(result.ok());
+    const auto before = result.snapshot; const auto log = read(dir.filePath(".git/BISECT_LOG"));
+    const auto refs = git(dir.path(), {"for-each-ref", "--format=%(refname) %(objectname)", "refs/bisect"});
+    QString program = "sh", script = "exit 128";
+    if (kind == "126 verification") script = "exit 126";
+    if (kind == "127 verification") script = "exit 127";
+    if (kind == "dirty output") script = "printf 'private draft\\r\\n' > behavior.txt; exit 1";
+    if (kind == "missing executable") program = dir.filePath("missing-executable");
+    result = git::BisectWorkflow::run(before, program, {"-c", script});
+    QVERIFY(!result.ok()); QVERIFY(result.snapshot.active && !result.snapshot.found);
+    QCOMPARE(read(dir.filePath(".git/BISECT_LOG")), log);
+    QCOMPARE(git(dir.path(), {"for-each-ref", "--format=%(refname) %(objectname)", "refs/bisect"}), refs);
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), before.head.toLatin1());
+    if (kind == "dirty output") QCOMPARE(read(dir.filePath("behavior.txt")), QByteArray("private draft\r\n"));
+    else QCOMPARE(read(dir.filePath("behavior.txt")), QByteArray("good\n"));
+    QCOMPARE(read(dir.filePath("untracked.bin")), QByteArray("untracked\0bytes\r\n", 17));
+    if (kind.endsWith("verification")) QCOMPARE(result.tests, 2);
+  }
+  void stopTerminatesTestProcessChildrenAndKeepsSession() {
+    QTemporaryDir dir, outside; const auto commits = history(dir);
+    auto initial = git::BisectWorkflow::start(git::BisectWorkflow::inspect(dir.path()).snapshot, commits.first(), commits.last()); QVERIFY(initial.ok());
+    write(outside.filePath("payload"), "outside untouched\n");
+    const auto log = read(dir.filePath(".git/BISECT_LOG")); const auto index = read(initial.snapshot.indexPath);
+    const auto stop = std::make_shared<std::atomic_bool>(false);
+    const auto snapshot = initial.snapshot; const auto payload = outside.filePath("payload"), ready = outside.filePath("ready");
+    auto future = QtConcurrent::run([snapshot, stop, payload, ready] {
+      return git::BisectWorkflow::run(snapshot, "sh", {"-c", "(sleep 1; printf orphan > \"$1\") & printf ready > \"$2\"; wait", "test", payload, ready}, stop);
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(ready), 5000); stop->store(true);
+    QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 5000);
+    const auto result = future.result(); QVERIFY2(result.ok(), qPrintable(result.error)); QVERIFY(result.stopped && result.snapshot.active);
+    QTest::qWait(1200); QCOMPARE(read(payload), QByteArray("outside untouched\n"));
+    QCOMPARE(read(dir.filePath(".git/BISECT_LOG")), log); QCOMPARE(read(initial.snapshot.indexPath), index);
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), initial.snapshot.head.toLatin1());
+  }
+  void tryCommitReopensAndMarksSelectedWithoutReplacingNativeCandidate() {
+    QTemporaryDir dir; const auto commits = history(dir);
+    auto result = git::BisectWorkflow::start(git::BisectWorkflow::inspect(dir.path()).snapshot, commits.first(), commits.last()); QVERIFY(result.ok());
+    const auto native = result.snapshot.candidate;
+    const auto log = read(dir.filePath(".git/BISECT_LOG"));
+    const auto refs = git(dir.path(), {"for-each-ref", "--format=%(refname) %(objectname)", "refs/bisect"});
+    result = git::BisectWorkflow::tryCommit(result.snapshot, commits[1]);
+    QVERIFY2(result.ok(), qPrintable(result.error)); QVERIFY(result.snapshot.tryingCommit && !result.snapshot.checkoutNeeded);
+    QCOMPARE(result.snapshot.candidate, native); QCOMPARE(result.snapshot.testingCommit, commits[1]);
+    QCOMPARE(read(dir.filePath(".git/BISECT_LOG")), log);
+    QCOMPARE(git(dir.path(), {"for-each-ref", "--format=%(refname) %(objectname)", "refs/bisect"}), refs);
+    result = git::BisectWorkflow::inspect(dir.path()); QVERIFY(result.ok() && result.snapshot.tryingCommit);
+    auto refusedRun = git::BisectWorkflow::run(result.snapshot, "sh", {"-c", "exit 0"}); QVERIFY(!refusedRun.ok() && !refusedRun.attempted);
+    result = git::BisectWorkflow::act(result.snapshot, git::BisectWorkflow::RetryCheckout); QVERIFY(result.ok());
+    QVERIFY(!result.snapshot.tryingCommit); QCOMPARE(result.snapshot.head, native);
+    result = git::BisectWorkflow::tryCommit(result.snapshot, commits[1]); QVERIFY(result.ok());
+    result = git::BisectWorkflow::act(result.snapshot, git::BisectWorkflow::Good);
+    QVERIFY2(result.ok(), qPrintable(result.error)); QVERIFY(!result.snapshot.tryingCommit);
+    QVERIFY(result.snapshot.good.contains(commits[1])); QVERIFY(!result.snapshot.good.contains(native));
+    result = git::BisectWorkflow::act(result.snapshot, git::BisectWorkflow::Reset); QVERIFY(result.ok());
+    QCOMPARE(git(dir.path(), {"symbolic-ref", "HEAD"}), QByteArray("refs/heads/main"));
+    QCOMPARE(read(dir.filePath("untracked.bin")), QByteArray("untracked\0bytes\r\n", 17));
+  }
+  void tryCommitProtectsIgnoredCollisionOutsideSearchRange() {
+    QTemporaryDir dir; init(dir.path());
+    write(dir.filePath("behavior.txt"), "good\n"); write(dir.filePath("ignored.txt"), "old tracked bytes\n");
+    const auto earlier = commit(dir.path(), "Earlier with tracked path");
+    git(dir.path(), {"rm", "ignored.txt"}); const auto good = commit(dir.path(), "Good without path");
+    write(dir.filePath("behavior.txt"), "bad\n"); commit(dir.path(), "First bad");
+    write(dir.filePath("tail"), "tail\n"); const auto bad = commit(dir.path(), "Last bad");
+    write(dir.filePath(".git/info/exclude"), "ignored.txt\n"); write(dir.filePath("ignored.txt"), "irreplaceable ignored bytes\r\n");
+    auto result = git::BisectWorkflow::start(git::BisectWorkflow::inspect(dir.path()).snapshot, good, bad); QVERIFY(result.ok());
+    const auto before = result.snapshot; const auto index = read(before.indexPath), log = read(dir.filePath(".git/BISECT_LOG"));
+    result = git::BisectWorkflow::tryCommit(before, earlier); QVERIFY(!result.ok());
+    QCOMPARE(result.snapshot.head, before.head); QCOMPARE(result.snapshot.candidate, before.candidate); QVERIFY(!result.snapshot.tryingCommit);
+    QCOMPARE(read(before.indexPath), index); QCOMPARE(read(dir.filePath(".git/BISECT_LOG")), log);
+    QCOMPARE(read(dir.filePath("ignored.txt")), QByteArray("irreplaceable ignored bytes\r\n"));
+  }
+  void oldTryCheckpointCannotReviveAfterIdenticalExternalRestart() {
+    QTemporaryDir dir; const auto commits = history(dir);
+    git(dir.path(), {"checkout", "--detach", commits.last()});
+    auto result = git::BisectWorkflow::start(git::BisectWorkflow::inspect(dir.path()).snapshot, commits.first(), commits.last()); QVERIFY(result.ok());
+    const auto start = read(dir.filePath(".git/BISECT_START"));
+    const auto log = read(dir.filePath(".git/BISECT_LOG"));
+    result = git::BisectWorkflow::tryCommit(result.snapshot, commits.last()); QVERIFY(result.ok() && result.snapshot.tryingCommit);
+    const auto staleTry = result.snapshot;
+    git(dir.path(), {"bisect", "reset"});
+    git(dir.path(), {"bisect", "start", "--no-checkout", commits.last(), commits.first(), "--"});
+    QCOMPARE(read(dir.filePath(".git/BISECT_START")), start); QCOMPARE(read(dir.filePath(".git/BISECT_LOG")), log);
+    result = git::BisectWorkflow::inspect(dir.path()); QVERIFY(result.ok() && result.snapshot.active);
+    QVERIFY(!result.snapshot.tryingCommit && result.snapshot.checkoutNeeded);
+    QCOMPARE(result.snapshot.candidate, staleTry.candidate); QCOMPARE(result.snapshot.testingCommit, result.snapshot.candidate);
+    QVERIFY(result.snapshot.sessionIdentity != staleTry.sessionIdentity); QVERIFY(result.snapshot.fingerprint != staleTry.fingerprint);
+    const auto before = read(dir.filePath(".git/BISECT_LOG"));
+    QVERIFY(!git::BisectWorkflow::act(staleTry, git::BisectWorkflow::Bad).ok());
+    QVERIFY(!git::BisectWorkflow::act(result.snapshot, git::BisectWorkflow::Bad).ok());
+    QCOMPARE(read(dir.filePath(".git/BISECT_LOG")), before);
+    result = git::BisectWorkflow::act(result.snapshot, git::BisectWorkflow::RetryCheckout);
+    QVERIFY2(result.ok(), qPrintable(result.error)); QVERIFY(!result.snapshot.tryingCommit && !result.snapshot.checkoutNeeded);
+    QCOMPARE(result.snapshot.head, result.snapshot.candidate);
+  }
   void findsFirstBadAndReturnsOriginalBranch_data() {
     QTest::addColumn<bool>("nonAncestor");
     QTest::newRow("ancestor bounds") << false;
@@ -188,6 +325,10 @@ private slots:
     const auto mainIndex = read(main.filePath(".git/index"));
     auto result = git::BisectWorkflow::start(git::BisectWorkflow::inspect(linked.path()).snapshot, commits.first(), commits.last());
     QVERIFY2(result.ok(), qPrintable(result.error));
+    result = git::BisectWorkflow::tryCommit(result.snapshot, commits[1]); QVERIFY2(result.ok(), qPrintable(result.error));
+    QVERIFY(result.snapshot.tryingCommit); QVERIFY(QFileInfo::exists(QDir(result.snapshot.gitdir).filePath("git-manager-bisect-try")));
+    QVERIFY(!QFileInfo::exists(main.filePath(".git/git-manager-bisect-try"))); QCOMPARE(read(main.filePath(".git/index")), mainIndex);
+    result = git::BisectWorkflow::act(result.snapshot, git::BisectWorkflow::RetryCheckout); QVERIFY(result.ok());
     git(main.path(), {"worktree", "add", "--force", other.path(), "topic"});
     auto current = git::BisectWorkflow::inspect(linked.path());
     QVERIFY(!current.snapshot.resetReason.isEmpty());
@@ -224,6 +365,13 @@ private slots:
     QTRY_VERIFY_WITH_TIMEOUT(mark->isEnabled(), 15000);
     QSignalSpy updated(dialog, &BisectDialog::repositoryChanged); mark->click();
     QTRY_COMPARE_WITH_TIMEOUT(updated.size(), 1, 15000);
+    auto program = dialog->findChild<QLineEdit *>("BisectRunProgram"); program->setText("sh");
+    dialog->findChild<QPlainTextEdit *>("BisectRunArguments")->setPlainText("-c\nexit 1");
+    auto run = dialog->findChild<QPushButton *>("BisectRun"); QTRY_VERIFY(run->isEnabled());
+    const auto runLog = read(dir.filePath(".git/BISECT_LOG")), runIndex = read(dir.filePath(".git/index"));
+    run->click(); auto review = dialog->findChild<QMessageBox *>("BisectRunConfirmation"); QVERIFY(review);
+    review->button(QMessageBox::Cancel)->click(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCOMPARE(read(dir.filePath(".git/BISECT_LOG")), runLog); QCOMPARE(read(dir.filePath(".git/index")), runIndex); QCOMPARE(updated.size(), 1);
     const auto screenshots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
     if (!screenshots.isEmpty()) { QVERIFY(QDir().mkpath(screenshots)); QVERIFY(dialog->grab().save(QDir(screenshots).filePath("bisect-active.png"))); }
     auto reset = dialog->findChild<QPushButton *>("BisectReset"); QTRY_VERIFY(reset->isEnabled());
