@@ -2,9 +2,21 @@
 
 Гол відновлений користувачем 2026-10-23, статус active. Попередня revision 6 завершена й доставлена перед паузою; реалізація ще не отримала особистого схвалення користувача. Пріоритет після відновлення — функціональні прогалини, B020 іконки лишаються останніми.
 
-Етап B022–B025 та core-сценарії B026–B028 реалізовано й перевірено. Залишок 0.3 у parity-документі зберігається; ціль active, особисте схвалення користувача ще відсутнє.
+Етапи B022–B025 та core-сценарії B026–B031 реалізовано й перевірено. Залишок 0.3 у parity-документі зберігається; ціль active, особисте схвалення користувача ще відсутнє.
 
-## Revision 8 — поточний завершений етап
+## Revision 9 — поточний завершений етап
+
+- `626c28f1` — Git Flow Track із configured remote/literal prefix та Start Configured/Fetch/No Fetch. GitFlowRemoteStart 7 pass без skips на pinned 2.1.0: Full/Light, remote-only decoys, actual local tracking/upstream, явні fetch overrides; finish/recovery options не змінені.
+- `89a9109d` — historical Author/name/email/date, quick Modify/Split/Edit Message/Edit Author/Squash Selected, root-aware Split із staged pieces, interrupted preparing, missing-parts/Restore/Continue Anyway/reopen/Abort; Modify Step наступного Pick/Edit. Complex next action groups явно відхиляються без зміни reviewed semantics. Native Git лишається sequencer; автоматичного Push немає.
+- SubtreeDiscovery — async value-only worker із generation/cancel та cache HEAD/refs/config/shallow. Genuine local refs у Subtrees, remote folder icons, captured Record для Pull/Split/Push, prefix history із відновленням попереднього path filter, actual raw-root graph markers. Watcher відстежує shallow за незмінних refs. Metadata-only reset не перевибирає HEAD у графі.
+- Успадкований Gittyup findCommit date cutoff підтверджено в base `0115d943` і прибрано: OID lookup не припускає монотонних timestamps. HistoryActions fixture залишає reversed dates/query row order, перевіряє actual menu/context presets і Cancel без Git-записів. Enabled states оновлюються від selection, а не лише focus.
+- Фінальні перевірки: InteractiveRebase 24 pass (`/tmp/git-manager-revision9-rebase-verified.log`), HistoryActions 8 + SubtreeNavigation 6 + NativeHistoryRoutes 5 + FlowSequentialRecovery 6 (`integration-verified.log`), FlowRemoteStart 7 (`flow-remote.log`), Workspace Main/History/Commit/file navigation 5 (`workspace.log`). Скорочені logs — із prefix `/tmp/git-manager-revision9-`. Нуль skips; повний CTest не запускався. Screenshots Author/root-Split/Flow і full/squash subtree в обох перспективах переглянуті.
+- Початкові збої закриті до результатів вище: enum role cast, private test accessor, Git pretty `%x00` framing, fresh alternate-index refresh перед diff-files, власні Split untracked paths перед штатним Abort, viewport/layout readiness контекстної fixture. Git assertions не послаблені. Source/test freeze скоординований, паралельних build не було; immutable test binaries інколи запускалися під час збирання інших test targets.
+- Локальний `git-manager-dev` skill доповнений conditional `references/native-workflows.md` через skill-creator; quick_validate успішний. Збережені raw-parent/shallow, editor quoting, private-index/stat та Split Abort/checkpoint прийоми; AGENTS також оновлений.
+- Пакет `0.2.0~alpha.1-9` зібраний після configure на code commit `89a9109d`; пройшов launcher/runtime/licenses, pinned Flow 2.1.0, реальний запуск 4 секунди й apt simulation **6→9**. Журнали `/tmp/git-manager-alpha1-revision9-{package,verification}.log`. Файл і сценарії надані користувачеві одразу після перевірки. Жодного push не виконувалося.
+- Залишок: advanced Step/action groups/merge-preserving rebase/autosquash, subtree Reset/automatic subtree-aware Merge/Cherry-pick, решта повного parity-переліку та B020 іконки останніми. B032 aggressive-GC checkpoint anchor — окремий не підтверджений native probe, не твердження поточного recovery. Нових напрямів перед доставкою цього пакета не додавати. Гол не ставити на паузу без нової вказівки користувача.
+
+## Revision 8 — попередній етап
 
 - Коміт `1f08638a` — native Interactive Rebase, Bisect і Subtree Add/Pull/Split/Push з меню, context actions та configurable toolbar. Всі production/test sources були frozen перед центральною збіркою; worker-и захоплюють value snapshots, native write dialogs відстежуються RepoView і блокують закриття до завершення.
 - Interactive Rebase: root та діапазон selected→HEAD, reorder/Pick/Reword/Edit/Squash/Fixup/Drop; явні flatten/published confirmations; Edit → stage у workspace → Amend Paused Commit → Continue. Commit/Continue/Abort обходять старий libgit2 sequencer; автоматичного Push немає. Protect untracked/ignored collisions охоплює проміжні/цільові дерева, не блокує сторонній ignored build/. Raw parent не дає переписати shallow boundary як справжній root; assume/skip hidden flags відхиляються. Missing private manifest лишає native Abort.
@@ -64,9 +76,9 @@
 
 ## Пакет для користувача
 
-Останній готовий пакет: [**Git Manager Alpha 1, revision 8** — `git-manager_0.2.0~alpha.1-8_amd64.deb`](../build/packages/git-manager_0.2.0~alpha.1-8_amd64.deb), Ubuntu 26.04 amd64. Містить desktop launcher та git-flow-next 2.1.0. Після встановлення повністю перезапустити застосунок.
+Останній готовий пакет: [**Git Manager Alpha 1, revision 9** — `git-manager_0.2.0~alpha.1-9_amd64.deb`](../build/packages/git-manager_0.2.0~alpha.1-9_amd64.deb), Ubuntu 26.04 amd64. Містить desktop launcher та git-flow-next 2.1.0. Після встановлення повністю перезапустити застосунок.
 
-SHA-256: `9e016855157278b15fe8790c8d33bef555f4117fc51262f9ea8041c69606ddfa`.
+SHA-256: `5fb8043cd8fde55bf80bee9275d35fa198614698d02dab43fb4497285e27e3d3`.
 
 Артефакти `build/` і локальні журнали не зберігаються в Git. `.16` не створювався: після `.15` користувач замовив Alpha 1.
 
