@@ -39,6 +39,7 @@ public:
     Strategy strategy = ConfiguredStrategy;
     FastForward fastForward = ConfiguredFastForward;
     Choice tag = Configured, sign = Configured, preserveMerges = Configured;
+    Choice startFetch = Configured;
     QString tagName, signingKey, tagMessage, squashMessage, mergeMessage, updateMessage;
     bool keepWorktree = false;
     bool skipHooks = false;
@@ -67,6 +68,7 @@ public:
   static QString finishOptionsError(const Options &options);
   Configuration configuration() const;
   QStringList branches(const QString &topic) const;
+  QStringList trackableBranches(const QString &topic) const;
   QString currentName(const QString &topic) const;
   QString currentBranch() const;
   QStringList remotes() const;

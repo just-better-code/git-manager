@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QSet>
 
 namespace git {
 GitFlow::GitFlow(const QString &workdir, QObject *parent)
@@ -147,6 +148,11 @@ QStringList GitFlow::operationArguments(const QString &topic,
     if (options.startPoint.startsWith('-') || options.startPoint.contains(QChar::Null)) return {};
     args << options.startPoint;
   }
+  if (operation == "start") {
+    if (options.startFetch < Options::Configured || options.startFetch > Options::Disabled) return {};
+    if (options.startFetch != Options::Configured)
+      args << (options.startFetch == Options::Enabled ? "--fetch" : "--no-fetch");
+  }
   if (operation == "finish" || operation == "continue") {
     if (!finishOptionsError(options).isEmpty()) return {};
     // Finishing locally must not unexpectedly publish or remove remote refs.
@@ -261,6 +267,32 @@ QStringList GitFlow::branches(const QString &topic) const {
       result << name.mid(prefix.size());
   }
   return result;
+}
+
+QStringList GitFlow::trackableBranches(const QString &topic) const {
+  bool ok = false;
+  const auto prefix = topicPrefix(topic, &ok);
+  if (!ok || prefix.isEmpty()) return {};
+  const auto remote = configuration().remote;
+  if (remote.isEmpty()) return {};
+  const auto localRefs = readGit({"for-each-ref", "--format=%(refname)", "refs/heads/"}, &ok);
+  if (!ok) return {};
+  const auto localList = localRefs.split('\n', Qt::SkipEmptyParts);
+  const QSet<QString> local(localList.begin(), localList.end());
+  const auto remoteRoot = "refs/remotes/" + remote + '/';
+  const auto refs = readGit({"for-each-ref", "--format=%(refname)%00%(symref)", remoteRoot}, &ok);
+  if (!ok) return {};
+  QStringList names;
+  for (const auto &record : refs.split('\n', Qt::SkipEmptyParts)) {
+    const auto fields = record.split(QChar::Null);
+    if (fields.size() != 2 || !fields[1].isEmpty()) continue;
+    const auto full = fields[0];
+    const auto stem = remoteRoot + prefix;
+    if (!full.startsWith(stem)) continue;
+    const auto name = full.mid(stem.size());
+    if (!name.isEmpty() && !local.contains("refs/heads/" + prefix + name)) names << name;
+  }
+  return names;
 }
 
 QString GitFlow::currentBranch() const {

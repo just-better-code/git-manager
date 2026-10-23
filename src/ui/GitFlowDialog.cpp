@@ -149,6 +149,16 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   mStartPoint->setObjectName("FlowStartPoint");
   mStartPoint->setEditable(true);
   mStartPoint->lineEdit()->setPlaceholderText(tr("Configured default, branch, tag or commit"));
+  mStartFetch = new QComboBox(operations);
+  mStartFetch->setObjectName("FlowStartFetch");
+  mStartFetch->addItem(tr("Use configuration"), git::GitFlow::Options::Configured);
+  mStartFetch->addItem(tr("Fetch before starting"), git::GitFlow::Options::Enabled);
+  mStartFetch->addItem(tr("No fetch — start locally"), git::GitFlow::Options::Disabled);
+  mStartFetch->setToolTip(tr("Override fetching only for this Start. Repository configuration and finish behavior are kept."));
+  mTrackHint = new QLabel(operations);
+  mTrackHint->setObjectName("FlowTrackHint");
+  mTrackHint->setTextFormat(Qt::PlainText);
+  mTrackHint->setWordWrap(true);
   mKeep = new QCheckBox(tr("Keep local branch after finish"), operations);
   mKeep->setChecked(true);
   mFinishStrategy = new QComboBox(operations);
@@ -235,7 +245,9 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   opForm->addRow(tr("Branch type"), mTopic);
   opForm->addRow(tr("Operation"), mOperation);
   opForm->addRow(tr("Name"), mName);
+  opForm->addRow(mTrackHint);
   opForm->addRow(tr("Start from"), mStartPoint);
+  opForm->addRow(tr("Before Start"), mStartFetch);
   opForm->addRow(mKeep);
   opForm->addRow(tr("Finish strategy"), mFinishStrategy);
   opForm->addRow(mRebase);
@@ -369,14 +381,21 @@ void GitFlowDialog::updateNames() {
   }
   QString name = mName->currentText();
   if (op == "start" && mPreviousOperation != "start") name.clear();
+  if (op == "track" && (mPreviousOperation != "track" || topic != mPreviousTopic)) name.clear();
   bool preserve = topic == mPreviousTopic;
   mPreviousTopic = topic;
   mPreviousOperation = op;
   mName->clear();
-  if (op != "start")
+  if (op == "track")
+    mName->addItems(mFlow.trackableBranches(topic));
+  else if (op != "start")
     mName->addItems(mFlow.branches(topic));
   QString current = mFlow.currentName(topic);
-  if (preserve && !name.isEmpty() && mName->findText(name) >= 0)
+  if (op == "track") {
+    if (preserve && !name.isEmpty()) mName->setCurrentText(name);
+    else if (mName->count()) mName->setCurrentIndex(0);
+    else mName->setEditText(QString());
+  } else if (preserve && !name.isEmpty() && mName->findText(name) >= 0)
     mName->setCurrentText(name);
   else if (op != "start" && !current.isEmpty() && mName->findText(current) >= 0)
     mName->setCurrentText(current);
@@ -398,6 +417,10 @@ void GitFlowDialog::updateNames() {
   visibility(mFinishStrategy, finish);
   visibility(mMessage, finish);
   visibility(mStartPoint, op == "start");
+  visibility(mStartFetch, op == "start");
+  mTrackHint->setVisible(op == "track");
+  mTrackHint->setText(tr("Cached remote-only branches from %1. Fetch to refresh this list, or enter a name without the configured prefix.")
+                        .arg(mFlow.configuration().remote));
   mAdvancedFinish->setVisible(finish);
   mFinishOptions->setVisible(finish && mAdvancedFinish->isChecked());
   const auto strategy = mFinishStrategy->currentData().toInt();
@@ -409,12 +432,14 @@ void GitFlowDialog::updateNames() {
   mSignTag->setEnabled(finish && tag);
   mSigningKey->setEnabled(finish && tag && mSignTag->currentData().toInt() != git::GitFlow::Options::Disabled);
   mStartPoint->setEnabled(op == "start");
+  mStartFetch->setEnabled(op == "start");
   mName->setEnabled(true);
 }
 
 void GitFlowDialog::execute() {
   git::GitFlow::Options options;
   options.keep = mKeep->isChecked();
+  options.startFetch = static_cast<git::GitFlow::Options::Choice>(mStartFetch->currentData().toInt());
   options.rebase = mOperation->currentData() == "update" && mRebase->isChecked();
   options.strategy = static_cast<git::GitFlow::Options::Strategy>(mFinishStrategy->currentData().toInt());
   options.fastForward = static_cast<git::GitFlow::Options::FastForward>(mFastForward->currentData().toInt());
