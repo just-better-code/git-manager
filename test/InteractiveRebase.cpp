@@ -216,7 +216,7 @@ private slots:
   void modifyStepPreservesReviewedReword_data() {
     QTest::addColumn<bool>("rewordNext");
     QTest::newRow("step next Pick") << false;
-    QTest::newRow("do not replace next Reword") << true;
+    QTest::newRow("step preserves next Reword") << true;
   }
   void modifyStepPreservesReviewedReword() {
     QFETCH(bool, rewordNext); QTemporaryDir dir; init(dir.path());
@@ -230,17 +230,171 @@ private slots:
     auto current = git::InteractiveRebase::status(dir.path()); result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Amend, "One amended");
     QVERIFY(result.ok()); current = git::InteractiveRebase::status(dir.path());
     result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Step);
-    if (rewordNext) {
-      QVERIFY(!result.ok()); QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD"}), QByteArray("One amended"));
-      current = git::InteractiveRebase::status(dir.path());
-    } else {
-      QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.active && result.state.editPaused);
-      QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD"}), QByteArray("Two")); current = result;
-    }
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.active && result.state.editPaused && result.state.stepPaused);
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD"}), rewordNext ? QByteArray("Two reviewed") : QByteArray("Two")); current = result;
     result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue);
     QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
     QCOMPARE(git(dir.path(), {"log", "--reverse", "--format=%s"}), rewordNext ? QByteArray("Root\nOne amended\nTwo reviewed\nTail") : QByteArray("Root\nOne amended\nTwo\nTail"));
     QCOMPARE(read(dir.path(), "one"), QByteArray("one amended\n"));
+  }
+  void stepReviewedGroupRetainsMessagesAndNativeRewriteMappings_data() {
+    QTest::addColumn<bool>("amend");
+    QTest::addColumn<bool>("interrupted");
+    QTest::newRow("amend replacement remaps group") << true << false;
+    QTest::newRow("reopen after journal replacement") << true << true;
+    QTest::newRow("additional commit retains group mapping") << false << false;
+  }
+  void stepReviewedGroupRetainsMessagesAndNativeRewriteMappings() {
+    QFETCH(bool, amend); QFETCH(bool, interrupted); QTemporaryDir dir; init(dir.path());
+    const auto first = commit(dir.path(), "one", "one\n", "One");
+    const auto second = commit(dir.path(), "two", "two\n", "Two");
+    const auto third = commit(dir.path(), "three", "three\n", "Three");
+    const auto fourth = commit(dir.path(), "four", "four\n", "Four");
+    commit(dir.path(), "tail", "tail\n", "Tail");
+    const auto tree = git(dir.path(), {"rev-parse", "HEAD^{tree}"});
+    write(dir.path(), ".git/hooks/post-rewrite", "#!/bin/sh\ncat >> \".git/step-rewrite-$1\"\n");
+    QVERIFY(QFile::setPermissions(dir.filePath(".git/hooks/post-rewrite"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    auto plan = git::InteractiveRebase::inspect(dir.path(), first); QVERIFY2(plan.ok(), qPrintable(plan.error));
+    auto entries = plan.plan.entries; entries[0].action = "edit";
+    entries[1].action = "reword"; entries[1].message = "Two reviewed";
+    entries[2].action = "squash"; entries[2].message = "Reviewed combined group"; entries[3].action = "fixup";
+    auto result = git::InteractiveRebase::start(plan.plan, entries, false, false); QVERIFY(result.ok() && result.state.editPaused);
+    result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Step);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.stepPaused && result.state.editPaused);
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD"}), QByteArray("Reviewed combined group"));
+    const auto group = result.state.head;
+    QCOMPARE(git(dir.path(), {"rev-list", "--count", "HEAD"}), QByteArray("3"));
+    QVERIFY(!QFileInfo::exists(dir.filePath("tail")));
+    QVERIFY(read(dir.path(), ".git/rebase-merge/done").contains("reword " + second.toLatin1()));
+    QVERIFY(read(dir.path(), ".git/rebase-merge/done").contains("squash " + third.toLatin1()));
+    QVERIFY(read(dir.path(), ".git/rebase-merge/done").contains("fixup " + fourth.toLatin1()));
+    auto reopened = git::InteractiveRebase::status(dir.path()); QVERIFY(reopened.ok() && reopened.state.stepPaused);
+    if (amend) {
+      result = git::InteractiveRebase::resume(reopened.state, git::InteractiveRebase::Amend, "Amended combined group");
+      QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.stepPaused);
+    } else {
+      git(dir.path(), {"commit", "--allow-empty", "-m", "Additional commit"});
+      result = git::InteractiveRebase::status(dir.path()); QVERIFY(result.ok() && result.state.stepPaused);
+    }
+    const auto mapped = amend ? result.state.head : group;
+    if (interrupted) {
+      auto marker = QJsonDocument::fromJson(read(dir.path(), ".git/rebase-merge/git-manager-step")).object();
+      QCOMPARE(marker.value("baseline").toString(), group);
+      marker.insert("replacement", mapped);
+      write(dir.path(), ".git/rebase-merge/git-manager-step", QJsonDocument(marker).toJson(QJsonDocument::Compact));
+      auto journal = read(dir.path(), ".git/rebase-merge/rewritten-list");
+      QVERIFY(journal.contains(' ' + group.toLatin1() + '\n'));
+      journal.replace(' ' + group.toLatin1() + '\n', ' ' + mapped.toLatin1() + '\n');
+      write(dir.path(), ".git/rebase-merge/rewritten-list", journal);
+      result = git::InteractiveRebase::status(dir.path());
+      QVERIFY2(result.ok(), qPrintable(result.error)); QVERIFY2(result.state.planWarning.isEmpty(), qPrintable(result.state.planWarning));
+      QVERIFY(result.state.stepPaused);
+    }
+    result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Continue);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
+    const auto mappings = read(dir.path(), ".git/step-rewrite-rebase");
+    for (const auto &source : {second, third, fourth}) QVERIFY2(mappings.contains(source.toLatin1() + ' ' + mapped.toLatin1() + '\n'), mappings.constData());
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD^{tree}"}), tree);
+    QCOMPARE(git(dir.path(), {"log", "--reverse", "--format=%s"}), amend
+        ? QByteArray("Root\nOne\nAmended combined group\nTail")
+        : QByteArray("Root\nOne\nReviewed combined group\nAdditional commit\nTail"));
+  }
+  void stepHonorsReviewedEditSplitAndAuthor_data() {
+    QTest::addColumn<QString>("action");
+    QTest::newRow("reviewed Edit") << QString("edit");
+    QTest::newRow("reviewed Split") << QString("split");
+    QTest::newRow("automatic Author then Step pause") << QString("author");
+  }
+  void stepHonorsReviewedEditSplitAndAuthor() {
+    QFETCH(QString, action); QTemporaryDir dir; init(dir.path());
+    const auto first = commit(dir.path(), "one", "one\n", "One");
+    const auto second = commit(dir.path(), "two", "two\n", "Two");
+    commit(dir.path(), "tail", "tail\n", "Tail");
+    const auto original = git(dir.path(), {"rev-parse", "HEAD"}); const auto tree = git(dir.path(), {"write-tree"});
+    auto plan = git::InteractiveRebase::inspect(dir.path(), first); QVERIFY(plan.ok());
+    auto entries = plan.plan.entries; entries[0].action = "edit"; entries[1].action = action;
+    if (action == "author") { entries[1].authorName = "Step Author"; entries[1].authorEmail = "step@example.invalid"; }
+    auto result = git::InteractiveRebase::start(plan.plan, entries, false, false); QVERIFY(result.ok() && result.state.editPaused);
+    result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Step);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.active);
+    QCOMPARE(result.state.sourceId, second);
+    if (action == "author") {
+      QVERIFY(result.state.stepPaused && result.state.editPaused);
+      QCOMPARE(git(dir.path(), {"show", "-s", "--format=%an <%ae>", "HEAD"}), QByteArray("Step Author <step@example.invalid>"));
+      result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Continue);
+      QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
+      QCOMPARE(git(dir.path(), {"show", "-s", "--format=%an <%ae>", "HEAD^"}), QByteArray("Step Author <step@example.invalid>"));
+    } else {
+      QVERIFY(!result.state.stepPaused); QCOMPARE(result.state.splitActive, action == "split");
+      QVERIFY(!QFileInfo::exists(dir.filePath(".git/rebase-merge/git-manager-step")));
+      const auto reopened = git::InteractiveRebase::status(dir.path()); QVERIFY(reopened.ok());
+      result = git::InteractiveRebase::resume(reopened.state, git::InteractiveRebase::Abort);
+      QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
+      QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), original);
+    }
+    QCOMPARE(git(dir.path(), {"write-tree"}), tree); QCOMPARE(git(dir.path(), {"diff", "--name-only"}), QByteArray());
+  }
+  void stepGroupResumesConflictAndReopensBeforeNextStep() {
+    QTemporaryDir dir; init(dir.path());
+    const auto first = commit(dir.path(), "base.txt", "one\n", "One");
+    commit(dir.path(), "base.txt", "two\n", "Two");
+    const auto combined = commit(dir.path(), "combined", "combined bytes\n", "Combined");
+    commit(dir.path(), "tail", "tail bytes\n", "Tail");
+    const auto tree = git(dir.path(), {"rev-parse", "HEAD^{tree}"});
+    auto plan = git::InteractiveRebase::inspect(dir.path(), first); QVERIFY(plan.ok());
+    auto entries = plan.plan.entries; entries[0].action = "edit";
+    entries[1].action = "reword"; entries[1].message = "Two reviewed"; entries[2].action = "fixup";
+    auto result = git::InteractiveRebase::start(plan.plan, entries, false, false); QVERIFY(result.ok() && result.state.editPaused);
+    write(dir.path(), "base.txt", "custom\n"); git(dir.path(), {"add", "base.txt"});
+    result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Amend, "One amended"); QVERIFY(result.ok());
+    result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Step);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.conflicts && !result.state.stepPaused);
+    auto reopened = git::InteractiveRebase::status(dir.path()); QVERIFY2(reopened.ok(), qPrintable(reopened.error));
+    QVERIFY(reopened.state.planWarning.isEmpty());
+    write(dir.path(), "base.txt", "two\n"); git(dir.path(), {"add", "base.txt"});
+    result = git::InteractiveRebase::resume(reopened.state, git::InteractiveRebase::Continue);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.stepPaused && !result.state.conflicts);
+    QCOMPARE(result.state.sourceId, combined);
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD"}), QByteArray("Two reviewed"));
+    reopened = git::InteractiveRebase::status(dir.path()); QVERIFY(reopened.ok() && reopened.state.stepPaused);
+    result = git::InteractiveRebase::resume(reopened.state, git::InteractiveRebase::Step);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.stepPaused);
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD"}), QByteArray("Tail"));
+    result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Continue);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD^{tree}"}), tree);
+    QCOMPARE(git(dir.path(), {"log", "--reverse", "--format=%s"}), QByteArray("Root\nOne amended\nTwo reviewed\nTail"));
+  }
+  void stepRetryAfterDirtyRefusalReusesPendingBreakpoint() {
+    QTemporaryDir dir; init(dir.path());
+    const auto first = commit(dir.path(), "one", "one\n", "One");
+    commit(dir.path(), "two", "two\n", "Two"); commit(dir.path(), "tail", "tail\n", "Tail");
+    write(dir.path(), "one", "one amended\n"); git(dir.path(), {"add", "one"});
+    const auto expectedTree = git(dir.path(), {"write-tree"}); git(dir.path(), {"reset", "--hard", "HEAD"});
+    const auto plan = git::InteractiveRebase::inspect(dir.path(), first); QVERIFY(plan.ok());
+    auto entries = plan.plan.entries; entries[0].action = "edit"; entries[1].action = "reword"; entries[1].message = "Two reviewed";
+    auto result = git::InteractiveRebase::start(plan.plan, entries, false, false); QVERIFY(result.ok() && result.state.editPaused);
+    write(dir.path(), "one", "one amended\n");
+    result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Step);
+    QVERIFY(!result.ok()); QVERIFY(result.state.active && result.state.editPaused && !result.state.stepPaused);
+    const auto pendingTodo = read(dir.path(), ".git/rebase-merge/git-rebase-todo");
+    const auto marker = read(dir.path(), ".git/rebase-merge/git-manager-step");
+    QCOMPARE(pendingTodo.count("break"), 1);
+    git(dir.path(), {"add", "one"}); auto current = git::InteractiveRebase::status(dir.path()); QVERIFY(current.ok());
+    result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Amend, "One amended");
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.editPaused && !result.state.stepPaused);
+    QCOMPARE(read(dir.path(), ".git/rebase-merge/git-rebase-todo"), pendingTodo);
+    QCOMPARE(read(dir.path(), ".git/rebase-merge/git-manager-step"), marker);
+    result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Step);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.stepPaused);
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD"}), QByteArray("Two reviewed"));
+    QCOMPARE(read(dir.path(), ".git/rebase-merge/done").count("break"), 1);
+    QCOMPARE(read(dir.path(), ".git/rebase-merge/git-rebase-todo").count("break"), 0);
+    result = git::InteractiveRebase::resume(result.state, git::InteractiveRebase::Continue);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD^{tree}"}), expectedTree);
+    QCOMPARE(git(dir.path(), {"write-tree"}), expectedTree); QCOMPARE(git(dir.path(), {"diff", "--name-only"}), QByteArray());
+    QCOMPARE(git(dir.path(), {"log", "--reverse", "--format=%s"}), QByteArray("Root\nOne amended\nTwo reviewed\nTail"));
   }
   void authorAndSplitSurviveNativeConflicts_data() {
     QTest::addColumn<QString>("mode");
@@ -440,6 +594,9 @@ private slots:
     QVERIFY2(external.exitCode() == 0, externalOutput.constData());
     auto state = git::InteractiveRebase::status(dir.path());
     QVERIFY2(state.ok(), qPrintable(state.error)); QVERIFY(state.state.active && state.state.editPaused && !state.state.owned);
+    result = git::InteractiveRebase::resume(state.state, git::InteractiveRebase::Step);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.stepPaused && !result.state.owned);
+    state = git::InteractiveRebase::status(dir.path()); QVERIFY(state.ok() && state.state.stepPaused);
     result = git::InteractiveRebase::resume(state.state, git::InteractiveRebase::Continue);
     QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
     QCOMPARE(git(dir.path(), {"log", "--reverse", "--format=%s"}), QByteArray("Root\nOne\nTwo"));

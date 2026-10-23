@@ -233,7 +233,74 @@ QString splitAction(const QString &root, const git::InteractiveRebaseState &stat
                     git::InteractiveRebase::Action action, const QString &message,
                     git::InteractiveRebaseResult &result);
 QString stepTodo(const QString &root, const git::InteractiveRebaseState &state);
+QString finishStep(const QString &root, const git::InteractiveRebaseState &state);
+QString rememberStep(const git::InteractiveRebaseState &state);
 QString prepareSplitAbort(const QString &root, const QJsonObject &split);
+QByteArray todoCommand(const QByteArray &line) {
+  auto value = line.simplified();
+  if (value.isEmpty() || value.startsWith('#')) return {};
+  const auto command = value.split(' ').first();
+  const QHash<QByteArray, QByteArray> aliases{{"p", "pick"}, {"r", "reword"}, {"e", "edit"},
+      {"s", "squash"}, {"f", "fixup"}, {"d", "drop"}, {"b", "break"}};
+  if (aliases.contains(command)) value.replace(0, command.size(), aliases.value(command));
+  return value;
+}
+QByteArray normalizedTodo(const QByteArray &bytes) {
+  QByteArray result;
+  for (const auto &line : bytes.split('\n')) { const auto command = todoCommand(line); if (!command.isEmpty()) result += command + '\n'; }
+  return result;
+}
+QString stepSession(const QDir &dir, QByteArray &session) {
+  QByteArray bytes, all;
+  for (const auto name : {"orig-head", "onto", "head-name"}) {
+    const auto error = read(dir.filePath(name), bytes); if (!error.isEmpty()) return error;
+    all += name; all += '\0'; all += bytes; all += '\0';
+  }
+  session = QCryptographicHash::hash(all, QCryptographicHash::Sha256).toHex(); return {};
+}
+int stepBreak(const QList<QByteArray> &lines, const QByteArray &tail) {
+  for (int index = 0; index < lines.size(); ++index)
+    if (todoCommand(lines[index]) == "break" && normalizedTodo(lines.mid(index + 1).join('\n')) == tail) return index;
+  return -1;
+}
+QString stepJournal(const QDir &dir, const QString &source, QByteArray &bytes, QString &baseline) {
+  auto error = read(dir.filePath("rewritten-list"), bytes); if (!error.isEmpty()) return error;
+  for (const auto &line : bytes.split('\n')) {
+    if (line.isEmpty()) continue;
+    const auto words = line.split(' ');
+    if (words.size() != 2 || !hexId(QString::fromLatin1(words[0])) || !hexId(QString::fromLatin1(words[1])))
+      return QObject::tr("The native rewritten-commit journal has an unsupported format. Inspect it with Git before continuing this Step.");
+    if (words[0] == source.toLatin1()) {
+      if (!baseline.isEmpty() && baseline != QString::fromLatin1(words[1])) return QObject::tr("The Step source has conflicting rewritten targets.");
+      baseline = QString::fromLatin1(words[1]);
+    }
+  }
+  return baseline.isEmpty() ? QObject::tr("The completed Step group is missing from Git's rewritten-commit journal.") : QString();
+}
+QString stepState(const QDir &dir, const QJsonObject &marker, bool &paused, QString &source, QString &baseline) {
+  QByteArray session, done, todo;
+  auto error = stepSession(dir, session); if (!error.isEmpty()) return error;
+  const auto expected = QByteArray::fromBase64(marker.value("done").toString().toLatin1());
+  const auto tail = QByteArray::fromBase64(marker.value("tail").toString().toLatin1());
+  source = marker.value("source").toString();
+  if (marker.value("session").toString().toLatin1() != session || !hexId(source) || !expected.endsWith("break\n"))
+    return QObject::tr("The saved Step checkpoint does not match this native rebase. Abort remains available.");
+  error = read(dir.filePath("done"), done); if (error.isEmpty()) error = read(dir.filePath("git-rebase-todo"), todo);
+  if (!error.isEmpty()) return error;
+  paused = normalizedTodo(done) == expected && normalizedTodo(todo) == tail;
+  if (!paused) {
+    if (!expected.startsWith(normalizedTodo(done)) || stepBreak(todo.split('\n'), tail) < 0)
+      return QObject::tr("The reviewed native todo changed around the Step checkpoint. Inspect it with Git or Abort.");
+    return {};
+  }
+  QByteArray journal; error = stepJournal(dir, source, journal, baseline); if (!error.isEmpty()) return error;
+  const auto saved = marker.value("baseline").toString();
+  const auto replacement = marker.value("replacement").toString();
+  if ((!replacement.isEmpty() && !hexId(replacement)) || (!saved.isEmpty() && saved != baseline && replacement != baseline))
+    return QObject::tr("The native Step group mapping changed. Inspect Git's journal before continuing.");
+  if (!saved.isEmpty()) baseline = saved;
+  return {};
+}
 std::unique_ptr<QLockFile> lock(const QString &root, QString &error) {
   QByteArray out; error = run(root, {"rev-parse", "--git-common-dir"}, out);
   if (!error.isEmpty()) return {};
@@ -262,7 +329,7 @@ git::InteractiveRebaseResult git::InteractiveRebase::status(const QString &root)
   const QDir dir(QDir(state.gitdir).filePath("rebase-merge"));
   QByteArray fingerprint;
   QString preparedSplit;
-  for (const auto name : {"head-name", "orig-head", "onto", "git-rebase-todo", "done", "stopped-sha", "amend", "git-manager-owner", "git-manager-split"}) {
+  for (const auto name : {"head-name", "orig-head", "onto", "git-rebase-todo", "done", "stopped-sha", "amend", "git-manager-owner", "git-manager-split", "git-manager-step", "rewritten-list"}) {
     QByteArray bytes;
     if (QFileInfo::exists(dir.filePath(name))) { result.error = read(dir.filePath(name), bytes); if (!result.ok()) return result; }
     fingerprint += name; fingerprint += '\0'; fingerprint += bytes; fingerprint += '\0';
@@ -284,9 +351,16 @@ git::InteractiveRebaseResult git::InteractiveRebase::status(const QString &root)
       state.planWarning = QObject::tr("The saved plan is unavailable or belongs to another rebase. Abort remains available; inspect the private files before continuing.");
     state.owned = true; fingerprint += bytes + error.toUtf8();
   }
+  if (QFileInfo::exists(dir.filePath("git-manager-step"))) {
+    QString source, baseline;
+    const auto error = stepState(dir, stored(dir.filePath("git-manager-step")), state.stepPaused, source, baseline);
+    if (!error.isEmpty()) state.planWarning = error;
+    if (state.stepPaused && error.isEmpty()) { state.sourceId = source; state.editPaused = true; }
+  }
   const auto entry = state.owned ? planned(state.gitdir, state.sourceId) : QJsonObject();
   state.pauseKind = entry.value("action").toString();
   if (state.pauseKind != "author" && state.pauseKind != "split") state.pauseKind = state.editPaused ? "edit" : QString();
+  if (state.stepPaused) state.pauseKind = "step";
   QJsonObject split;
   const auto splitPath = QDir(privateDir(state.gitdir)).filePath("split");
   if (state.owned && QFileInfo::exists(splitPath)) {
@@ -353,6 +427,7 @@ git::InteractiveRebaseResult git::InteractiveRebase::status(const QString &root)
   state.description = state.conflicts ? QObject::tr("Resolve and stage conflicts, then Continue; Skip discards the current commit.")
       : state.editPaused ? QObject::tr("Stopped for editing. Amend the current commit as needed, then Continue.")
                          : QObject::tr("Native interactive rebase is paused. Review Git output, then Continue, Skip or Abort.");
+  if (state.stepPaused) state.description = QObject::tr("Step completed the next reviewed commit or Squash/Fixup group. Amend it as needed, Step to the next group, or Continue the remaining plan.");
   if (state.splitActive) state.description = state.canEditMessage
       ? QObject::tr("Split: unstage or stage the desired first/next piece, then Continue to commit that piece. This remains paused until a final Continue.")
       : state.splitMissing ? QObject::tr("Split pieces do not contain all original changes. Stage another piece, Continue Anyway after discarding drafts, or Put Changes Into Index.")
@@ -592,8 +667,9 @@ git::InteractiveRebaseResult git::InteractiveRebase::resume(const InteractiveReb
   }
   if (action == Step) {
     if (!fresh.state.editPaused) { result.error = QObject::tr("Step is available at an Edit pause."); return result; }
-    result.error = stepTodo(snapshot.workdir, fresh.state); if (!result.ok()) return result;
   }
+  if (fresh.state.stepPaused && action != Abort) { result.error = finishStep(snapshot.workdir, fresh.state); if (!result.ok()) return result; }
+  if (action == Step) { result.error = stepTodo(snapshot.workdir, fresh.state); if (!result.ok()) { result.state = status(snapshot.workdir).state; return result; } }
   if (action == Abort && fresh.state.splitActive && !owned.isEmpty()) {
     result.error = prepareSplitAbort(snapshot.workdir, split);
     result.changed = true;
@@ -830,29 +906,105 @@ QString prepareSplitAbort(const QString &root, const QJsonObject &split) {
   if (!file.open() || file.write(paths) != paths.size() || !file.flush()) return QObject::tr("Could not prepare owned Split paths for Abort.");
   return run(root, {"--literal-pathspecs", "add", "--force", "--all", "--pathspec-from-file=" + file.fileName(), "--pathspec-file-nul"}, out);
 }
-QString stepTodo(const QString &, const git::InteractiveRebaseState &state) {
-  const auto path = QDir(state.gitdir).filePath("rebase-merge/git-rebase-todo");
-  QByteArray bytes; auto error = read(path, bytes); if (!error.isEmpty()) return error;
-  auto lines = bytes.split('\n');
-  for (auto &line : lines) {
-    const auto words = line.trimmed().split(' ');
-    if (words.isEmpty() || words[0].isEmpty() || words[0].startsWith('#') || words[0] == "drop" || words[0] == "d") continue;
-    if (words[0] != "pick" && words[0] != "p" && words[0] != "edit" && words[0] != "e")
-      return QObject::tr("Step supports the next Pick or Edit. Use Continue to preserve a reviewed Reword, Squash or Fixup group.");
-    if (words.size() > 1) {
-      const auto entry = planned(state.gitdir, QString::fromLatin1(words[1]));
-      if (entry.value("action").toString() == "author" || entry.value("action").toString() == "split")
-        return QObject::tr("Use Continue to preserve the next planned Author or Split action.");
-    }
-    if (words[0] == "pick" || words[0] == "p") line = "edit" + line.mid(line.indexOf(' '));
-    return write(path, lines.join('\n'));
+QString stepTodo(const QString &root, const git::InteractiveRebaseState &state) {
+  const QDir dir(QDir(state.gitdir).filePath("rebase-merge"));
+  if (QFileInfo::exists(dir.filePath("git-manager-step"))) {
+    bool paused = false; QString source, baseline;
+    const auto error = stepState(dir, stored(dir.filePath("git-manager-step")), paused, source, baseline);
+    if (!error.isEmpty()) return error;
+    if (paused) return QObject::tr("Reload the completed Step before advancing again.");
+    return {}; // A refused native Continue may leave our reviewed breakpoint pending.
   }
+  QByteArray bytes, done, out; auto error = read(dir.filePath("git-rebase-todo"), bytes); if (!error.isEmpty()) return error;
+  const auto lines = bytes.split('\n');
+  int boundary = lines.size(); QString source;
+  for (int index = 0; index < lines.size(); ++index) {
+    const auto words = todoCommand(lines[index]).split(' '); const auto command = words.first();
+    if (command.isEmpty() || command == "drop" || command == "noop") continue;
+    const bool commit = command == "pick" || command == "reword" || command == "edit";
+    const bool combine = command == "squash" || command == "fixup";
+    if (!source.isEmpty() && !combine) { boundary = index; break; }
+    if (!commit && !combine) return QObject::tr("Step cannot advance through this native todo command. Continue preserves the reviewed native plan.");
+    int idIndex = 1;
+    if (combine && words.size() > 1 && (words[1] == "-C" || words[1] == "-c")) ++idIndex;
+    if (words.size() <= idIndex) return QObject::tr("The next reviewed commit is missing its ID.");
+    error = run(root, {"rev-parse", "--verify", "--end-of-options", QString::fromLatin1(words[idIndex]) + "^{commit}"}, out);
+    if (!error.isEmpty()) return error;
+    const auto id = QString::fromLatin1(out).trimmed();
+    if (source.isEmpty() && command == "edit" && planned(state.gitdir, id).value("action").toString() != "author") return {};
+    source = id;
+  }
+  if (source.isEmpty()) return {};
+  error = read(dir.filePath("done"), done); if (!error.isEmpty()) return error;
+  QByteArray session; error = stepSession(dir, session); if (!error.isEmpty()) return error;
+  const auto tail = normalizedTodo(lines.mid(boundary).join('\n'));
+  const QJsonObject marker{{"session", QString::fromLatin1(session)}, {"source", source},
+      {"done", QString::fromLatin1((normalizedTodo(done) + normalizedTodo(lines.mid(0, boundary).join('\n')) + "break\n").toBase64())},
+      {"tail", QString::fromLatin1(tail.toBase64())}};
+  auto updated = lines; updated.insert(boundary, "break");
+  // Save the checkpoint first: an interrupted todo write fails closed on reopening.
+  error = write(dir.filePath("git-manager-step"), QJsonDocument(marker).toJson(QJsonDocument::Compact));
+  if (error.isEmpty()) error = write(dir.filePath("git-rebase-todo"), updated.join('\n'));
+  return error;
+}
+QString rememberStep(const git::InteractiveRebaseState &state) {
+  const QDir dir(QDir(state.gitdir).filePath("rebase-merge"));
+  auto marker = stored(dir.filePath("git-manager-step"));
+  if (!marker.value("baseline").toString().isEmpty()) return {};
+  bool paused = false; QString source, baseline;
+  const auto error = stepState(dir, marker, paused, source, baseline); if (!error.isEmpty()) return error;
+  if (!paused) return QObject::tr("The native Step has not reached its checkpoint.");
+  marker.insert("baseline", baseline);
+  return write(dir.filePath("git-manager-step"), QJsonDocument(marker).toJson(QJsonDocument::Compact));
+}
+QString finishStep(const QString &root, const git::InteractiveRebaseState &state) {
+  const QDir dir(QDir(state.gitdir).filePath("rebase-merge"));
+  auto marker = stored(dir.filePath("git-manager-step"));
+  bool paused = false; QString source, baseline;
+  auto error = stepState(dir, marker, paused, source, baseline); if (!error.isEmpty()) return error;
+  if (!paused) return QObject::tr("Reload the completed native Step before continuing.");
+  QByteArray journal; QString checked;
+  error = stepJournal(dir, source, journal, checked); if (!error.isEmpty()) return error;
+  const auto replacement = marker.value("replacement").toString();
+  if (!replacement.isEmpty() && replacement != state.head)
+    return QObject::tr("HEAD changed during the saved Step amendment update. Inspect Git's journal or Abort before continuing.");
+  if (baseline != state.head) {
+    QByteArray out; int ancestor = -1;
+    error = run(root, {"merge-base", "--is-ancestor", baseline, state.head}, out, &ancestor); if (!error.isEmpty()) return error;
+    if (ancestor > 1) return QString::fromUtf8(out);
+    if (!ancestor && !replacement.isEmpty()) return QObject::tr("The saved Step amendment is a descendant rather than a replacement. Inspect Git's journal before continuing.");
+    if (ancestor == 1) {
+      auto parents = [&](const QString &id, QByteArray &result) {
+        QByteArray commit; auto failure = run(root, {"cat-file", "commit", id}, commit); if (!failure.isEmpty()) return failure;
+        for (const auto &line : commit.split('\n')) { if (line.isEmpty()) break; if (line.startsWith("parent ")) result += line + '\n'; }
+        return QString();
+      };
+      QByteArray before, after; error = parents(baseline, before); if (error.isEmpty()) error = parents(state.head, after);
+      if (!error.isEmpty()) return error;
+      if (before != after) return QObject::tr("Step HEAD is neither an amendment nor a descendant of its completed group. Inspect history or Abort before continuing.");
+      // Record intent before the native journal write, so either side of that
+      // atomic replacement can be recognized after an interrupted Continue.
+      marker.insert("baseline", baseline); marker.insert("replacement", state.head);
+      error = write(dir.filePath("git-manager-step"), QJsonDocument(marker).toJson(QJsonDocument::Compact)); if (!error.isEmpty()) return error;
+      auto lines = journal.split('\n');
+      for (auto &line : lines) {
+        const auto words = line.split(' ');
+        if (words.size() == 2 && words[1] == baseline.toLatin1()) line = words[0] + ' ' + state.head.toLatin1();
+      }
+      error = write(dir.filePath("rewritten-list"), lines.join('\n')); if (!error.isEmpty()) return error;
+    }
+  }
+  if (!QFile::remove(dir.filePath("git-manager-step"))) return QObject::tr("Could not remove the completed Step checkpoint.");
   return {};
 }
 QString finishCheckpoints(const QString &root, git::InteractiveRebaseResult &result) {
   for (int pass = 0; pass <= 500; ++pass) {
     auto current = git::InteractiveRebase::status(root); result.state = current.state;
     if (!current.ok()) return current.error;
+    if (current.state.stepPaused && current.state.planWarning.isEmpty()) {
+      const auto error = rememberStep(current.state); const auto remembered = git::InteractiveRebase::status(root); result.state = remembered.state;
+      return error.isEmpty() ? remembered.error : error;
+    }
     if (!current.state.active || !current.state.owned || current.state.conflicts || !current.state.planWarning.isEmpty()) return {};
     const auto entry = planned(current.state.gitdir, current.state.sourceId);
     if (entry.value("action").toString() == "split") {

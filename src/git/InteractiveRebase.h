@@ -18,7 +18,7 @@ struct InteractiveRebaseState {
   QString workdir, gitdir, branch, head, description, message, planWarning, sourceId, pauseKind, ownerNonce;
   QByteArray fingerprint;
   bool active = false, owned = false, conflicts = false, editPaused = false, canEditMessage = false;
-  bool splitActive = false, splitMissing = false;
+  bool splitActive = false, splitMissing = false, stepPaused = false;
   int done = 0, total = 0;
 };
 struct InteractiveRebaseResult {

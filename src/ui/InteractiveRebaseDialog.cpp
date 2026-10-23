@@ -68,6 +68,7 @@ InteractiveRebaseDialog::InteractiveRebaseDialog(const git::Repository &repo, co
   mStart = add(tr("Rebase"), "StartInteractiveRebase");
   mAmend = add(tr("Amend Paused Commit"), "AmendInteractiveRebase");
   mStep = add(tr("Step"), "StepInteractiveRebase");
+  mStep->setToolTip(tr("Apply the next reviewed commit and its following Squash/Fixup entries, then pause for amendments. Reviewed Edit and Split pauses remain in place."));
   mContinue = add(tr("Continue"), "ContinueInteractiveRebase");
   mSkip = add(tr("Skip"), "SkipInteractiveRebase"); mAbort = add(tr("Abort"), "AbortInteractiveRebase");
   mAnyway = add(tr("Continue Anyway"), "ContinueSplitAnyway");
