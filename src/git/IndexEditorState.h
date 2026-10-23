@@ -37,6 +37,7 @@ public:
   static IndexEditorResult load(const QString &workdir, const QString &path);
   static IndexEditorResult saveIndex(const IndexEditorSnapshot &snapshot,
                                      const QByteArray &bytes);
+  static IndexEditorResult removeIndex(const IndexEditorSnapshot &snapshot);
   static IndexEditorResult saveWorking(const IndexEditorSnapshot &snapshot,
                                        const QByteArray &bytes);
   static Patch blockPatch(const IndexEditorSnapshot &snapshot, BlockAction action,

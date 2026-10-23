@@ -338,6 +338,10 @@ git::IndexEditorResult git::IndexEditorState::saveIndex(const IndexEditorSnapsho
   return saveIndexEntry(s, bytes, true, false);
 }
 
+git::IndexEditorResult git::IndexEditorState::removeIndex(const IndexEditorSnapshot &s) {
+  return saveIndexEntry(s, {}, false, false);
+}
+
 git::IndexEditorResult git::IndexEditorState::saveIndexEntry(const IndexEditorSnapshot &s,
                                                             const QByteArray &bytes, bool entryExists,
                                                             bool guardWorking) {
