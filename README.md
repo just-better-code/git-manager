@@ -19,9 +19,10 @@
 - Untracked-текст показується як новий вміст; конфлікти, бінарні/графічні файли та кілька вибраних файлів автоматично відкриваються в Unified. Після вибору звичайного текстового файла side-by-side відновлюється.
 - Фільтр файлів за шляхом, stage/unstage, частковий staging у Unified та side-by-side, окремий діалог Commit із amend і Commit & Push; Undo Last Commit у Local пропонує повідомлення скасованого коміту, зберігаючи наявну чернетку.
 - Меню **Local** для вибраних робочих файлів: Stage/Unstage, Index Editor, Ignore, Index Flags, Discard/Remove, Move or Rename та Fix Line-Endings LF/CRLF. **Reset…** пропонує Soft/Mixed/Hard із вибором коміту через граф. **Options** доступне в Edit.
-- Index Editor: HEAD, редагований індекс і робочий файл у трьох колонках; перенесення блоків або вибраних рядків, незалежне збереження чернеток і захист від зовнішніх змін; зв'язана прокрутка, переходи по змінах та overview.
+- Index Editor: HEAD, редагований індекс і робочий файл у трьох колонках; перенесення блоків або вибраних рядків, незалежне збереження чернеток і захист від зовнішніх змін; зв'язана прокрутка, переходи по змінах та overview. **Delete from Index → Save Index** прибирає запис із наступного коміту й зберігає робочий файл; видалення також підтримує Undo/Redo.
 - Fetch/pull/push, merge/rebase, cherry-pick/revert, stash і blame — на основі Gittyup.
-- Перший Push створює same-named remote-гілку й tracking після успіху; помилки показуються діалогом із деталями. Меню Fetch містить Fetch All / Fetch More; Clone дозволяє явно обмежити глибину історії.
+- Перший Push створює same-named remote-гілку й tracking після успіху; помилки показуються діалогом із деталями. Меню Fetch містить Fetch All / Fetch More; Fetch More вибирає додаткові remote-гілки для цього й майбутніх Fetch. **Remote → Set Depth…** змінює глибину або завантажує повну історію. Clone дозволяє явно обмежити початкову глибину.
+- **Local → Recover Saved Staging…** порівнює backup після Undo з поточним Index та відновлює вибрані записи. Інше staging, робочі файли й історія зберігаються.
 - Локальні коміти, недоступні з відомих remote refs, позначені помаранчевим у графі; дві тонкі overview-смуги diff показують зміни та дозволяють переходити між ними.
 - Git Flow через [git-flow-next](https://git-flow.sh/): Full і Light, власні префікси, вибір remote, start/finish/update/publish/track, продовження або скасування після конфлікту.
 - Налаштування toolbar: склад команд, порядок перетягуванням, розділювачі, текст під іконками та відновлення стандартного набору.
@@ -51,9 +52,9 @@
 
 ## Пакет для Ubuntu
 
-Пакет **Alpha 1** (`0.2.0-alpha.1`, Ubuntu revision 6) розташований у `build/packages/git-manager_0.2.0~alpha.1-6_amd64.deb`. Поточна збірка призначена для **Ubuntu 26.04, amd64**. Відкрийте пакет у системному встановлювачі, після встановлення повністю перезапустіть **Git Manager**. Пакет оновлює попередні preview-збірки й початкову Alpha 1. Залежності Qt встановлюються пакетним менеджером; git-flow-next уже включений у пакет. Сумісність цього бінарника зі старішими Ubuntu не заявляється.
+Пакет **Alpha 1** (`0.2.0-alpha.1`, Ubuntu revision 7) розташований у `build/packages/git-manager_0.2.0~alpha.1-7_amd64.deb`. Поточна збірка призначена для **Ubuntu 26.04, amd64**. Відкрийте пакет у системному встановлювачі, після встановлення повністю перезапустіть **Git Manager**. Пакет оновлює попередні preview-збірки й початкову Alpha 1. Залежності Qt встановлюються пакетним менеджером; git-flow-next уже включений у пакет. Сумісність цього бінарника зі старішими Ubuntu не заявляється.
 
-Revision 6 додає Local Reset/Move/Rename/LF/CRLF, shallow Clone, overview diff, message після Undo, створення гілки першим Push та діалоги помилок, tracking-позначки й кольори локальних комітів. Dropdown перенесено з Pull на Fetch; legacy Show Tree View видалено. Доробки попередніх revision збережені. Відтворення пакета: `bash scripts/dev.sh package '0.2.0~alpha.1-6'`.
+Revision 7 додає Delete from Index із native Undo/Redo, відновлення saved staging після Undo, Fetch More для додаткових гілок та окремий Set Depth. Git Flow recovery правильно показує наступний конфлікт і межі Abort під час багатокрокового finish. Доробки попередніх revision збережені. Відтворення пакета: `bash scripts/dev.sh package '0.2.0~alpha.1-7'`.
 
 Пакет уже надає команду `git-manager`. Необов’язковий короткий псевдонім, стандартно `gm`, налаштовується одним рядком у **Edit → Options → General → Command line**. **Apply** створює shortcut і зберігає вибір; саме введення тексту нічого не встановлює. Сторінка Plugins залишається у конфігурації.
 

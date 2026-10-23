@@ -1,6 +1,19 @@
-# Хендоф — 2026-10-22
+# Хендоф — 2026-10-23
 
-Користувач попросив завершити поточні функціональні зміни, зібрати пакет і поступово стати на паузу. Загальна ціль не завершена: користувач ще має особисто перевірити та схвалити реалізацію. Нові напрями перед паузою не починати; B020 іконки відкладено за останньою вказівкою.
+Гол відновлений користувачем 2026-10-23, статус active. Попередня revision 6 завершена й доставлена перед паузою; реалізація ще не отримала особистого схвалення користувача. Пріоритет після відновлення — функціональні прогалини, B020 іконки лишаються останніми.
+
+Етап B022–B025 реалізовано й перевірено. Залишок 0.3 у parity-документі зберігається повністю; ціль active, особисте схвалення користувача ще відсутнє.
+
+## Revision 7 — поточний завершений етап
+
+- `9e636380`: phase-aware Flow recovery та чесний partial Abort. GitFlowSequentialRecovery — 6 pass (4 release/hotfix × Continue/Abort-second) із pinned engine 2.1.0, reopen UI, durable finish options, exact base/topic/tag refs/content та unchanged remote.
+- `d9928556`: Delete from Index draft → Save Index, presence-aware native Undo/Redo. IndexEditorDeletion — 12 pass: tracked/added/unborn/split/linked, deletion vs empty file, стороннє staging/flags, Working bytes, stale/lock, Cancel/reload, empty/nonempty/absent UndoRedo.
+- `e5107ecb`: Local Recover Saved Staging…, additional branch Fetch More, окремий Set Depth. UndoIndexRecovery — 17 pass + final UI3; RemoteHistory local8 + real transport3. Recovery відновлює explicit paths, не повний index без вибору; backup retained, HEAD/refs/Working unchanged. Nested symbolic branch target явно відхиляється.
+- Final build application і targets успішні. Журнали `/tmp/git-manager-revision7-{build-ready,remaining-build,history-final-build}.log`; перший build-ready завершив app/new recovery/index/Flow, але зупинився на відсутньому Config include у RemoteHistory test. Include виправлено до remaining/final builds. Початкові native compile fixes: bundled disconnect API має callbacks argument; const captured Remote потребує окремого wrapper copy.
+- Test logs: `/tmp/git-manager-revision7-{index-deletion,undo-recovery,recovery-ui-final,flow-sequential,remote-history-final,depth-transport-final,workspace,remote-actions}.log`. Workspace5 (native IndexEditor, Main/History, Local selection) і RemoteActions11 (обидва Sync orders/merge policy, stop-on-error та pinned dropdown) пройшли. Повний CTest не повторювався.
+- Actual depth test виявив, що named libgit2 fetch оновлює custom passive configured destination навіть із явним canonical refspec. Виправлено transient anonymous remote без passive mappings; normal Fetch лишився штатним. Перевірено depth2→5→3→complete, незмінність локальної review гілки/custom config, символічний destination guard, close-active-query. Added insteadOf case звіряє raw URL під config lock, resolved URL використовується лише для transport identity.
+- Переглянуті screenshots `build/verification/revision7/`: Main/History, Index Editor, Recover Saved Staging, Fetch More, Set Depth, second-conflict release/hotfix recovery. Виправлено clipped Restore Selected Staging та stale Nothing selected status; повторено лише відповідний UI slot.
+- Revision 7 пакет зібрано й перевірено: launcher/runtime/licenses/git-flow-next 2.1.0, справжній чотирисекундний запуск, apt simulation upgrade **6→7**. Журнали `/tmp/git-manager-alpha1-revision7-{package,verification}.log`. Файл і готові сценарії надано користувачеві; жодного push не виконувалося. Іконки B020 не змінювалися. Нові функціональні залишки не підміняти косметичним B020; ціль 0.3 ще не оголошувати досягнутою.
 
 ## Фіналізація revision 6
 
@@ -40,9 +53,9 @@
 
 ## Пакет для користувача
 
-Останній готовий пакет: [**Git Manager Alpha 1, revision 6** — `git-manager_0.2.0~alpha.1-6_amd64.deb`](../build/packages/git-manager_0.2.0~alpha.1-6_amd64.deb), Ubuntu 26.04 amd64. Містить desktop launcher та git-flow-next 2.1.0. Після встановлення повністю перезапустити застосунок.
+Останній готовий пакет: [**Git Manager Alpha 1, revision 7** — `git-manager_0.2.0~alpha.1-7_amd64.deb`](../build/packages/git-manager_0.2.0~alpha.1-7_amd64.deb), Ubuntu 26.04 amd64. Містить desktop launcher та git-flow-next 2.1.0. Після встановлення повністю перезапустити застосунок.
 
-SHA-256: `c1a8bf217b5aa5afd9ec950659aa9a9690a828a9a158c16adf322545998fc317`.
+SHA-256: `8da08791748b03fc2ccd1b2ad3806a60f0c09a82f93cf14035f1e2dbf49f5d80`.
 
 Артефакти `build/` і локальні журнали не зберігаються в Git. `.16` не створювався: після `.15` користувач замовив Alpha 1.
 

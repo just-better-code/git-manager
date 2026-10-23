@@ -165,3 +165,28 @@
 
 - Пряма вказівка користувача: прибрати команду Show Tree View та пов'язаний старий режим перегляду. Це View/Toggle Tree View і альтернативний single-tree renderer RepoView, не єдине дерево навігації branches/remotes/tags.
 - Статус: завершено в `cf7b40a9`: команда/hotkey/toolbar ID, renderer mode та TreeWidget/ColumnView видалені. Старий toolbar ID очищується; основний DoubleTree, history path filter і навігація гілок збережені. Цільовий Workspace — 20 pass решти сценаріїв; окремий Commit dialog після виправлення obsolete provider-row assertion — 3 pass. Push UI після очищення — 5 pass. Main/History screenshots переглянуті. Журнали `/tmp/git-manager-revision6-final-{workspace,commit-dialog,push-ui}.log`.
+
+## B022 — Видалення запису з Index Editor
+
+- Функціональний залишок parity: явне Delete from Index створює чернетку відсутнього entry; лише Save Index записує staged deletion. Порожній staged файл і відсутній запис мають різну семантику.
+- Working draft/save незалежні; transfers/manual edit відновлюють entry. Наявність entry має брати участь у native Undo/Redo, включно з порожнім файлом. Cancel/reload/lock/stale не втрачають drafts; стороннє staging й working bytes зберігаються.
+- Статус: завершено в `d9928556`. IndexEditorDeletion — 12 pass (`/tmp/git-manager-revision7-index-deletion.log`), exact tracked/added/unborn/split/linked semantics, stale/lock guards, zero-byte vs deletion, native Undo/Redo і незалежні Working drafts. Review presence edge виправлено container undo tokens до перевірок.
+
+## B023 — Відновлення saved staging після Undo
+
+- Функціональний залишок parity: Local → Recover Saved Staging… показує backup поточного worktree, порівнює його з поточним Index і відновлює тільки явно вибрані записи.
+- Старий backup містить повний pre-Undo index, а не тільки staged-only paths: UI має пояснювати це. Відновлення не записує Working/HEAD/refs, зберігає інше новіше staging та сам backup; підтримує видалення й standalone backup після split index.
+- Статус: завершено в `e5107ecb`. UndoIndexRecovery — 17 pass, після виправлення selected count/ширини кнопки final UI slot — 3 pass (`/tmp/git-manager-revision7-{undo-recovery,recovery-ui-final}.log`). Exact selected/index/Working/refs/backup, новіше стороннє staging/flags, split/linked, deletions, stale/lock/missing/corrupt/missingblob/DF collision/nested-symref guard, Cancel/Restore перевірені. Screenshot переглянутий.
+
+## B024 — Fetch More для гілок та окремий Set Depth
+
+- Звірка з [первинною документацією SmartGit](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Repository/Managing-Remotes) виявила помилку попередньої інтерпретації: Fetch More вибирає додаткові remote branches (плюс optional unshallow), Set Depth окремо керує absolute depth. Старий Fetch More показував лише depth і не працював для повного narrow clone.
+- Fetch More має read-only advertisement/Cancel, явний вибір heads, canonical remote-tracking destinations і додавання обраних mappings до майбутніх Fetch лише після успіху. Existing fetch configuration зберігається; remote URL і ordered mappings повторно звіряються під config lock.
+- History operations не повинні рухати локальні гілки через custom configured destinations: вони використовують canonical mappings джерел refs/heads. Set Depth дозволяє deepen/shorten або unshallow. Fetch dropdown лишається з двома пунктами, як прямо просив користувач; Set Depth — у Remote і configurable toolbar.
+- Статус: завершено в `e5107ecb`. RemoteHistory — 8 pass локальних сценаріїв і 3 actual loopback transport (`/tmp/git-manager-revision7-{remote-history-final,depth-transport-final}.log`). Read-only Cancel, вибір додаткової гілки, future Fetch, insteadOf, stale URL/mappings/configlock, failed network/symbolic destination, 2→5→3→complete, custom local destination invariants і close-active-query перевірені. Native passive updates виправлено transient remote, не лише зміною refspec labels. Screenshots Fetch More/Set Depth переглянуті.
+
+## B025 — Послідовні конфлікти Git Flow finish
+
+- Native git-flow-next 2.1.0 probe відтворив finish release/hotfix: перший conflict topic→production, другий production→development. Другий journal має currentStep=update_children/currentChildBranch; старий UI показував topic→production та обіцяв повний pre-operation rollback.
+- Recovery source/target/strategy має походити з поточної фази journal. Abort другого кроку скасовує unfinished child update, зберігаючи вже завершені production merge/tag; UI має чесно це пояснювати. Durable options і локальні no-push/no-fetch guards лишаються чинними.
+- Статус: завершено в `9e636380`. GitFlowSequentialRecovery — 6 pass без skips (`/tmp/git-manager-revision7-flow-sequential.log`): 4 release/hotfix × Continue/Abort-second, reopen UI/engine, durable flags, exact refs/content/tag і unchanged remote. Native probe та C++/UI перевірки пройшли; screenshots переглянуті.
