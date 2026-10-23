@@ -10,6 +10,7 @@
 #include <QSaveFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
 
 namespace git {
 GitFlow::GitFlow(const QString &workdir, QObject *parent)
@@ -319,6 +320,7 @@ GitFlow::Recovery GitFlow::recovery() const {
   state.topic = object.value("branchType").toString();
   state.parent = object.value("parentBranch").toString();
   state.strategy = object.value("mergeStrategy").toString();
+  state.currentStep = object.value("currentStep").toString();
   if ((state.action != "finish" && state.action != "update") ||
       !QStringList{"feature", "release", "hotfix", "bugfix", "support"}.contains(state.topic)) {
     state.error = tr("The pending Git Flow operation is not supported by this version.");
@@ -337,6 +339,22 @@ GitFlow::Recovery GitFlow::recovery() const {
     return state;
   }
   state.name = state.branch.mid(prefix.size());
+  state.source = state.action == "update" ? state.parent : state.branch;
+  state.target = state.action == "update" ? state.branch : state.parent;
+  if (state.action == "finish" && state.currentStep == "update_children") {
+    state.source = state.parent;
+    state.target = object.value("currentChildBranch").toString();
+    if (state.target.isEmpty()) {
+      state.error = tr("The pending Git Flow base-branch update has no target branch in its journal.");
+      return state;
+    }
+    state.strategy = object.value("childStrategies").toObject().value(state.target).toString(state.strategy);
+    state.completedBranches << state.parent;
+    for (const auto &branch : object.value("updatedBranches").toArray()) {
+      const auto name = branch.toString();
+      if (!name.isEmpty() && !state.completedBranches.contains(name)) state.completedBranches << name;
+    }
+  }
   state.active = true;
   QFile saved(gitPath("git-manager/flow-recovery.json"));
   if (saved.open(QIODevice::ReadOnly)) {

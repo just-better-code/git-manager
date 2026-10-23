@@ -46,6 +46,8 @@ public:
   struct Recovery {
     bool active = false;
     QString action, topic, branch, name, parent, strategy, error;
+    QString currentStep, source, target;
+    QStringList completedBranches;
     Options options;
     bool savedOptions = false;
   };
