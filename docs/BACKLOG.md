@@ -222,6 +222,7 @@
 - Split має підтримати root без синтетичного зайвого коміту, reopen/Abort, збереження не пов'язаних bytes та явні Continue Anyway / Put Changes Into Index. Перевірки — тільки temp repositories.
 - Статус: core-сценарії завершено; межі Step наведені нижче.
 - Результат: core реалізовано в `89a9109d`, InteractiveRebase 24 pass без skips; HistoryActions 8, NativeHistoryRoutes 5. Author normal/empty/date, root/ordinary/linked Split, missing parts/Restore, interrupted preparation, Abort, Continue Anyway, native conflicts і Step перевірені. Step зберігає reviewed Reword/Squash/Fixup і явно відмовляє для цих наступних груп; загальна підтримка Step для них лишається відкритою. Виправлено успадкований date cutoff пошуку коміту, fixture лишилась із немонотонними датами. Увійшло до перевіреного пакета revision 9.
+- Продовження R10: Step виконує Pick/Reword та Squash/Fixup groups із переглянутими messages, не губить Edit/Split/Author checkpoints; native conflicts/reopen, Amend і реальні post-rewrite mappings перевірені. InteractiveRebase **32 pass**, нуль skips (`/tmp/git-manager-revision10-rebase-final-detailed.log`). Review виявив duplicate break після dirty refusal: pending checkpoint тепер валідовується й використовується повторно; новий regression перевіряє одну паузу та exact final tree. Merge topology/custom exec та advanced autosquash/coalesce лишаються поза реалізацією.
 
 ## B030 — Subtree у навігації й графі
 
