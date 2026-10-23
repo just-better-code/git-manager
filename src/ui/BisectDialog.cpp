@@ -7,6 +7,7 @@
 #include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -41,6 +42,11 @@ BisectDialog::BisectDialog(const git::Repository &repo, QWidget *parent)
   mError->setTextFormat(Qt::PlainText); mError->setWordWrap(true); layout->addWidget(mError);
   mLog = new QPlainTextEdit(this); mLog->setObjectName("BisectLog");
   mLog->setReadOnly(true); layout->addWidget(mLog, 1);
+  mRunControls = new QWidget(this); auto command = new QVBoxLayout(mRunControls); command->setContentsMargins(0, 0, 0, 0);
+  mProgram = new QLineEdit(mRunControls); mProgram->setObjectName("BisectRunProgram"); mProgram->setPlaceholderText(tr("Test executable, for example /usr/bin/make"));
+  mArguments = new QPlainTextEdit(mRunControls); mArguments->setObjectName("BisectRunArguments"); mArguments->setMaximumHeight(70);
+  mArguments->setPlaceholderText(tr("One argument per line; passed literally. To use shell syntax, explicitly choose sh and arguments -c and your script."));
+  command->addWidget(mProgram); command->addWidget(mArguments); layout->addWidget(mRunControls);
   auto actions = new QHBoxLayout;
   auto button = [&](const QString &text, const char *name) {
     auto value = new QPushButton(text, this); value->setObjectName(name);
@@ -51,6 +57,9 @@ BisectDialog::BisectDialog(const git::Repository &repo, QWidget *parent)
   mBadButton = button(tr("Mark Bad"), "BisectMarkBad");
   mSkip = button(tr("Skip"), "BisectSkip");
   mRetry = button(tr("Retry Checkout"), "BisectRetryCheckout");
+  mTry = button(tr("Try Selected Commit"), "BisectTryCommit");
+  mRun = button(tr("Run Tests…"), "BisectRun");
+  mStop = button(tr("Stop Tests"), "BisectStopRun");
   layout->addLayout(actions);
   auto buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
   mReset = buttons->addButton(tr("Reset / Return to Original…"), QDialogButtonBox::ActionRole);
@@ -66,6 +75,10 @@ BisectDialog::BisectDialog(const git::Repository &repo, QWidget *parent)
   connect(mBadButton, &QPushButton::clicked, this, [this] { act(git::BisectWorkflow::Bad); });
   connect(mSkip, &QPushButton::clicked, this, [this] { act(git::BisectWorkflow::Skip); });
   connect(mRetry, &QPushButton::clicked, this, [this] { act(git::BisectWorkflow::RetryCheckout); });
+  connect(mTry, &QPushButton::clicked, this, &BisectDialog::tryCommit);
+  connect(mRun, &QPushButton::clicked, this, &BisectDialog::runTests);
+  connect(mStop, &QPushButton::clicked, this, &BisectDialog::stopTests);
+  connect(mProgram, &QLineEdit::textChanged, this, &BisectDialog::update);
   connect(mReload, &QPushButton::clicked, this, &BisectDialog::reload);
   connect(mReset, &QPushButton::clicked, this, [this] {
     auto confirm = new QMessageBox(QMessageBox::Question, tr("Leave Bisect?"),
@@ -85,11 +98,13 @@ BisectDialog::BisectDialog(const git::Repository &repo, QWidget *parent)
   reload();
 }
 BisectDialog::~BisectDialog() {
+  if (mStopRequest) mStopRequest->store(true);
+  if (mRunner && mRunning) mRunner->waitForFinished();
   for (auto child : findChildren<QObject *>()) disconnect(child, nullptr, this, nullptr);
 }
 void BisectDialog::update() {
   const bool active = mSnapshot.active;
-  mPicker->setVisible(!active); mChooseGood->setVisible(!active); mChooseBad->setVisible(!active);
+  mPicker->setVisible(true); mChooseGood->setVisible(!active); mChooseBad->setVisible(!active);
   mBounds->setVisible(!active);
   mBounds->setText(tr("Good: %1\nBad: %2").arg(mGood.isEmpty() ? tr("choose a commit") : mGood.left(12), mBad.left(12)));
   const bool writable = !mBusy && mSnapshot.blockReason.isEmpty() && !mSnapshot.fingerprint.isEmpty();
@@ -101,7 +116,12 @@ void BisectDialog::update() {
   mGoodButton->setText(tr("Mark %1").arg(mSnapshot.goodTerm));
   mBadButton->setText(tr("Mark %1").arg(mSnapshot.badTerm));
   for (auto button : {mGoodButton, mBadButton, mSkip}) { button->setVisible(active); button->setEnabled(candidate); }
-  mRetry->setVisible(active && mSnapshot.checkoutNeeded); mRetry->setEnabled(writable && mSnapshot.checkoutNeeded);
+  mRetry->setText(mSnapshot.tryingCommit ? tr("Return to Native Candidate") : tr("Retry Checkout"));
+  mRetry->setVisible(active && (mSnapshot.checkoutNeeded || mSnapshot.tryingCommit)); mRetry->setEnabled(writable && (mSnapshot.checkoutNeeded || mSnapshot.tryingCommit));
+  mTry->setVisible(active); mTry->setEnabled(writable && active && mPicker->target().isValid());
+  mRunControls->setVisible(active); mRunControls->setEnabled(!mBusy);
+  mRun->setVisible(active); mRun->setEnabled(candidate && !mSnapshot.tryingCommit && !mProgram->text().trimmed().isEmpty());
+  mStop->setVisible(mRunning); mStop->setEnabled(mRunning && mStopRequest && !mStopRequest->load());
   mReset->setEnabled(writable && active && mSnapshot.resetReason.isEmpty());
   mReset->setToolTip(mSnapshot.resetReason);
   mReload->setEnabled(!mBusy);
@@ -113,6 +133,7 @@ void BisectDialog::update() {
       .arg(mSnapshot.badTerm, mSnapshot.possibleBad.join('\n'));
   else text = tr("Test native candidate: %1\nOriginal: %2\nMarked %3: %4; skipped: %5")
       .arg(mSnapshot.candidate, mSnapshot.original, mSnapshot.goodTerm).arg(mSnapshot.good.size()).arg(mSnapshot.skipped.size());
+  if (active && mSnapshot.tryingCommit) text += '\n' + tr("Trying selected commit %1. Mark buttons classify this tested commit; the native candidate remains %2.").arg(mSnapshot.testingCommit, mSnapshot.candidate);
   if (active && mSnapshot.checkoutNeeded)
     text += '\n' + tr("Actual HEAD is %1. Retry Checkout before testing or marking the candidate.").arg(mSnapshot.head);
   if (!mSnapshot.blockReason.isEmpty()) text += '\n' + mSnapshot.blockReason;
@@ -125,7 +146,7 @@ void BisectDialog::choose(bool good) {
   (good ? mGood : mBad) = selected.id().toString(); update();
 }
 void BisectDialog::apply(const git::BisectResult &result) {
-  mBusy = false;
+  mBusy = mRunning = false;
   if (!result.snapshot.workdir.isEmpty()) mSnapshot = result.snapshot;
   mError->setText(result.error + (result.attempted && !result.ok()
       ? '\n' + tr("The command may have changed the native session. The displayed state has been reloaded; use Reload if Git is still running.") : QString()));
@@ -165,5 +186,44 @@ void BisectDialog::act(git::BisectWorkflow::Action action) {
   connect(worker, &QFutureWatcherBase::finished, this, [this, worker] { const auto result = worker->result(); worker->deleteLater(); apply(result); });
   worker->setFuture(QtConcurrent::run([snapshot, action] { return git::BisectWorkflow::act(snapshot, action); }));
 }
-void BisectDialog::reject() { if (!mBusy) QDialog::reject(); }
-void BisectDialog::closeEvent(QCloseEvent *event) { if (mBusy) event->ignore(); else QDialog::closeEvent(event); }
+void BisectDialog::tryCommit() {
+  if (!mTry->isEnabled()) return;
+  const auto snapshot = mSnapshot; const auto target = mPicker->target().id().toString();
+  mBusy = true; update(); mState->setText(tr("Checking out the selected commit for testing…"));
+  auto worker = new QFutureWatcher<git::BisectResult>(this);
+  connect(worker, &QFutureWatcherBase::finished, this, [this, worker] { const auto result = worker->result(); worker->deleteLater(); apply(result); });
+  worker->setFuture(QtConcurrent::run([snapshot, target] { return git::BisectWorkflow::tryCommit(snapshot, target); }));
+}
+void BisectDialog::runTests() {
+  if (!mRun->isEnabled()) return;
+  const auto snapshot = mSnapshot; const auto program = mProgram->text();
+  const auto text = mArguments->toPlainText(); const auto arguments = text.isEmpty() ? QStringList() : text.split('\n');
+  QString review = tr("Working directory: %1\nExecutable: %2\n").arg(mWorkdir, program);
+  for (int index = 0; index < arguments.size(); ++index) review += tr("Argument %1: %2\n").arg(index + 1).arg(arguments[index]);
+  review += tr("\nRun this command for each candidate? Exit 0 marks Good, 125 skips, and other codes 1–127 mark Bad. "
+      "126/127 are verified on a known Good commit first. Failed starts, crashes, codes ≥128, changed working files and Stop end testing without marking that test. "
+      "The native session remains active until you explicitly leave Bisect.");
+  auto confirm = new QMessageBox(QMessageBox::Question, tr("Run Bisect Tests?"), review, QMessageBox::Cancel, this);
+  confirm->setObjectName("BisectRunConfirmation"); confirm->setAttribute(Qt::WA_DeleteOnClose); confirm->setTextFormat(Qt::PlainText);
+  confirm->setDefaultButton(QMessageBox::Cancel);
+  auto run = confirm->addButton(tr("Run Tests"), QMessageBox::AcceptRole); run->setObjectName("ConfirmBisectRun");
+  mBusy = true; update();
+  connect(confirm, &QMessageBox::finished, this, [this, confirm, run, snapshot, program, arguments] {
+    if (confirm->clickedButton() != run) { mBusy = false; update(); return; }
+    mRunning = true; mStopRequest = std::make_shared<std::atomic_bool>(false); const auto stop = mStopRequest;
+    mRunner = new QFutureWatcher<git::BisectResult>(this); update();
+    mState->setText(tr("Running reviewed test command… Stop Tests retains the native bisect session."));
+    connect(mRunner, &QFutureWatcherBase::finished, this, [this] {
+      const auto result = mRunner->result(); mRunner->deleteLater(); mRunner = nullptr; apply(result);
+    });
+    mRunner->setFuture(QtConcurrent::run([snapshot, program, arguments, stop] { return git::BisectWorkflow::run(snapshot, program, arguments, stop); }));
+  });
+  confirm->open();
+}
+void BisectDialog::stopTests() {
+  if (!mRunning || !mStopRequest) return;
+  mStopRequest->store(true); mStop->setEnabled(false);
+  mState->setText(tr("Stopping the test process and its children. The native bisect session will remain available."));
+}
+void BisectDialog::reject() { if (mRunning) stopTests(); else if (!mBusy) QDialog::reject(); }
+void BisectDialog::closeEvent(QCloseEvent *event) { if (mBusy) { if (mRunning) stopTests(); event->ignore(); } else QDialog::closeEvent(event); }
