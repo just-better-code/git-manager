@@ -4,6 +4,7 @@ add_library(
   Badge.cpp
   BlameEditor.cpp
   BlameMargin.cpp
+  BisectDialog.cpp
   CommitList.cpp
   CommitGraphPicker.cpp
   CommitToolBar.cpp
@@ -31,6 +32,7 @@ add_library(
   HotkeyManager.cpp
   IndexCompleter.cpp
   IndexEditorDialog.cpp
+  InteractiveRebaseDialog.cpp
   Location.cpp
   MainWindow.cpp
   MenuBar.cpp
@@ -51,6 +53,7 @@ add_library(
   StateAction.cpp
   StatePushButton.cpp
   SpellChecker.cpp
+  SubtreeDialog.cpp
   TabBar.cpp
   TabWidget.cpp
   TemplateButton.cpp

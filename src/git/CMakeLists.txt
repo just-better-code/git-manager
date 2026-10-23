@@ -2,6 +2,7 @@ add_library(
   git
   AnnotatedCommit.cpp
   Blame.cpp
+  BisectWorkflow.cpp
   Blob.cpp
   Branch.cpp
   Command.cpp
@@ -16,6 +17,7 @@ add_library(
   Id.cpp
   Index.cpp
   IndexEditorState.cpp
+  InteractiveRebase.cpp
   Object.cpp
   Patch.cpp
   Rebase.cpp
@@ -28,6 +30,7 @@ add_library(
   SelectiveStash.cpp
   Signature.cpp
   Submodule.cpp
+  SubtreeWorkflow.cpp
   Tag.cpp
   TagRef.cpp
   Tree.cpp

@@ -976,6 +976,9 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
       {"stashSelection", "archive"}, {"renameStash", "tag"},
       {"refresh", "refresh-cw"}, {"merge", "git-merge"},
       {"rebase", "git-compare-arrows"}, {"gitFlow", "git-branch"},
+      {"interactiveRebase", "git-compare-arrows"}, {"bisect", "git-branch"},
+      {"subtreeAdd", "git-branch"}, {"subtreePull", "cloud-download"},
+      {"subtreeSplit", "git-branch"}, {"subtreePush", "cloud-upload"},
       {"checkout", "git-pull-request-arrow"}, {"newBranch", "git-branch"},
       {"perspective", "git-commit-vertical"}, {"search", "search"},
       {"output", "terminal"}};
