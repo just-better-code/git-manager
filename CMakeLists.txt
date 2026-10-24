@@ -8,10 +8,10 @@ set(GITTYUP_EXECUTABLE_NAME "git-manager")
 set(GITTYUP_IDENTIFIER "io.github.justbettercode.GitManager")
 set(GITTYUP_ORGANIZATION_DOMAIN "just-better-code.github.io")
 set(GITTYUP_VERSION_MAJOR 0)
-set(GITTYUP_VERSION_MINOR 2)
+set(GITTYUP_VERSION_MINOR 9)
 set(GITTYUP_VERSION_PATCH 0)
 set(GITTYUP_VERSION
-    "${GITTYUP_VERSION_MAJOR}.${GITTYUP_VERSION_MINOR}.${GITTYUP_VERSION_PATCH}-alpha.1"
+    "${GITTYUP_VERSION_MAJOR}.${GITTYUP_VERSION_MINOR}.${GITTYUP_VERSION_PATCH}"
 )
 
 string(TIMESTAMP CURR_YEAR "%Y")
@@ -33,7 +33,7 @@ set(DEV_BUILD
 if(DEV_BUILD)
   set(BUILD_DESCRIPTION " (development build: ${DEV_BUILD})")
 else()
-  set(BUILD_DESCRIPTION " (Alpha 1)")
+  set(BUILD_DESCRIPTION "")
 endif()
 
 # Generate build date.
