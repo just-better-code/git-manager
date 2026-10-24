@@ -4,7 +4,7 @@
 
 Роботу відновлено за прямою вказівкою користувача. Пріоритет B036–B044, після них — Ubuntu `.deb`. Другорядних сценаріїв не починати. Повна ціль **0.3** активна й не схвалена користувачем. Попередня пауза більше не діє.
 
-- Git Flow primary прямо показує Start Feature / Integrate configured parent / Finish Feature. Реальні натискання Full/Light виконують інтеграцію й finish. Окремі Start/Integrate/Finish/Configure форми за новими референсами, Advanced згорнутий. Після screenshot QA прибирається успадкована висота прихованих configuration pages; Finish має три radio.
+- Git Flow primary прямо показує Start Feature / Integrate configured parent / Finish Feature. Реальні натискання Full/Light виконують інтеграцію й finish. Окремі Start/Integrate/Finish/Configure форми за новими референсами, Advanced згорнутий. Після screenshot QA прибрано успадковану висоту прихованих configuration pages, збережено достатню ширину input; Finish має три radio.
 - Explicit Fetch приносить remote parent commits через protected fast-forward; divergence/checked-out parent/stale state зупиняють операцію. Delete Remote виконується після local finish із exact-OID lease, без tag push. Failure має durable cleanup recovery, Retry/Keep Remote; Continue не повторює Fetch.
 - Discard — конфігурована toolbar-кнопка зі штатною HEAD-семантикою selected index + Working після підтвердження. Paths захоплюються до діалогу, інші staged/Working/untracked bytes лишаються.
 - ПКМ dropdown відкриває те саме меню; standalone Flow/Fetch/Sync/Apply actions без dropdown, іконки та persistence. Qt Flow menu треба читати через defaultAction()->menu(); дублювання explicit button menu ламало primary label, виправлено.
@@ -24,7 +24,9 @@
 
 ### Доставка
 
-Останній доставлений пакет поки **revision 10**: `build/packages/git-manager_0.2.0~alpha.1-10_amd64.deb`. Revision 11 ще не пакувався. Далі: остаточні Flow screenshots → logical commit → configure для actual build hash → package `0.2.0~alpha.1-11` → verify-package з реальним запуском та apt upgrade 10→11 → одразу надати файл користувачеві. Push не виконувати.
+Етап зафіксовано в **`67dcbe1c`**, після configure з actual hash зібрано **`build/packages/git-manager_0.2.0~alpha.1-11_amd64.deb`**, Ubuntu 26.04 amd64. `verify-package` пройшов: launcher/licenses/runtime libraries, git-flow-next 2.1.0, реальний запуск 4 секунди та apt simulation **10→11**. Новий README і власний changelog підтверджені всередині архіву, plugin/mergetools assets відсутні. Логи `/tmp/git-manager-r11-{configure,package,package-verified}.log`; SHA256 `0d1c5e1ba4548e4f3a0085738f23fa21e5fc095eaea1684dc3820002e9bcd9aa`. Файл наданий користувачеві одразу після верифікації. Жодного push не виконувалося.
+
+Тепер потрібна особиста перевірка користувачем перед схваленням. Нових другорядних сценаріїв не починати. Загальна ціль залишається active, не complete і не paused.
 
 ### Раніше завершені частини R11
 
