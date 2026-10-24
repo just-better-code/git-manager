@@ -1,12 +1,10 @@
-# Git Manager — Alpha 1
+# Git Manager 0.9.0
 
 Реалізація Git Manager на основі Gittyup повністю згенерована Codex.
 
 Персональний Git-клієнт для Linux на C++17 і Qt 6. Розвиваємо його під сценарії SmartGit: кілька репозиторіїв, постійне дерево гілок, файли, граф комітів, порівняння змін і Git Flow в одному робочому просторі.
 
-Цільовий реліз поточного етапу розвитку — **0.3**. Alpha-пакети — проміжні збірки для перевірки; завершення потребує особистого схвалення користувачем.
-
-Поточний етап — **Alpha 1 revision 12**: зауваження до щоденного Git Flow та інтерфейсу. Реалізований набір і цільові перевірки записані у [docs/HANDOFF.md](docs/HANDOFF.md). Повна ціль 0.3 та особисте схвалення залишаються відкритими.
+Результат етапу **0.9.0** схвалений користувачем. Незавершені напрями з [беклогу](docs/BACKLOG.md) перенесені до наступних цілей; це не заява про повний паритет зі SmartGit. Фактичні перевірки й доставка описані у [docs/HANDOFF.md](docs/HANDOFF.md).
 
 Основа — [Gittyup](https://github.com/Murmele/Gittyup), коміт `0115d943a8692fee20642060659ddc668904bcd9`, який продовжує GitAhead. Авторство й ліцензія MIT збережені в [LICENSE.md](LICENSE.md). Це власна доробка для особистого використання. Продуктовий референс — SmartGit; його код і ресурси не використовуються.
 
@@ -68,19 +66,21 @@
 
 ## Пакет для Ubuntu
 
-Пакет **Alpha 1** (`0.2.0-alpha.1`, Ubuntu revision 12) розташований у `build/packages/git-manager_0.2.0~alpha.1-12_amd64.deb`. Поточна збірка призначена для **Ubuntu 26.04, amd64**. Відкрийте пакет у системному встановлювачі, після встановлення повністю перезапустіть **Git Manager**. Пакет оновлює попередні preview-збірки й початкову Alpha 1. Залежності Qt встановлюються пакетним менеджером; git-flow-next уже включений у пакет. Сумісність цього бінарника зі старішими Ubuntu не заявляється.
+Пакет **0.9.0** розташований у `build/packages/git-manager_0.9.0_amd64.deb`. Збірка призначена для **Ubuntu 26.04, amd64**. Відкрийте пакет у системному встановлювачі, після встановлення повністю перезапустіть **Git Manager**. Пакет оновлює попередні preview/Alpha-збірки. Залежності Qt встановлюються пакетним менеджером; git-flow-next уже включений у пакет. Сумісність цього бінарника зі старішими Ubuntu не заявляється.
 
-Revision 11 містить контекстний Git Flow із компактними формами, Discard, меню toolbar через ПКМ, inline Files filters, стабільні Options та власний About. Plugins і External Diff/Merge видалені. Відтворення пакета: `bash scripts/dev.sh package '0.2.0~alpha.1-12'`.
+Реліз містить контекстний Git Flow із компактними формами, Discard, меню toolbar через ПКМ, inline Files filters, стабільні Options та власний About. Plugins і External Diff/Merge видалені. Відтворення пакета: `bash scripts/dev.sh package`.
 
-Revision 12 виправляє Finish → Create merge commit: типовий режим створює merge-коміт навіть за можливого fast-forward та зберігає введене повідомлення. Явні Advanced fast-forward choices залишаються доступними.
+Finish → Create merge commit створює merge-коміт навіть за можливого fast-forward та зберігає введене повідомлення. Явні Advanced fast-forward choices залишаються доступними.
 
 Пакет уже надає команду `git-manager`. Необов’язковий короткий псевдонім, стандартно `gm`, налаштовується одним рядком у **Edit → Options → General → Command line**. **Apply** створює shortcut і зберігає вибір; саме введення тексту нічого не встановлює.
 
-Для формування пакета після збирання: `bash scripts/dev.sh package`. Скрипт використовує `dpkg-shlibdeps`, перевіряє ABI-залежності й додає desktop launcher, іконки та ліцензії. Це версія для особистого огляду; повний паритет зі SmartGit і схвалення користувачем ще очікуються.
+Для формування пакета після збирання: `bash scripts/dev.sh package`. Скрипт використовує `dpkg-shlibdeps`, перевіряє ABI-залежності й додає desktop launcher, іконки та ліцензії. Подальший розвиток відстежується окремо в беклозі.
 
 Перевірка готового пакета без встановлення: `bash scripts/dev.sh verify-package build/packages/<package>.deb`. Вона перевіряє вміст, залежності, ярлик та ізольований запуск, потім виконує симуляцію apt.
 
 ## Збирання під Linux
+
+GitHub Actions у [Git Manager workflow](https://github.com/just-better-code/git-manager/actions/workflows/build.yml) запускається на push, pull request і вручну. Ubuntu 26.04 job готує прямі підмодулі та pinned Git Flow engine, збирає застосунок і цільові Git/UI перевірки, формує `.deb` і перевіряє його запуск. Пакет, SHA-256, результати тестів і скриншоти доступні в **Artifacts** запуску. Теги `v*` мають відповідати версії CMake; workflow не створює Releases і не публікує Pages автоматично.
 
 Потрібні Git, CMake >= 3.19, компілятор C++17, Python 3 і Qt >= 6.4. Для Debian/Ubuntu:
 
@@ -109,15 +109,15 @@ build/release/git-manager /path/to/repository
 
 ## Git Flow
 
-Відкрийте **Branch → Git Flow → Manage Workflow** або кнопку **Git Flow**.
+Відкрийте **Branch → Git Flow** або контекстну кнопку **Start Feature / Integrate / Finish Feature**.
 
-1. На вкладці **Configuration** виберіть Full або Simplified (Light). Light має одну основну гілку та feature; Full також має develop, release, hotfix і support. Задайте назви гілок, префікси й remote: вони зберігаються локально для репозиторію.
-2. На вкладці **Branch operations** створіть гілку через `start`. Поле **Start from** дозволяє вибрати локальну гілку, тег або ввести коміт; порожнє поле використовує базу з конфігурації. Support можна почати від старого release-тега, незалежно від новіших комітів у main.
-3. Зробіть коміти й завершіть feature/release/hotfix через `finish`. Доступні strategy з успадкуванням конфігурації, merge/rebase/squash та збереження локальної гілки. **Advanced** додає fast-forward, створення/підписання/власну назву тега, окремі tag/merge/squash/update messages, preserve merges, keep worktree і skip hooks. Support лишається окремою maintenance-гілкою — без Finish, як у меню референсу.
-4. **Integrate parent branch** додає зміни базової гілки до topic. Позначка **Force rebase** примусово вибирає rebase; без неї діє стратегія репозиторію.
+1. У **Configure Git Flow** виберіть Full або Light. Light має одну основну гілку та feature; Full також має develop, release, hotfix і support. Задайте назви гілок, префікси й remote: вони зберігаються локально для репозиторію.
+2. **Start Feature** відкриває окремий діалог імені та бази. **Start from** дозволяє вибрати гілку, тег або ввести коміт; **Advanced** керує Fetch. Support можна почати від старого release-тега.
+3. **Finish** пропонує Create merge commit, Squash або Rebase, повідомлення та видалення локальної/віддаленої гілки. **Advanced** додає fast-forward, створення/підписання/назву тега, повідомлення та інші engine options. Support — довготривала maintenance-гілка без Finish.
+4. **Integrate** додає зміни базової гілки до topic через явний вибір Merge/Rebase. Fetch отримує віддалені коміти й оновлює локальну базу лише fast-forward; розходження гілок потребує окремої інтеграції.
 5. При конфлікті закрийте діалог, розв'яжіть і stage файли, потім знову відкрийте Git Flow. Блок **Pending Git Flow operation** визначає операцію та гілку з журналу й пропонує **Continue** / **Abort**, зокрема після detached HEAD під час rebase. До її завершення інші Flow-операції та зміна конфігурації недоступні.
 
-Finish і його Continue працюють локально без автоматичного push чи видалення віддаленої гілки. Повідомлення тега та вибір збереження локальної гілки відновлюються після закриття діалогу або застосунку. Для операції, початої поза Git Manager, без збережених параметрів гілка після Continue лишається локально. Публікація — окрема команда `publish`. Вивід engine доступний у діалозі; після операції репозиторій оновлюється.
+Finish і Continue не роблять автоматичного Push. Явне **Delete remote branch** виконується після успішного local finish із перевіркою remote OID; невдале видалення має окремі Retry/Keep Remote. Повідомлення й finish options відновлюються після reopen. Публікація — окрема команда Publish. Вивід engine доступний у діалозі; після операції репозиторій оновлюється.
 
 ## Клавіатура
 

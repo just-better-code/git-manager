@@ -1,5 +1,13 @@
 # Хендоф — 2026-10-24
 
+## Фіналізація 0.9.0 — схвалення користувача та CI
+
+Користувач схвалив реалізацію й переніс залишок беклогу до наступних цілей. Остання умова до закриття — справний GitHub workflow. Фінальна версія **0.9.0**, попередня 0.3 відкликана. Нових функцій із беклогу не починати.
+
+Upstream workflow використовував master/Gittyup tags, старі binary names/artifacts, recursive submodules, сторонні Flatpak/Pages/release jobs і не готував наш engine. Замінено на Linux CI для push/PR/manual, read-only token, direct submodules, system dependencies, pinned git-flow-next, app+core tests, перевірений `.deb` artifact та reports/screenshots. Automatic publishing вилучено. Actionlint пройшов; справжній GitHub run і фінальний пакет ще очікуються.
+
+GitHub CLI налаштований користувачем у keyring; перевірений vendor binary — `build/tools/ci-validation/gh_2.103.2_linux_amd64/bin/gh`. Доступ до private repo та SSH підтверджені. Старий run `40067657349` cancelled із Flatpak/Formatting failure; новий workflow перевіряється push поточної feature-гілки. Не зливати main й не створювати release/tag автоматично.
+
 ## R12 — Finish: Create merge commit
 
 Після доставки R11 проведено вузький аудит чинного Git Flow. Припущення про ігнорування Advanced message відкинуто: поля вже синхронізовані. Фактично відтворено, що видиме Create merge commit із configured FF робить fast-forward, отже не створює коміту й не використовує введене повідомлення. UI Strategy default тепер передає `--no-ff` для Merge. Explicit Advanced FF choices та backend Configured semantics не змінені.

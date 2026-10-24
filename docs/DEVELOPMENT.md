@@ -1,5 +1,13 @@
 # Розробка Git Manager
 
+## GitHub Actions
+
+`.github/workflows/build.yml` належить Git Manager, runner — `ubuntu-26.04`. Checkout має direct submodules (`submodules: true`, без recursive OpenSSL fixtures) і не зберігає credentials. CI готує system Qt/OpenSSL/libssh2/Git та pinned engine, збирає `gittyup` і test targets. Запускаються десять core suites через CTest і чотири Workspace slots; це не повний upstream suite з зовнішніми GitHub fixtures. Обов'язкові engine preparation і `--no-tests=error` захищають від порожнього набору перевірок.
+
+Після tests створюється `.deb` і проходить `scripts/dev.sh verify-package`: engine, launcher, залежності, фактичний запуск та apt simulation. Пакет/SHA256/Version.txt завантажуються лише після успіху; reports/screenshots — також при failure. Token має `contents: read`. Upstream releases/Pages/Flatpak/AppImage/Windows/macOS jobs прибрані: вони не є перевіреними каналами доставки цього Linux-форка.
+
+Checkout/upload-artifact зафіксовані SHA офіційних v6 releases. `actionlint 1.7.12` перевіряє YAML/expressions; `.github/actionlint.yaml` додає офіційну hosted label Ubuntu 26.04, відсутню в його каталозі. Це не змінює тип runner у GitHub.
+
 ## Команди
 
 `scripts/dev.sh` виконує configure/build/test/run. Типово використовується `build/release`; `BUILD_JOBS` задає паралельність, типово 2. Перед тестами збирається `check_build`: звичайний target `all` не гарантує наявність усіх тестових executable.

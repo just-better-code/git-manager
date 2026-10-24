@@ -1,6 +1,6 @@
 # Git Manager — changes
 
-## Current development toward 0.3
+## 0.9.0
 
 - Main and History workspaces with shared repository and branch navigation.
 - Compact file controls, side-by-side comparison, partial staging and Index Editor.
@@ -12,6 +12,6 @@
 - Interactive history editing, Bisect and subtree workflows.
 - Hide View and a separate Output window with Attach Output.
 
-These are development builds. The current goal remains open until the requested workflows and personal review are complete.
+The user accepted this development milestone. Remaining backlog items belong to future goals.
 
 Git Manager is based on Gittyup and GitAhead. Their contributors and third-party licenses are listed in Acknowledgments.
