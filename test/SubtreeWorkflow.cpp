@@ -1,7 +1,13 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
 #include "git/SubtreeWorkflow.h"
+#include "git/Config.h"
 #include "ui/SubtreeDialog.h"
+#include "ui/MainWindow.h"
+#include "ui/RepoView.h"
+#include "git/Branch.h"
+#include <QAction>
+#include <QScopeGuard>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCryptographicHash>
@@ -54,6 +60,80 @@ class TestSubtreeWorkflow : public QObject {
     QByteArray config() { return read(main->dir().filePath("config")); }
   };
 private slots:
+  void genericIntegrationReviewsAndCompletesNativePending_data() {
+    QTest::addColumn<QString>("mode");
+    for (const auto &mode : {"full merge commit", "squash-import merge commit", "cherry conflict commit", "cherry conflict abort"})
+      QTest::newRow(mode) << QString(mode);
+  }
+  void genericIntegrationReviewsAndCompletesNativePending() {
+    QFETCH(QString, mode); Fixture f; const bool cherry = mode.startsWith("cherry");
+    auto o = f.add(mode.startsWith("squash")); o.localBranch.clear();
+    auto result = Workflow::inspect(f.root, o); QVERIFY2(result.ok(), qPrintable(result.error));
+    result = Workflow::execute(result.snapshot); QVERIFY2(result.ok(), qPrintable(result.error + result.output));
+    const auto file = QDir(f.root).filePath(o.prefix + "/lib.txt");
+    if (cherry) { write(file, "local conflicting edit\n"); commit(f.root, "Local conflict side"); }
+    write(QDir(f.upstream).filePath("lib.txt"), "remote integration\n"); git(f.upstream, {"add", "lib.txt"});
+    git(f.upstream, {"-c", "commit.gpgsign=false", "commit", "-m", "Library source message", "--author", "Library Source <source@example.invalid>", "--date", "2001-02-03T04:05:06+02:00"});
+    git(f.upstream, {"push", f.bare, "main"}); git(f.root, {"fetch", "library"});
+    f.main->appConfig().setValue("autofetch.enable", false); f.main->appConfig().setValue("autopush.enable", true);
+    const auto source = QString::fromLatin1(git(f.upstream, {"rev-parse", "HEAD"}));
+    const auto head = git(f.root, {"rev-parse", "HEAD"}), index = f.index(), remote = git(f.bare, {"show-ref"}), outside = read(QDir(f.root).filePath("app.txt"));
+    QPointer<MainWindow> window = new MainWindow(f.main); window->show();
+    const auto close = qScopeGuard([&] { if (window) { window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); } });
+    QVERIFY(QTest::qWaitForWindowExposed(window)); auto view = window->currentView(); Test::refresh(view, false);
+    QSignalSpy transfers(view, &RepoView::remoteOperationFinished); int completed = 0;
+    if (cherry) view->cherryPick(f.main->lookupCommit(source));
+    else view->merge(RepoView::MergeFlags(RepoView::Merge) | RepoView::NoFastForward | RepoView::NoCommit,
+        f.main->lookupRef("refs/remotes/library/main"), {}, nullptr, [&] { ++completed; });
+    QTRY_VERIFY_WITH_TIMEOUT(view->findChild<SubtreeDialog *>(), 15000);
+    QPointer<SubtreeDialog> dialog = view->findChild<SubtreeDialog *>();
+    auto run = dialog->findChild<QPushButton *>("RunSubtree"); QTRY_VERIFY_WITH_TIMEOUT(run->isEnabled(), 15000);
+    const auto screenshots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!screenshots.isEmpty()) {
+      QDir().mkpath(screenshots);
+      const auto name = QString(mode).replace(' ', '-');
+      QVERIFY(dialog->grab().save(QDir(screenshots).filePath("subtree-" + name + ".png")));
+    }
+    QCOMPARE(dialog->findChild<QComboBox *>("SubtreePrefix")->currentText(), o.prefix);
+    QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head); QCOMPARE(f.index(), index);
+    run->click(); QTRY_VERIFY_WITH_TIMEOUT(dialog->findChild<QMessageBox *>("ConfirmSubtreeOperation"), 15000);
+    dialog->findChild<QMessageBox *>("ConfirmSubtreeOperation")->reject(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head); QCOMPARE(f.index(), index); QCOMPARE(git(f.bare, {"show-ref"}), remote);
+    run->click(); QTRY_VERIFY_WITH_TIMEOUT(dialog->findChild<QPushButton *>("ConfirmRunSubtree"), 15000);
+    QSignalSpy integration(dialog, &SubtreeDialog::integrationFinished);
+    dialog->findChild<QPushButton *>("ConfirmRunSubtree")->click();
+    QTRY_COMPARE_WITH_TIMEOUT(integration.size(), 1, 15000);
+    QCOMPARE(integration.first()[0].toBool(), !cherry); QVERIFY(integration.first()[1].toBool());
+    auto pending = Workflow::pending(f.root); QVERIFY2(pending.active, qPrintable(pending.error));
+    QVERIFY(view->hasSubtreeIntegrationPending()); QCOMPARE(completed, 0);
+    dialog->reject(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); QVERIFY(!dialog);
+    if (mode.endsWith("abort")) {
+      auto abort = window->findChild<QAction *>("command.abortMerge"); QVERIFY(abort && abort->isEnabled()); abort->trigger();
+      QTRY_VERIFY_WITH_TIMEOUT(!view->hasSubtreeIntegrationPending(), 15000);
+      QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head); QCOMPARE(read(file), QByteArray("local conflicting edit\n"));
+      QVERIFY(git(f.root, {"diff", "--cached", "--name-only"}).isEmpty());
+    } else {
+      if (cherry) {
+        auto cached = f.main->index(); QVERIFY(cached.reload()); QVERIFY(cached.hasConflicts());
+        write(file, "resolved subtree\n"); git(f.root, {"add", "--", o.prefix + "/lib.txt"});
+        QVERIFY(git(f.root, {"ls-files", "--unmerged"}).isEmpty());
+        QVERIFY(cached.hasConflicts());
+      }
+      const bool cachedConflicts = f.main->index().hasConflicts();
+      QVERIFY2(view->commit(QStringLiteral("Reviewed subtree integration")),
+          qPrintable(QString("Commit failed; cached conflicts before completion: %1; native error: %2")
+              .arg(cachedConflicts).arg(git::Repository::lastError())));
+      QVERIFY(!view->hasSubtreeIntegrationPending());
+      const auto parents = git(f.root, {"rev-list", "--parents", "-n1", "HEAD"}).split(' '); QCOMPARE(parents.size(), cherry ? 2 : 3);
+      if (!cherry) QCOMPARE(git(f.root, {"rev-parse", "HEAD^2"}), pending.mergeTarget.toLatin1());
+      else QCOMPARE(git(f.root, {"show", "-s", "--format=%an <%ae>%n%aI", "HEAD"}), git(f.upstream, {"show", "-s", "--format=%an <%ae>%n%aI", "HEAD"}));
+      QCOMPARE(read(file), cherry ? QByteArray("resolved subtree\n") : QByteArray("remote integration\n"));
+      QCOMPARE(git(f.root, {"show", "HEAD:" + o.prefix + "/lib.txt"}),
+          cherry ? QByteArray("resolved subtree") : QByteArray("remote integration"));
+    }
+    QTest::qWait(100); QCOMPARE(completed, 0); QCOMPARE(git(f.bare, {"show-ref"}), remote); QCOMPARE(read(QDir(f.root).filePath("app.txt")), outside);
+    for (const auto &event : transfers) QVERIFY(event[0].toString() != "push");
+  }
   void fullAndSquashRoundTrip_data() {
     QTest::addColumn<bool>("squash"); QTest::newRow("full history split-index") << false; QTest::newRow("squash") << true;
   }

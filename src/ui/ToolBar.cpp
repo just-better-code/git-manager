@@ -49,7 +49,7 @@
 namespace {
 
 QStringList defaultCommands() {
-  return {"pull", "fetch", "sync", "push", "separator", "commit", "separator", "stage", "unstage",
+  return {"pull", "fetch", "sync", "push", "separator", "commit", "separator", "stage", "unstage", "discard",
           "separator", "stash", "applyStash", "separator", "perspective", "gitFlow", "merge",
           "rebase", "spacer", "search"};
 }
@@ -118,6 +118,11 @@ public:
 
   QSize sizeHint() const override { return QSize(kButtonWidth, kButtonHeight); }
 };
+
+QMenu *dropdownMenu(QToolButton *button) {
+  if (button->menu()) return button->menu();
+  return button->defaultAction() ? button->defaultAction()->menu() : nullptr;
+}
 
 class SidebarButton : public Button {
 public:
@@ -667,8 +672,12 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   // Disable the built-in context menu.
   setContextMenuPolicy(Qt::CustomContextMenu);
   connect(this, &QWidget::customContextMenuRequested, this, [this](const QPoint &point) {
+    for (auto target = childAt(point); target && target != this; target = target->parentWidget())
+      if (auto button = qobject_cast<QToolButton *>(target); button && dropdownMenu(button)) {
+        dropdownMenu(button)->popup(mapToGlobal(point)); return;
+      }
     QMenu menu(this);
-    auto compact = menu.addAction(tr("Compact Mode"));
+    auto compact = menu.addAction(Icons::get("panels-top-left"), tr("Compact Mode"));
     compact->setObjectName("ToolbarCompactMode");
     compact->setCheckable(true);
     compact->setChecked(toolButtonStyle() == Qt::ToolButtonIconOnly);
@@ -678,7 +687,7 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
       QSettings().setValue("toolbar/textBelowIcons", !enabled);
     });
     menu.addSeparator();
-    auto configure = menu.addAction(tr("Configure Toolbar..."));
+    auto configure = menu.addAction(Icons::get("settings"), tr("Configure Toolbar..."));
     connect(configure, &QAction::triggered, this, &ToolBar::configureCommands);
     menu.exec(mapToGlobal(point));
   });
@@ -739,11 +748,11 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   QMenu *pullMenu = new QMenu(mPullButton);
   mPullButton->setMenu(pullMenu);
 
-  QAction *mergeAction = pullMenu->addAction(tr("Merge"));
+  QAction *mergeAction = pullMenu->addAction(Icons::get("command-merge"), tr("Merge"));
   connect(mergeAction, &QAction::triggered,
           [this] { currentView()->pull(RepoView::Merge); });
 
-  QAction *rebaseAction = pullMenu->addAction(tr("Rebase"));
+  QAction *rebaseAction = pullMenu->addAction(Icons::get("command-rebase"), tr("Rebase"));
   connect(rebaseAction, &QAction::triggered,
           [this] { currentView()->pull(RepoView::Rebase); });
 
@@ -801,6 +810,10 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   connect(mStageAction, &QAction::triggered, this, [this] { if (currentView()) currentView()->stageSelection(true); });
   mUnstageAction = addAction(tr("Unstage"));
   connect(mUnstageAction, &QAction::triggered, this, [this] { if (currentView()) currentView()->stageSelection(false); });
+  mDiscardAction = addAction(tr("Discard"));
+  mDiscardAction->setObjectName("command.discard");
+  mDiscardAction->setToolTip(tr("Discard staged and working changes in selected modified or deleted files. Other files and untracked files are kept."));
+  connect(mDiscardAction, &QAction::triggered, this, [this] { if (auto view = currentView()) view->discardSelection(); });
   mCommitAction = addAction(tr("Commit"));
   connect(mCommitAction, &QAction::triggered, this, [this] { if (currentView()) currentView()->commit(); });
   mFlowAction = addAction(tr("Git Flow"));
@@ -877,11 +890,11 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   QMenu *configMenu = new QMenu(configButton);
   configButton->setMenu(configMenu);
 
-  mRepoConfigAction = configMenu->addAction(tr("Repository settings"));
+  mRepoConfigAction = configMenu->addAction(Icons::get("settings"), tr("Repository settings"));
   connect(mRepoConfigAction, &QAction::triggered,
           [this] { currentView()->configureSettings(); });
 
-  QAction *appConfigAction = configMenu->addAction(tr("Application settings"));
+  QAction *appConfigAction = configMenu->addAction(Icons::get("settings"), tr("Application settings"));
   connect(appConfigAction, &QAction::triggered,
           [] { SettingsDialog::openSharedInstance(); });
 
@@ -946,7 +959,18 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   mCommands.insert("gitFlow", mFlowAction);
   mCommands.insert("stage", mStageAction);
   mCommands.insert("unstage", mUnstageAction);
+  mCommands.insert("discard", mDiscardAction);
   mCommands.insert("commit", mCommitAction);
+  createFlowCommands();
+  for (bool pushFirst : {true, false}) {
+    const auto id = pushFirst ? QString("syncPushThenPull") : QString("syncPullThenPush");
+    auto action = new QAction(Icons::get("refresh-cw"), pushFirst ? tr("Push, then Pull") : tr("Pull, then Push"), this);
+    connect(action, &QAction::triggered, this, [this, pushFirst] { if (auto view = currentView()) view->synchronize(pushFirst); });
+    mCommands.insert(id, action);
+  }
+  auto latestStash = new QAction(Icons::get("archive-restore"), tr("Apply Latest Stash"), this);
+  connect(latestStash, &QAction::triggered, this, [this] { RemoteActions::applyLatestStash(currentView()); });
+  mCommands.insert("applyLatestStash", latestStash);
   const RemoteActions::Provider provider = [this] { return currentView(); };
   mCommandMenus.insert("fetch", RemoteActions::fetchMenu(this, provider));
   mCommandMenus.insert("sync", RemoteActions::syncMenu(this, provider));
@@ -972,6 +996,7 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
       {"indexEditor", "git-compare-arrows"},
       {"reset", "git-commit-vertical"},
       {"unstage", "command-unstage"}, {"unstageAll", "command-unstage"},
+      {"discard", "refresh-cw"},
       {"stash", "archive"}, {"applyStash", "archive-restore"}, {"popStash", "archive-restore"},
       {"stashSelection", "archive"}, {"renameStash", "tag"},
       {"refresh", "refresh-cw"}, {"merge", "command-merge"},
@@ -982,14 +1007,14 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
       {"editCommitAuthor", "user"}, {"squashCommits", "git-merge"},
       {"subtreeAdd", "git-branch"}, {"subtreePull", "cloud-download"},
       {"subtreeSplit", "git-branch"}, {"subtreePush", "cloud-upload"},
-      {"checkout", "git-pull-request-arrow"}, {"newBranch", "git-branch"},
+      {"checkout", "arrow-right"}, {"newBranch", "git-branch"},
       {"perspective", "command-history"}, {"search", "search"},
       {"output", "terminal"}};
   for (auto it = mCommands.cbegin(); it != mCommands.cend(); ++it) {
     it.value()->setProperty("toolbarCommandId", it.key());
     if (it.value()->objectName().isEmpty()) it.value()->setObjectName("toolbar." + it.key());
     // Do not delegate to the desktop icon theme: it can mix colors and styles.
-    it.value()->setIcon(Icons::get(icons.value(it.key())));
+    if (icons.contains(it.key())) it.value()->setIcon(Icons::get(icons.value(it.key())));
   }
   QSettings settings;
   auto commands = settings.value("toolbar/commands", defaultCommands()).toStringList();
@@ -999,13 +1024,20 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   }
   if (settings.value("toolbar/configVersion", 0).toInt() < 3) {
     auto legacyDefaults = defaultCommands();
+    legacyDefaults.removeOne("discard");
     legacyDefaults.removeOne("fetch");
     legacyDefaults.replace(legacyDefaults.indexOf("sync"), "fetch");
     if (commands == legacyDefaults) commands = defaultCommands();
   }
   if (settings.value("toolbar/configVersion", 0).toInt() < 4) {
     auto previousDefaults = defaultCommands();
+    previousDefaults.removeOne("discard");
     previousDefaults.removeOne("fetch");
+    if (commands == previousDefaults) commands = defaultCommands();
+  }
+  if (settings.value("toolbar/configVersion", 0).toInt() < 5) {
+    auto previousDefaults = defaultCommands();
+    previousDefaults.removeOne("discard");
     if (commands == previousDefaults) commands = defaultCommands();
   }
   applyCommands(commands, settings.value("toolbar/textBelowIcons", true).toBool());
@@ -1043,10 +1075,8 @@ void ToolBar::applyCommands(const QStringList &ids, bool textBelowIcons) {
           button->setMenu(menu);
           button->setPopupMode(QToolButton::MenuButtonPopup);
         }
-      }
-      if (id == "gitFlow") {
-        if (auto button = qobject_cast<QToolButton *>(widgetForAction(mFlowAction)))
-          button->setPopupMode(QToolButton::MenuButtonPopup);
+        if (id == "gitFlow") button->setPopupMode(QToolButton::MenuButtonPopup);
+        if (dropdownMenu(button)) installDropdownContext(button);
       }
       mCommandIds << id;
     }
@@ -1057,7 +1087,7 @@ void ToolBar::applyCommands(const QStringList &ids, bool textBelowIcons) {
     mGeneratedActions << addWidget(space);
   }
   if (!mCommandIds.contains("search")) mSearchField->clear();
-  QSettings().setValue("toolbar/configVersion", 4);
+  QSettings().setValue("toolbar/configVersion", 5);
   QSettings().setValue("toolbar/commands", mCommandIds);
   QSettings().setValue("toolbar/textBelowIcons", textBelowIcons);
 }
@@ -1158,8 +1188,76 @@ void ToolBar::updateRepository() {
                           view->repo().workdir().path() == mFlowContext.workdir);
   mStageAction->setEnabled(view && view->isStageEnabled());
   mUnstageAction->setEnabled(view && view->isUnstageEnabled());
+  mDiscardAction->setEnabled(view && view->isDiscardSelectionEnabled());
   mCommitAction->setEnabled(view && view->isCommitEnabled());
+  for (const auto &id : {"syncPushThenPull", "syncPullThenPush"})
+    if (auto action = mCommands.value(id)) action->setEnabled(view && !view->repo().isBare());
+  if (auto action = mCommands.value("applyLatestStash"))
+    action->setEnabled(view && !view->repo().isBare() && view->repo().stashRef().isValid());
   requestFlowContext();
+}
+
+void ToolBar::installDropdownContext(QToolButton *button) {
+  if (button->property("dropdownContextInstalled").toBool()) return;
+  button->setProperty("dropdownContextInstalled", true);
+  button->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(button, &QWidget::customContextMenuRequested, button, [button](const QPoint &point) {
+    if (auto menu = dropdownMenu(button)) menu->popup(button->mapToGlobal(point));
+  });
+}
+
+void ToolBar::createFlowCommands() {
+  auto command = [this](const QString &id, const QString &title, const QString &operation, const QString &topic = {}) {
+    auto action = new QAction(Icons::flow(operation), title, this); action->setEnabled(false);
+    action->setProperty("toolbarLabel", title); action->setProperty("flowOperation", operation); action->setProperty("flowTopic", topic);
+    mCommands.insert(id, action); mFlowCommands.insert(id, action);
+    connect(action, &QAction::triggered, this, [this, action, operation, topic] {
+      auto view = currentView();
+      if (!action->isEnabled() || !view || view->repo().workdir().path() != mFlowContext.workdir) return;
+      const auto head = view->repo().head();
+      const auto branch = head.isValid() && head.isLocalBranch() ? head.name() : QString();
+      if (operation != "configure" && operation != "continue" && operation != "abort" && branch != mFlowContext.branch) {
+        requestFlowContext(); return;
+      }
+      auto dialog = new GitFlowDialog(view);
+      if (operation == "configure") dialog->selectConfiguration();
+      else if (operation == "continue" || operation == "abort") dialog->selectRecovery(operation == "abort");
+      else dialog->selectOperation(topic.isEmpty() ? mFlowContext.topic : topic, operation,
+          operation == "start" || operation == "track" ? QString() : mFlowContext.name);
+      dialog->open();
+    });
+  };
+  for (const auto &topic : {QString("feature"), QString("release"), QString("hotfix"), QString("bugfix"), QString("support")}) {
+    const auto name = topic == "feature" ? tr("Feature") : topic == "release" ? tr("Release")
+        : topic == "hotfix" ? tr("Hotfix") : topic == "bugfix" ? tr("Bugfix") : tr("Support");
+    const auto suffix = topic.left(1).toUpper() + topic.mid(1);
+    command("flowStart" + suffix, tr("Start %1").arg(name), "start", topic);
+    command("flowTrack" + suffix, tr("Track %1").arg(name), "track", topic);
+    if (topic != "support") command("flowFinish" + suffix, tr("Finish %1").arg(name), "finish", topic);
+  }
+  command("flowIntegrate", tr("Integrate Parent"), "update");
+  command("flowPublish", tr("Publish Current Git Flow Branch"), "publish");
+  command("flowContinue", tr("Continue Git Flow"), "continue");
+  command("flowAbort", tr("Abort Git Flow"), "abort");
+  command("flowConfigure", tr("Configure Git Flow"), "configure");
+}
+
+void ToolBar::updateFlowCommands(const git::GitFlowContext &context) {
+  const bool pending = context.recovery.active || !context.recovery.error.isEmpty();
+  const bool available = currentView() && !currentView()->repo().isBare() && context.workdir == currentView()->repo().workdir().path();
+  const bool operations = available && context.available && context.configuration.initialized && context.error.isEmpty() && !pending;
+  for (auto action : mFlowCommands) {
+    const auto operation = action->property("flowOperation").toString(), topic = action->property("flowTopic").toString();
+    bool enabled = false;
+    if (operation == "configure") enabled = available && !pending;
+    else if (operation == "continue" || operation == "abort") enabled = available && context.available && context.recovery.active && context.error.isEmpty();
+    else if (operation == "start" || operation == "track") enabled = operations && context.configuration.topics.contains(topic) && (operation != "track" || context.remoteAvailable);
+    else if (operation == "update") enabled = operations && context.canIntegrate;
+    else if (operation == "finish") enabled = operations && context.canFinish && context.topic == topic;
+    else if (operation == "publish") enabled = operations && !context.topic.isEmpty() && context.remoteAvailable;
+    action->setEnabled(enabled);
+  }
+  if (auto integrate = mFlowCommands.value("flowIntegrate")) integrate->setText(context.parent.isEmpty() ? tr("Integrate Parent") : tr("Integrate %1").arg(context.parent));
 }
 
 ToolBar::~ToolBar() {
@@ -1176,7 +1274,10 @@ void ToolBar::requestFlowContext() {
     mFlowWorkdir = workdir;
     mFlowContext = {};
     mFlowAction->setEnabled(false);
+    mFlowAction->setText(workdir.isEmpty() ? tr("Git Flow") : tr("Loading Git Flow…"));
+    mFlowAction->setProperty("flowPrimaryAction", QString("loading"));
     mFlowMenu->clear();
+    for (auto action : mFlowCommands) action->setEnabled(false);
   }
   ++mFlowGeneration;
   mFlowReadPending = !workdir.isEmpty();
@@ -1210,27 +1311,38 @@ void ToolBar::openFlowPrimary() {
 
 void ToolBar::applyFlowContext(const git::GitFlowContext &context) {
   mFlowContext = context;
+  updateFlowCommands(context);
   const bool pending = context.recovery.active || !context.recovery.error.isEmpty();
   const bool operations = context.available && context.configuration.initialized &&
                           context.error.isEmpty() && !pending;
-  QString hint, action;
+  const auto topicName = context.topic == "feature" ? tr("Feature")
+      : context.topic == "release" ? tr("Release") : context.topic == "hotfix" ? tr("Hotfix")
+      : context.topic == "support" ? tr("Support") : context.topic;
+  QString hint, action, title;
   switch (context.primary) {
   case git::GitFlowContext::Configure:
-    hint = tr("Configure this repository's Git Flow workflow."); action = "configure"; break;
+    hint = tr("Configure this repository's Git Flow workflow."); action = "configure"; title = tr("Configure Git Flow"); break;
   case git::GitFlowContext::Start:
-    hint = tr("Start a new Git Flow feature."); action = "start"; break;
+    hint = tr("Start a new Git Flow feature."); action = "start"; title = tr("Start Feature"); break;
   case git::GitFlowContext::Integrate:
     hint = tr("Integrate %1 into %2 (%3 parent commits to include).")
         .arg(context.parent, context.branch).arg(context.parentAhead);
-    action = "update"; break;
+    action = "update"; title = tr("Integrate %1").arg(context.parent); break;
   case git::GitFlowContext::Finish:
-    hint = tr("Finish Git Flow %1 %2.").arg(context.topic, context.name);
-    action = "finish"; break;
+    hint = context.topic == "feature" ? tr("Finish Feature %1 into %2.").arg(context.name, context.parent)
+                                     : tr("Finish Git Flow %1 %2.").arg(context.topic, context.name);
+    action = "finish"; title = tr("Finish %1").arg(topicName); break;
   case git::GitFlowContext::Recover:
-    hint = tr("Continue or abort the pending Git Flow operation."); action = "recovery"; break;
+    hint = tr("Continue or abort the pending Git Flow operation."); action = "recovery"; title = tr("Git Flow Recovery"); break;
   }
-  if (!context.error.isEmpty()) hint = context.error;
-  else if (!context.available) hint = tr("Git Flow engine is unavailable. Open configuration for details.");
+  if (!context.error.isEmpty()) {
+    hint = context.error;
+    if (context.primary != git::GitFlowContext::Recover) { title = tr("Configure Git Flow"); action = "configure"; }
+  } else if (!context.available) {
+    hint = tr("Git Flow engine is unavailable. Open configuration for details.");
+    title = tr("Configure Git Flow"); action = "configure";
+  }
+  mFlowAction->setText(title);
   mFlowAction->setToolTip(hint);
   mFlowAction->setIcon(Icons::flow(action));
   mFlowAction->setProperty("flowPrimaryAction", action);
@@ -1270,7 +1382,7 @@ void ToolBar::applyFlowContext(const git::GitFlowContext &context) {
       operation(tr("Integrate %1…").arg(context.parent), context.topic, "update", context.name,
                 operations && context.canIntegrate);
       if (context.topic != "support")
-        operation(tr("Finish %1…").arg(context.topic), context.topic, "finish", context.name,
+        operation(tr("Finish %1…").arg(topicName), context.topic, "finish", context.name,
                   operations && context.canFinish);
       operation(tr("Publish %1…").arg(context.topic), context.topic, "publish", context.name,
                 operations && context.remoteAvailable);
@@ -1312,6 +1424,8 @@ void ToolBar::updateHistory() {
   if (history) {
     history->updatePrevMenu(mPrevButton->menu());
     history->updateNextMenu(mNextButton->menu());
+    for (auto menu : {mPrevButton->menu(), mNextButton->menu()})
+      for (auto action : menu->actions()) if (!action->isSeparator() && action->icon().isNull()) action->setIcon(Icons::get("git-commit-horizontal"));
   }
 }
 

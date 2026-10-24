@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "RemoteActions.h"
 #include "RepoView.h"
+#include "Icons.h"
 #include <QMenu>
 #include <QActionGroup>
 #include <QPointer>
@@ -21,9 +22,9 @@ QMenu *fetchMenu(QWidget *parent, const Provider &provider) {
   QObject::connect(menu, &QMenu::aboutToShow, menu, [menu, provider] {
     menu->clear();
     QPointer<RepoView> view(provider());
-    auto all = menu->addAction(QObject::tr("Fetch All"), [view] { if (view) view->fetchAll(); });
+    auto all = menu->addAction(Icons::get("cloud-download"), QObject::tr("Fetch All"), [view] { if (view) view->fetchAll(); });
     all->setObjectName("remote.fetchAll");
-    auto more = menu->addAction(QObject::tr("Fetch More…"), [view] { if (view) view->promptToFetchMore(); });
+    auto more = menu->addAction(Icons::get("cloud-download"), QObject::tr("Fetch More…"), [view] { if (view) view->promptToFetchMore(); });
     more->setObjectName("remote.fetchMore");
     all->setEnabled(view && !view->repo().remotes().isEmpty());
     more->setEnabled(view && !view->repo().remotes().isEmpty());
@@ -38,7 +39,7 @@ QMenu *syncMenu(QWidget *parent, const Provider &provider) {
   auto group = new QActionGroup(menu);
   group->setExclusive(true);
   for (bool first : {true, false}) {
-    auto action = menu->addAction(first ? QObject::tr("Push, then Pull") : QObject::tr("Pull, then Push"));
+    auto action = menu->addAction(Icons::get("refresh-cw"), first ? QObject::tr("Push, then Pull") : QObject::tr("Pull, then Push"));
     action->setObjectName(first ? "sync.pushThenPull" : "sync.pullThenPush");
     action->setCheckable(true);
     action->setData(first);
@@ -63,13 +64,13 @@ QMenu *applyStashMenu(QWidget *parent, const Provider &provider) {
     const auto stashes = view->repo().stashes();
     for (int i = 0; i < stashes.size(); ++i) {
       const auto stash = stashes[i];
-      auto action = menu->addAction(QString("stash@{%1}: %2").arg(i).arg(stash.summary()), [view, stash] {
+      auto action = menu->addAction(Icons::get("archive-restore"), QString("stash@{%1}: %2").arg(i).arg(stash.summary()), [view, stash] {
         if (view) view->runStashAction(stash, RepoView::ApplyStash);
       });
       action->setData(stash.id().toString());
       action->setEnabled(!view->repo().isBare());
     }
-    if (stashes.isEmpty()) menu->addAction(QObject::tr("No stashes"))->setEnabled(false);
+    if (stashes.isEmpty()) menu->addAction(Icons::get("archive-restore"), QObject::tr("No stashes"))->setEnabled(false);
   });
   return menu;
 }

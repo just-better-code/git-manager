@@ -23,6 +23,7 @@ public:
 
 private:
   git::Config mConfig;
+  git::Config mChecks;
 };
 
 #endif

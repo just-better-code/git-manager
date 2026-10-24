@@ -1666,14 +1666,25 @@ private slots:
     Test::refresh(view, true);
     auto widget = view->findChild<DoubleTreeWidget *>();
     auto tree = view->findChild<TreeView *>("Unstaged");
+    auto filterTools = widget->findChild<QToolBar *>("FileFilterTools");
+    QVERIFY(filterTools); QCOMPARE(filterTools->actions().size(), 6);
+    for (auto action : filterTools->actions()) {
+      QVERIFY(action->isCheckable()); QVERIFY(!action->icon().isNull());
+      QVERIFY(!action->toolTip().isEmpty());
+    }
     auto locate = [tree](const QString &name) {
       return tree->model()->match(tree->model()->index(0, 0), Qt::EditRole, name,
                                   1, Qt::MatchFixedString | Qt::MatchRecursive).value(0);
     };
-    auto trigger = [window](const QString &key) {
-      auto action = window->findChild<QAction *>("files." + key);
-      if (!action) qFatal("Missing file filter action");
-      action->trigger();
+    auto trigger = [filterTools](const QString &key) {
+      for (auto action : filterTools->actions()) {
+        if (action->objectName() != "files." + key) continue;
+        auto button = qobject_cast<QToolButton *>(filterTools->widgetForAction(action));
+        if (!button || !button->isVisible()) qFatal("Missing visible file filter button");
+        QTest::mouseClick(button, Qt::LeftButton);
+        return;
+      }
+      qFatal("Missing file filter action");
     };
     QVERIFY(!locate("clean.txt").isValid());
     QVERIFY(locate("untracked.txt").isValid());

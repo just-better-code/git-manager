@@ -12,6 +12,7 @@
 #include "IndexCompleter.h"
 #include "MenuBar.h"
 #include "RepoView.h"
+#include "DetailView.h"
 #include "SearchField.h"
 #include "SideBar.h"
 #include "TabWidget.h"
@@ -21,6 +22,9 @@
 #include "git/Repository.h"
 #include "git/Config.h"
 #include "git/Submodule.h"
+#include "log/LogEntry.h"
+#include "log/LogView.h"
+#include "log/LogDelegate.h"
 #include "qmap.h"
 #include <QApplication>
 #include <QCloseEvent>
@@ -37,6 +41,12 @@
 #include <QLabel>
 #include <QFile>
 #include <QStatusBar>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <QTimer>
+#include <functional>
 #include "util/Debug.h"
 
 namespace {
@@ -52,6 +62,23 @@ const QString kSidebarKey = "sidebar";
 const QString kGeometryKey = "geometry";
 const QString kWindowsGroup = "windows";
 const QString kLastGeometryKey = "lastGeometry";
+
+QString outputWindowKey(RepoView *repo) {
+  return "outputWindows/" + QString::fromLatin1(QCryptographicHash::hash(
+      repo->repo().dir().absolutePath().toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+class DetachedOutputWindow : public QDialog {
+public:
+  using QDialog::QDialog;
+  std::function<void()> closing;
+protected:
+  void closeEvent(QCloseEvent *event) override {
+    QSettings().setValue("outputWindows/geometry", saveGeometry());
+    if (closing) closing();
+    QDialog::closeEvent(event);
+  }
+};
 
 class TabName {
 public:
@@ -189,8 +216,10 @@ MainWindow::MainWindow(const git::Repository &repo, QWidget *parent,
 
   setCentralWidget(splitter);
   connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *now) {
+    if (mClosing) return;
     if (now && now->window() == this)
       if (auto panel = focusedPanel()) mLastFocusedPanel = panel;
+    mMenuBar->updateWindow();
   });
 
   if (repo)
@@ -223,6 +252,18 @@ MainWindow::MainWindow(const git::Repository &repo, QWidget *parent,
   updateInterface();
 }
 
+MainWindow::~MainWindow() {
+  mClosing = true;
+  disconnect(qApp, nullptr, this, nullptr);
+  const auto outputs = mOutputWindows;
+  mOutputWindows.clear();
+  for (const auto &output : outputs) if (output.window) {
+    QSettings().setValue("outputWindows/geometry", output.window->saveGeometry());
+    disconnect(output.window, nullptr, this, nullptr);
+    delete output.window;
+  }
+}
+
 bool MainWindow::isSideBarVisible() const { return mIsSideBarVisible; }
 
 void MainWindow::setSideBarVisible(bool visible) {
@@ -253,7 +294,16 @@ void MainWindow::focusRepositories() {
 }
 
 void MainWindow::revealPanel(QWidget *panel) {
+  if (!panel) return;
+  if (auto repo = currentView()) {
+    auto key = QString("workspace/%1/hiddenPanels").arg(int(repo->workspaceLayout()));
+    auto hidden = QSettings().value(key).toStringList();
+    hidden.removeAll(panelId(panel));
+    QSettings().setValue(key, hidden);
+  }
+  panel->setProperty("workspacePanelHidden", false);
   for (QWidget *child = panel; child && child->parentWidget() != this; child = child->parentWidget()) {
+    child->show();
     auto parent = child->parentWidget();
     if (!parent) break;
     if (auto splitter = qobject_cast<QSplitter *>(parent)) {
@@ -267,6 +317,194 @@ void MainWindow::revealPanel(QWidget *panel) {
       }
     }
   }
+}
+
+QString MainWindow::panelId(QWidget *panel) const {
+  if (!panel) return {};
+  if (panel == findChild<QWidget *>("RepositoriesPanel")) return "repositories";
+  if (auto repo = currentView()) {
+    const QList<QPair<RepoView::WorkspacePanel, QString>> ids{
+        {RepoView::BranchesPanel, "branches"}, {RepoView::FilesPanel, "files"},
+        {RepoView::ChangesPanel, "changes"}, {RepoView::JournalPanel, "journal"},
+        {RepoView::OutputPanel, "output"}};
+    for (const auto &item : ids) if (repo->panelWidget(item.first) == panel) return item.second;
+  }
+  return {};
+}
+
+bool MainWindow::canHideView() const {
+  auto repo = currentView();
+  if (!repo || mClosing) return false;
+  auto panel = focusedPanel();
+  if (!panel || !panel->isVisibleTo(const_cast<MainWindow *>(this)) || panelId(panel).isEmpty()) return false;
+  int visible = 0;
+  QList<QWidget *> panels{findChild<QWidget *>("RepositoriesPanel")};
+  for (auto id : {RepoView::BranchesPanel, RepoView::FilesPanel, RepoView::ChangesPanel,
+                  RepoView::JournalPanel, RepoView::OutputPanel}) panels << repo->panelWidget(id);
+  for (auto item : panels)
+    if (item && item->isVisibleTo(const_cast<MainWindow *>(this)) && item->width() > 0 && item->height() > 0) ++visible;
+  return isPanelMaximized() || visible > 1;
+}
+
+void MainWindow::hideView() {
+  auto panel = QPointer<QWidget>(focusedPanel());
+  if (!canHideView()) return;
+  setPanelMaximized(false);
+  if (!canHideView()) return;
+  auto repo = currentView();
+  if (!repo || !panel) return;
+  auto key = QString("workspace/%1/hiddenPanels").arg(int(repo->workspaceLayout()));
+  auto hidden = QSettings().value(key).toStringList();
+  const auto id = panelId(panel);
+  if (!hidden.contains(id)) hidden << id;
+  QSettings().setValue(key, hidden);
+  panel->setProperty("workspacePanelHidden", true);
+  if (panel == repo->panelWidget(RepoView::OutputPanel)) repo->setLogVisible(false);
+  panel->hide();
+  syncHiddenPanelContainers();
+  mLastFocusedPanel.clear();
+  mMenuBar->updateWindow();
+}
+
+void MainWindow::restoreHiddenPanels(int layout) {
+  auto repo = currentView();
+  if (!repo) return;
+  const auto hidden = QSettings().value(QString("workspace/%1/hiddenPanels").arg(layout)).toStringList();
+  QList<QWidget *> panels{findChild<QWidget *>("RepositoriesPanel")};
+  for (auto id : {RepoView::BranchesPanel, RepoView::FilesPanel, RepoView::ChangesPanel,
+                  RepoView::JournalPanel, RepoView::OutputPanel}) panels << repo->panelWidget(id);
+  for (auto panel : panels) if (panel) {
+    const bool explicitlyHidden = hidden.contains(panelId(panel));
+    panel->setProperty("workspacePanelHidden", explicitlyHidden);
+    const bool output = panel == repo->panelWidget(RepoView::OutputPanel);
+    panel->setVisible(!explicitlyHidden && (!output || (repo->isLogVisible() && !isOutputDetached())));
+  }
+  if (repo->property("restoreAttachedOutput").toBool()) {
+    repo->setProperty("restoreAttachedOutput", false);
+    repo->setLogVisible(true);
+    revealPanel(repo->panelWidget(RepoView::OutputPanel));
+  }
+  syncHiddenPanelContainers();
+}
+
+void MainWindow::syncHiddenPanelContainers() {
+  if (isPanelMaximized() || mClosing) return;
+  auto repo = currentView();
+  if (!repo) return;
+  auto files = repo->panelWidget(RepoView::FilesPanel);
+  DetailView *details = nullptr;
+  for (auto ancestor = files ? files->parentWidget() : nullptr; ancestor && ancestor != repo; ancestor = ancestor->parentWidget())
+    if ((details = qobject_cast<DetailView *>(ancestor))) break;
+  if (!details) return;
+  auto metadata = details->findChild<QWidget *>("HistoricalCommitDetails");
+  const bool empty = files->property("workspacePanelHidden").toBool() && (!metadata || metadata->isHidden());
+  details->setVisible(!empty);
+  if (auto splitter = qobject_cast<QSplitter *>(details->parentWidget()); splitter && splitter != repo) {
+    bool visible = false;
+    for (int i = 0; i < splitter->count(); ++i) visible |= !splitter->widget(i)->isHidden();
+    splitter->setVisible(visible);
+  }
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
+  if (!mClosing && (event->type() == QEvent::ShowToParent || event->type() == QEvent::HideToParent) &&
+      watched->objectName() == "HistoricalCommitDetails") {
+    const QPointer<RepoView> owner = RepoView::parentView(qobject_cast<QWidget *>(watched));
+    QTimer::singleShot(0, this, [this, owner] {
+      if (owner && owner == currentView()) syncHiddenPanelContainers();
+    });
+  }
+  return QMainWindow::eventFilter(watched, event);
+}
+
+bool MainWindow::isOutputDetached() const {
+  for (const auto &output : mOutputWindows)
+    if (output.owner == currentView() && output.window && !output.window->property("attaching").toBool()) return true;
+  return false;
+}
+
+void MainWindow::showOutputWindow() {
+  auto repo = currentView();
+  if (!repo) return;
+  setPanelMaximized(false);
+  for (const auto &output : mOutputWindows) if (output.owner == repo && output.window && !output.window->property("attaching").toBool()) {
+    output.window->show(); output.window->raise(); output.window->activateWindow();
+    if (output.view) output.view->setFocus(Qt::ShortcutFocusReason);
+    return;
+  }
+  auto source = qobject_cast<LogView *>(repo->panelWidget(RepoView::OutputPanel));
+  if (!source) return;
+  auto dialog = new DetachedOutputWindow(this, Qt::Window);
+  dialog->setObjectName("OutputWindow");
+  dialog->setWindowTitle(tr("Output — %1").arg(repo->repo().workdir().dirName()));
+  dialog->setAttribute(Qt::WA_DeleteOnClose);
+  dialog->resize(850, 350);
+  auto layout = new QVBoxLayout(dialog);
+  auto output = new LogView(new LogEntry, dialog);
+  output->setObjectName("DetachedOutputView");
+  auto unusedModel = output->model();
+  auto unusedSelection = output->selectionModel();
+  output->setModel(source->model());
+  delete unusedSelection;
+  delete unusedModel;
+  auto delegate = static_cast<LogDelegate *>(output->itemDelegate());
+  connect(source->model(), &QAbstractItemModel::dataChanged, output,
+      [delegate](const QModelIndex &index) { delegate->invalidateCache(index); });
+  connect(source->model(), &QAbstractItemModel::rowsInserted, output,
+      [output](const QModelIndex &parent, int, int last) { output->scrollTo(output->model()->index(last, 0, parent)); });
+  connect(output, &LogView::linkActivated, source, &LogView::linkActivated);
+  connect(output, &LogView::operationCanceled, source, &LogView::operationCanceled);
+  layout->addWidget(output);
+  auto buttons = new QDialogButtonBox(dialog);
+  auto attach = buttons->addButton(tr("Attach Output"), QDialogButtonBox::ActionRole);
+  attach->setObjectName("AttachOutput");
+  connect(attach, &QPushButton::clicked, dialog, &QWidget::close);
+  layout->addWidget(buttons);
+  const QPointer<RepoView> owner = repo;
+  const QPointer<LogView> embedded = source;
+  dialog->closing = [this, owner, embedded, dialog] {
+    if (mClosing || dialog->property("ownerClosing").toBool() || !owner || owner->property("closing").toBool()) return;
+    dialog->setProperty("attaching", true);
+    QSettings().setValue(outputWindowKey(owner) + "/detached", false);
+    const auto key = QString("workspace/%1/hiddenPanels").arg(int(owner->workspaceLayout()));
+    auto hidden = QSettings().value(key).toStringList(); hidden.removeAll("output"); QSettings().setValue(key, hidden);
+    if (embedded) {
+      embedded->setProperty("outputDetached", false);
+      embedded->setProperty("workspacePanelHidden", false);
+      embedded->show();
+    }
+    if (owner == currentView()) {
+      owner->setLogVisible(true);
+      revealPanel(embedded);
+    } else owner->setProperty("restoreAttachedOutput", true);
+  };
+  connect(repo, &QObject::destroyed, dialog, [dialog] {
+    dialog->setProperty("ownerClosing", true); dialog->close();
+  });
+  connect(dialog, &QObject::destroyed, this, [this, dialog] {
+    for (int i = mOutputWindows.size() - 1; i >= 0; --i)
+      if (!mOutputWindows[i].window || mOutputWindows[i].window == dialog) mOutputWindows.removeAt(i);
+    mMenuBar->updateWindow();
+  });
+  mOutputWindows << OutputWindow{repo, dialog, output};
+  source->setProperty("outputDetached", true);
+  repo->setLogVisible(false);
+  source->hide();
+  QSettings().setValue(outputWindowKey(repo) + "/detached", true);
+  dialog->restoreGeometry(QSettings().value("outputWindows/geometry").toByteArray());
+  dialog->show(); dialog->raise(); dialog->activateWindow(); output->setFocus(Qt::ShortcutFocusReason);
+  mMenuBar->updateWindow();
+}
+
+void MainWindow::attachOutput() {
+  for (const auto &output : mOutputWindows) if (output.owner == currentView() && output.window) {
+    output.window->close(); return;
+  }
+}
+
+void MainWindow::focusOutput() {
+  if (isOutputDetached()) showOutputWindow();
+  else if (auto repo = currentView()) repo->focusPanel(RepoView::OutputPanel);
 }
 
 QWidget *MainWindow::focusedPanel() const {
@@ -295,6 +533,7 @@ void MainWindow::setPanelMaximized(bool maximized) {
     mMaximizedPanel.clear();
     if (mRestoreFocus && mRestoreFocus->isVisibleTo(this)) mRestoreFocus->setFocus(Qt::ShortcutFocusReason);
     mRestoreFocus.clear();
+    syncHiddenPanelContainers();
   } else {
     auto panel = focusedPanel();
     if (!panel || !panel->isVisibleTo(this)) return;
@@ -353,12 +592,21 @@ void MainWindow::restoreNavigationState(int layout) {
     navigation->setSizes({420, 350});
   mIsSideBarVisible = outer->sizes().first() > 0;
   if (mIsSideBarVisible) mNavigationWidth = outer->sizes().first();
+  restoreHiddenPanels(layout);
+  if (currentView() && QSettings().value(outputWindowKey(currentView()) + "/detached", false).toBool() && !isOutputDetached()) {
+    const QPointer<RepoView> owner = currentView();
+    QTimer::singleShot(0, owner, [this, owner] {
+      if (owner && owner == currentView() && !mClosing) showOutputWindow();
+    });
+  }
 }
 
 void MainWindow::resetPerspective() {
   setPanelMaximized(false);
   QSettings().setValue(kSidebarKey, true);
   if (auto repo = currentView()) {
+    QSettings().remove(QString("workspace/%1/hiddenPanels").arg(int(repo->workspaceLayout())));
+    attachOutput();
     repo->resetWorkspaceLayout();
     auto key = QString("workspace/%1/").arg(int(repo->workspaceLayout()));
     QSettings().remove(key + "outerSplitter");
@@ -412,6 +660,7 @@ RepoView *MainWindow::addTab(const git::Repository &repo) {
   }
 
   RepoView *view = new RepoView(repo, this);
+  if (auto metadata = view->findChild<QWidget *>("HistoricalCommitDetails")) metadata->installEventFilter(this);
   mNavigationStack->addWidget(view->navigationWidget());
   mNavigationStack->setCurrentWidget(view->navigationWidget());
   connect(view, &RepoView::workspaceLayoutAboutToChange, this, [this, view] {

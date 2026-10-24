@@ -56,6 +56,115 @@ private slots:
     options.startPoint = "--force";
     QVERIFY(git::GitFlow::operationArguments("support", "start", "1.x", options).isEmpty());
   }
+  void explicitFetchMergeAndRemoteCleanup_data() { featureRoundTrip_data(); }
+  void explicitFetchMergeAndRemoteCleanup() {
+    if (git::GitFlow::version().isEmpty()) QSKIP("Run scripts/setup-git-flow.sh first");
+    QFETCH(bool, light); QTemporaryDir directory, remote, peer;
+    init(directory.path()); git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(directory.path(), {"remote", "add", "team", remote.path()});
+    git::GitFlow flow(directory.path());
+    QVERIFY(run(flow, git::GitFlow::initializeArguments(light, "main", "develop", {}), "team"));
+    const auto parent = light ? QString("main") : QString("develop");
+    git(directory.path(), {"push", "team", "--all"});
+    const auto base = git(directory.path(), {"rev-parse", parent});
+    git::GitFlow::Options options; options.startPoint = QString::fromLatin1(base); options.startFetch = git::GitFlow::Options::Disabled;
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "start", "review", options)));
+    QCOMPARE(git(directory.path(), {"rev-parse", "HEAD"}), base);
+    write(directory.path(), "feature.txt", "feature\n"); git(directory.path(), {"add", "."}); git(directory.path(), {"commit", "-m", "Feature"});
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "publish", "review", {})));
+    git(directory.path(), {"checkout", parent}); write(directory.path(), "parent.txt", "parent\n");
+    git(directory.path(), {"add", "."}); git(directory.path(), {"commit", "-m", "Parent"});
+    const auto parentId = git(directory.path(), {"rev-parse", "HEAD"});
+    git(directory.path(), {"push", "team", parent});
+    git(peer.path(), {"clone", "--branch", parent, remote.path(), "."});
+    git(peer.path(), {"config", "user.name", "Remote Parent"}); git(peer.path(), {"config", "user.email", "remote@example.invalid"});
+    write(peer.path(), "remote-parent.txt", "fetched remote parent\n"); git(peer.path(), {"add", "."});
+    git(peer.path(), {"-c", "commit.gpgsign=false", "commit", "-m", "Remote parent advance"}); git(peer.path(), {"push"});
+    const auto remoteAdvance = git(peer.path(), {"rev-parse", "HEAD"});
+    git(remote.path(), {"update-ref", "refs/heads/fetch-proof", QString::fromLatin1(base)});
+    git(directory.path(), {"checkout", "feature/review"});
+    git(directory.path(), {"config", "gitflow.branch.feature.downstreamstrategy", "rebase"});
+    options.updateFetch = git::GitFlow::Options::Enabled; options.updateStrategy = git::GitFlow::Options::MergeStrategy;
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "update", "review", options)));
+    QCOMPARE(git(directory.path(), {"rev-list", "--parents", "-n1", "HEAD"}).split(' ').size(), 3);
+    QCOMPARE(git(directory.path(), {"rev-parse", "refs/remotes/team/fetch-proof"}), base);
+    QCOMPARE(git(directory.path(), {"config", "gitflow.branch.feature.downstreamstrategy"}), QByteArray("rebase"));
+    QCOMPARE(git(directory.path(), {"show", "HEAD:parent.txt"}), QByteArray("parent"));
+    QCOMPARE(git(directory.path(), {"show", "HEAD:remote-parent.txt"}), QByteArray("fetched remote parent"));
+    QCOMPARE(git(directory.path(), {"rev-parse", parent}), remoteAdvance);
+    const auto remoteParent = git(remote.path(), {"rev-parse", parent});
+    options.keep = false; options.finishFetch = git::GitFlow::Options::Enabled; options.deleteRemote = true;
+    options.strategy = git::GitFlow::Options::MergeStrategy;
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "finish", "review", options)));
+    QVERIFY(git(remote.path(), {"for-each-ref", "refs/heads/feature/review"}).isEmpty());
+    QCOMPARE(git(remote.path(), {"rev-parse", parent}), remoteParent);
+    git(directory.path(), {"merge-base", "--is-ancestor", QString::fromLatin1(parentId), parent});
+    QCOMPARE(git(directory.path(), {"show", parent + ":feature.txt"}), QByteArray("feature"));
+    QVERIFY(!flow.recovery().active);
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "start", "offline", {})));
+    const auto before = git(directory.path(), {"rev-parse", "HEAD"});
+    git(directory.path(), {"push", "team", parent}); git(peer.path(), {"pull", "--ff-only"});
+    write(peer.path(), "remote-parent.txt", "second remote parent\n"); git(peer.path(), {"-c", "commit.gpgsign=false", "commit", "-am", "Remote advances again"}); git(peer.path(), {"push"});
+    QTemporaryDir linked; const auto linkedPath = linked.filePath("parent");
+    git(directory.path(), {"worktree", "add", linkedPath, parent});
+    const auto parentBeforeRefusal = git(directory.path(), {"rev-parse", parent});
+    const auto indexBeforeRefusal = git(directory.path(), {"ls-files", "--stage"});
+    QVERIFY(!run(flow, git::GitFlow::operationArguments("feature", "update", "offline", options)));
+    QCOMPARE(git(directory.path(), {"rev-parse", parent}), parentBeforeRefusal);
+    QCOMPARE(git(directory.path(), {"rev-parse", "HEAD"}), before); QCOMPARE(git(directory.path(), {"ls-files", "--stage"}), indexBeforeRefusal);
+    write(linkedPath, "local-only.txt", "local divergence\n"); git(linkedPath, {"add", "."}); git(linkedPath, {"commit", "-m", "Local divergence"});
+    const auto diverged = git(directory.path(), {"rev-parse", parent});
+    QVERIFY(!run(flow, git::GitFlow::operationArguments("feature", "update", "offline", options)));
+    QCOMPARE(git(directory.path(), {"rev-parse", parent}), diverged); QCOMPARE(git(directory.path(), {"rev-parse", "HEAD"}), before);
+    QCOMPARE(git(directory.path(), {"ls-files", "--stage"}), indexBeforeRefusal);
+    git(directory.path(), {"remote", "set-url", "team", remote.filePath("missing.git")});
+    QVERIFY(!run(flow, git::GitFlow::operationArguments("feature", "update", "offline", options)));
+    QCOMPARE(git(directory.path(), {"rev-parse", "HEAD"}), before);
+    QCOMPARE(flow.currentBranch(), QString("feature/offline")); QVERIFY(!flow.recovery().active);
+  }
+  void remoteCleanupSurvivesConflictWithoutDeletingChangedRemote_data() {
+    QTest::addColumn<bool>("abort"); QTest::addColumn<bool>("changedRemote");
+    QTest::newRow("continue removes original remote") << false << false;
+    QTest::newRow("continue with changed remote") << false << true;
+    QTest::newRow("abort keeps remote") << true << false;
+  }
+  void remoteCleanupSurvivesConflictWithoutDeletingChangedRemote() {
+    if (git::GitFlow::version().isEmpty()) QSKIP("Run scripts/setup-git-flow.sh first");
+    QFETCH(bool, abort); QFETCH(bool, changedRemote); QTemporaryDir directory, remote;
+    init(directory.path()); git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(directory.path(), {"remote", "add", "team", remote.path()}); git(directory.path(), {"push", "team", "main"});
+    git::GitFlow flow(directory.path()); QVERIFY(run(flow, git::GitFlow::initializeArguments(true, "main", "", {}), "team"));
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "start", "conflict", {})));
+    write(directory.path(), "file.txt", "feature\n"); git(directory.path(), {"commit", "-am", "Feature"});
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "publish", "conflict", {})));
+    const auto remoteBefore = git(remote.path(), {"rev-parse", "feature/conflict"});
+    git(directory.path(), {"checkout", "main"}); write(directory.path(), "file.txt", "parent\n"); git(directory.path(), {"commit", "-am", "Parent"});
+    const auto parentId = git(directory.path(), {"rev-parse", "HEAD"}); git(directory.path(), {"checkout", "feature/conflict"});
+    git::GitFlow::Options options; options.keep = false; options.deleteRemote = true;
+    QVERIFY(!run(flow, git::GitFlow::operationArguments("feature", "finish", "conflict", options)));
+    QCOMPARE(git(remote.path(), {"rev-parse", "feature/conflict"}), remoteBefore);
+    git::GitFlow reopened(directory.path()); QVERIFY(reopened.recovery().options.deleteRemote);
+    const auto args = reopened.recoveryArguments(abort);
+    if (!abort) for (const auto &flag : {"--no-push", "--no-pushtag", "--keepremote", "--no-fetch"}) QVERIFY(args.contains(flag));
+    if (abort) {
+      QVERIFY(run(reopened, args)); QCOMPARE(git(remote.path(), {"rev-parse", "feature/conflict"}), remoteBefore);
+    } else if (changedRemote) {
+      git(directory.path(), {"push", "team", QString::fromLatin1(parentId) + ":refs/heads/lease-proof"});
+      git(remote.path(), {"update-ref", "refs/heads/feature/conflict", QString::fromLatin1(parentId)});
+      write(directory.path(), "file.txt", "resolved\n"); git(directory.path(), {"add", "file.txt"});
+      QVERIFY(!run(reopened, args));
+      QCOMPARE(reopened.recovery().currentStep, QString("remote_cleanup"));
+      QCOMPARE(git(remote.path(), {"rev-parse", "feature/conflict"}), parentId);
+      QCOMPARE(git(directory.path(), {"show", "main:file.txt"}), QByteArray("resolved"));
+      QVERIFY(run(reopened, reopened.recoveryArguments(true)));
+      QCOMPARE(git(remote.path(), {"rev-parse", "feature/conflict"}), parentId); QVERIFY(!reopened.recovery().active);
+    } else {
+      write(directory.path(), "file.txt", "resolved\n"); git(directory.path(), {"add", "file.txt"});
+      QVERIFY(run(reopened, args));
+      QVERIFY(git(remote.path(), {"for-each-ref", "refs/heads/feature/conflict"}).isEmpty());
+      QCOMPARE(git(directory.path(), {"show", "main:file.txt"}), QByteArray("resolved")); QVERIFY(!reopened.recovery().active);
+    }
+  }
   void featureRoundTrip_data() {
     QTest::addColumn<bool>("light");
     QTest::newRow("full") << false;

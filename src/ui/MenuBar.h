@@ -52,8 +52,6 @@ public:
   void registerActions(QWidget *parent) const;
   QList<QPair<QString, QAction *>> toolbarCommands() const;
 
-  static const QString donationUrlLiberapay;
-
 private:
   QWidget *window() const;
   /*!
@@ -92,6 +90,9 @@ private:
   QAction *mToggleNavigation;
   QAction *mToggleMenuBar;
   QAction *mToggleMaximize;
+  QAction *mHideView;
+  QAction *mOutputWindow;
+  QAction *mAttachOutput;
 
   // Repository
   QAction *mConfigureRepository;

@@ -8,6 +8,7 @@
 //
 
 #include "ReferenceView.h"
+#include "Icons.h"
 #include "RepoView.h"
 #include "TabBar.h"
 #include "dialogs/DeleteBranchDialog.h"
@@ -381,7 +382,7 @@ void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
   QMenu menu;
   if (!subtree.prefix.isEmpty()) { menu.setObjectName("SubtreeContextMenu"); subtreeActions(menu); menu.addSeparator(); }
   QAction *checkout =
-      menu.addAction(tr("Checkout"), [this, &ref] { this->checkout(ref); });
+      menu.addAction(Icons::get("arrow-right"), tr("Checkout"), [this, &ref] { this->checkout(ref); });
 
   RepoView *view = RepoView::parentView(this);
   checkout->setEnabled(!ref.isHead() && !ref.isStash() && !view->repo().isBare());

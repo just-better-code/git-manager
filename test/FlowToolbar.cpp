@@ -6,11 +6,17 @@
 #include "ui/RepoView.h"
 #include "ui/ToolBar.h"
 #include <QComboBox>
+#include <QCheckBox>
 #include <QFile>
+#include <QMessageBox>
 #include <QMenu>
 #include <QProcess>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTabWidget>
+#include <QTimer>
 #include <QToolButton>
 
 class TestFlowToolbar : public QObject {
@@ -168,17 +174,20 @@ private slots:
     QTRY_COMPARE_WITH_TIMEOUT(action->property("flowPrimaryAction").toString(), QString("start"), 15000);
     auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action));
     QVERIFY(button);
+    QCOMPARE(action->text(), QString("Start Feature")); QCOMPARE(button->text(), QString("Start Feature"));
     QCOMPARE(button->popupMode(), QToolButton::MenuButtonPopup);
     screenshot(toolbar, "flow-toolbar-start.png");
     QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "start", "example", {})));
     toolbar->updateRepository();
     QTRY_COMPARE_WITH_TIMEOUT(action->property("flowPrimaryAction").toString(), QString("finish"), 15000);
+    QCOMPARE(action->text(), QString("Finish Feature")); QCOMPARE(button->text(), QString("Finish Feature"));
     git(dir.path(), {"checkout", "trunk"});
     write(dir.path(), "parent.txt", "parent\n"); commit(dir.path(), "Parent advanced");
     git(dir.path(), {"checkout", "feature/example"});
     toolbar->updateRepository();
     QTRY_COMPARE_WITH_TIMEOUT(action->property("flowPrimaryAction").toString(), QString("update"), 15000);
-    action->trigger();
+    QCOMPARE(action->text(), QString("Integrate trunk")); QCOMPARE(button->text(), QString("Integrate trunk"));
+    QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, QPoint(button->width() / 3, button->height() / 2));
     auto view = window->currentView();
     QTRY_VERIFY(view->findChild<GitFlowDialog *>());
     auto dialog = view->findChild<GitFlowDialog *>();
@@ -208,6 +217,93 @@ private slots:
     dialog->reject();
     window->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void primaryButtonExecutesIntegrateAndFinish_data() {
+    QTest::addColumn<bool>("light");
+    QTest::newRow("Full configured develop parent") << false;
+    QTest::newRow("Light custom trunk parent") << true;
+  }
+  void primaryButtonExecutesIntegrateAndFinish() {
+    QFETCH(bool, light); QTemporaryDir dir, remote; init(dir.path());
+    git::GitFlow flow(dir.path()); git::GitFlow::Configuration names;
+    QVERIFY(run(flow, git::GitFlow::initializeArguments(light, "trunk", light ? QString() : QString("develop"), names)));
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "start", "toolbar-roundtrip", {})));
+    write(dir.path(), "feature.txt", "feature bytes\n"); commit(dir.path(), "Feature from toolbar fixture");
+    const auto parent = light ? QString("trunk") : QString("develop");
+    git(dir.path(), {"checkout", parent}); write(dir.path(), "parent.txt", "parent bytes\n"); commit(dir.path(), "Parent advanced");
+    git(dir.path(), {"checkout", "feature/toolbar-roundtrip"});
+    const auto bare = remote.filePath("origin.git"); git(remote.path(), {"clone", "--bare", dir.path(), bare});
+    git(dir.path(), {"remote", "add", "origin", bare});
+    for (const auto flag : {"push", "pushtag", "fetch"}) git(dir.path(), {"config", "gitflow.feature.finish." + QString(flag), "true"});
+    const auto remoteBefore = git(bare, {"for-each-ref", "--format=%(refname) %(objectname)"});
+    QPointer<MainWindow> window = new MainWindow(git::Repository::open(dir.path()));
+    const auto cleanup = qScopeGuard([&] { if (window) delete window; });
+    window->resize(1550, 1000); window->show(); auto view = window->currentView();
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
+    auto toolbar = window->toolBar(); auto action = toolbar->findChild<QAction *>("toolbar.gitFlow"); QVERIFY(action);
+    auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action)); QVERIFY(button);
+    toolbar->updateRepository();
+    QTRY_COMPARE_WITH_TIMEOUT(button->text(), "Integrate " + parent, 15000);
+    QCOMPARE(action->text(), "Integrate " + parent);
+    QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, QPoint(button->width() / 3, button->height() / 2));
+    QTRY_VERIFY(view->findChild<GitFlowDialog *>());
+    QPointer<GitFlowDialog> dialog = view->findChild<GitFlowDialog *>();
+    QCOMPARE(dialog->windowTitle(), "Integrate " + parent);
+    QCOMPARE(dialog->findChild<QComboBox *>("FlowTopic")->currentData().toString(), QString("feature"));
+    QCOMPARE(dialog->findChild<QComboBox *>("FlowOperation")->currentData().toString(), QString("update"));
+    QCOMPARE(dialog->findChild<QComboBox *>("FlowBranchName")->currentText(), QString("toolbar-roundtrip"));
+    auto engine = dialog->findChild<git::GitFlow *>(); QVERIFY(engine);
+    QSignalSpy updated(engine, &git::GitFlow::finished);
+    auto runButton = dialog->findChild<QPushButton *>("RunGitFlow"); QTRY_VERIFY(runButton->isEnabled());
+    screenshot(dialog, light ? "flow-form-light-integrate.png" : "flow-form-full-integrate.png");
+    QTest::mouseClick(runButton, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(updated.size(), 1, 30000); QVERIFY(updated.first().first().toBool());
+    QCOMPARE(git(dir.path(), {"show", "HEAD:parent.txt"}), QByteArray("parent bytes"));
+    const auto integratedFeatureHead = git(dir.path(), {"rev-parse", "HEAD"});
+    dialog->reject(); QTRY_VERIFY(dialog.isNull()); window->activateWindow();
+    QTRY_COMPARE_WITH_TIMEOUT(button->text(), QString("Finish Feature"), 15000); QCOMPARE(action->text(), QString("Finish Feature"));
+    screenshot(toolbar, light ? "flow-primary-light-finish.png" : "flow-primary-full-finish.png");
+    QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, QPoint(button->width() / 3, button->height() / 2));
+    QTRY_VERIFY(view->findChild<GitFlowDialog *>()); dialog = view->findChild<GitFlowDialog *>();
+    QCOMPARE(dialog->findChild<QComboBox *>("FlowOperation")->currentData().toString(), QString("finish"));
+    QCOMPARE(dialog->findChild<QComboBox *>("FlowBranchName")->currentText(), QString("toolbar-roundtrip"));
+    auto removeLocal = dialog->findChild<QCheckBox *>("FlowDeleteLocal");
+    QVERIFY(removeLocal && removeLocal->isVisible()); removeLocal->setChecked(true);
+    auto finishStrategy = dialog->findChild<QComboBox *>("FlowFinishStrategy");
+    QVERIFY(finishStrategy && !finishStrategy->isVisible());
+    auto mergeStrategy = dialog->findChild<QRadioButton *>("FlowFinishMerge");
+    QVERIFY(mergeStrategy && mergeStrategy->isVisible() && mergeStrategy->isChecked());
+    QVERIFY(dialog->findChild<QRadioButton *>("FlowFinishSquash")->isVisible());
+    QVERIFY(dialog->findChild<QRadioButton *>("FlowFinishRebase")->isVisible());
+    screenshot(dialog, light ? "flow-form-light-finish.png" : "flow-form-full-finish.png");
+    engine = dialog->findChild<git::GitFlow *>(); QVERIFY(engine); QSignalSpy finished(engine, &git::GitFlow::finished);
+    bool confirmed = false;
+    QTimer::singleShot(0, dialog, [&confirmed, dialog] {
+      auto question = dialog->findChild<QMessageBox *>();
+      if (question && question->button(QMessageBox::Yes)) {
+        confirmed = true; QTest::mouseClick(question->button(QMessageBox::Yes), Qt::LeftButton);
+      }
+    });
+    runButton = dialog->findChild<QPushButton *>("RunGitFlow"); QVERIFY(runButton->isEnabled());
+    QTest::mouseClick(runButton, Qt::LeftButton); QVERIFY(confirmed);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 30000); QVERIFY(finished.first().first().toBool());
+    dialog->reject(); QTRY_VERIFY(dialog.isNull());
+    QTRY_COMPARE_WITH_TIMEOUT(button->text(), QString("Start Feature"), 15000); QCOMPARE(action->text(), QString("Start Feature"));
+    QCOMPARE(git(dir.path(), {"show", parent + ":feature.txt"}), QByteArray("feature bytes"));
+    QCOMPARE(git(dir.path(), {"symbolic-ref", "--short", "HEAD"}), parent.toUtf8());
+    QCOMPARE(git(dir.path(), {"branch", "--list", "feature/toolbar-roundtrip"}), QByteArray());
+    QCOMPARE(git(dir.path(), {"merge-base", QString::fromLatin1(integratedFeatureHead), parent}), integratedFeatureHead);
+    QCOMPARE(git(bare, {"for-each-ref", "--format=%(refname) %(objectname)"}), remoteBefore);
+    screenshot(toolbar, light ? "flow-primary-light-start.png" : "flow-primary-full-start.png");
+    window->activateWindow();
+    QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, QPoint(button->width() / 3, button->height() / 2));
+    QTRY_VERIFY(view->findChild<GitFlowDialog *>()); dialog = view->findChild<GitFlowDialog *>();
+    QCOMPARE(dialog->windowTitle(), QString("Start Feature"));
+    screenshot(dialog, light ? "flow-form-light-start.png" : "flow-form-full-start.png");
+    dialog->selectConfiguration();
+    QCOMPARE(dialog->windowTitle(), QString("Configure Git Flow"));
+    screenshot(dialog, light ? "flow-form-light-configure.png" : "flow-form-full-configure.png");
+    dialog->reject(); QTRY_VERIFY(dialog.isNull());
   }
 };
 

@@ -13,13 +13,10 @@ add_library(
   DeleteBranchDialog.cpp
   DeleteTagDialog.cpp
   DiffPanel.cpp
-  ExternalToolsDialog.cpp
-  ExternalToolsModel.cpp
   HotkeysPanel.cpp
   IconLabel.cpp
   MergeDialog.cpp
   NewBranchDialog.cpp
-  PluginsPanel.cpp
   PullRequestDialog.cpp
   RemoteDialog.cpp
   RemoteTableModel.cpp

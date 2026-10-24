@@ -28,6 +28,8 @@
 #include "SubtreeDialog.h"
 #include "SearchField.h"
 #include "DoubleTreeWidget.h"
+#include "FileContextMenu.h"
+#include "TreeView.h"
 #include "IndexEditorDialog.h"
 #include "git/UndoLastCommit.h"
 #include "git/SelectiveStash.h"
@@ -355,6 +357,8 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
           this, [this] { mFocusCommitRequested = false; });
   mChanges = mDetails->findChild<DoubleTreeWidget *>()->filePanel();
   mDetails->findChild<DoubleTreeWidget *>()->setObjectName("FilesPanel");
+  for (auto tree : mDetails->findChild<DoubleTreeWidget *>()->findChildren<TreeView *>())
+    connect(tree, &TreeView::filesSelected, parent->toolBar(), &ToolBar::updateRepository, Qt::QueuedConnection);
 
   // Respond to commit list selection change.
   connect(mCommits, &CommitList::diffSelected, this, &RepoView::diffSelected,
@@ -645,6 +649,43 @@ void RepoView::stageSelection(bool staged) {
     files->stageSelection(staged);
 }
 
+bool RepoView::isDiscardSelectionEnabled() const {
+  if (mRepo.isBare() || !commits().isEmpty()) return false;
+  auto panel = mDetails->findChild<DoubleTreeWidget *>();
+  const auto selected = panel ? panel->selectedFiles() : QStringList();
+  if (selected.isEmpty()) return false;
+  const auto status = mCommits->status();
+  if (!status.isValid()) return false;
+  for (int index = 0; index < status.count(); ++index) {
+    if (status.status(index) != GIT_DELTA_MODIFIED && status.status(index) != GIT_DELTA_DELETED) continue;
+    const auto path = status.name(index);
+    for (const auto &selection : selected)
+      if (path == selection || path.startsWith(selection + '/')) return true;
+  }
+  return false;
+}
+
+void RepoView::discardSelection() {
+  if (!isDiscardSelectionEnabled()) return;
+  auto panel = mDetails->findChild<DoubleTreeWidget *>();
+  const auto paths = panel ? panel->selectedFiles() : QStringList();
+  if (paths.isEmpty()) return;
+  auto menu = new FileContextMenu(this, paths, mRepo.index(), this);
+  const auto existing = findChildren<QMessageBox *>();
+  for (auto action : menu->actions()) {
+    if (action->objectName() == "file.discard" && action->isEnabled()) {
+      action->trigger();
+      for (auto dialog : findChildren<QMessageBox *>()) if (!existing.contains(dialog)) {
+        dialog->setObjectName("DiscardSelectionConfirmation");
+        dialog->setInformativeText(tr("Discard staged and working changes in the listed files, restoring their HEAD version. "
+            "Other files, their staging and untracked files are kept. This action cannot be undone."));
+      }
+      break;
+    }
+  }
+  menu->deleteLater();
+}
+
 void RepoView::openIndexEditor(const QString &selectedPath) {
   if (mRepo.isBare()) return;
   QString path = selectedPath;
@@ -835,6 +876,7 @@ void RepoView::cancelRemoteTransfer() {
 void RepoView::cancelBackgroundTasks() {
   cancelIndexing();
   cancelRemoteTransfer();
+  if (mSubtreeAbortWatcher && mSubtreeAbortWatcher->isRunning()) mSubtreeAbortWatcher->waitForFinished();
   mCommits->cancelStatus();
   mDetails->cancelBackgroundTasks();
 }
@@ -1150,6 +1192,8 @@ bool RepoView::isLogVisible() const { return mIsLogVisible; }
 void RepoView::setLogVisible(bool visible) {
   if (auto main = qobject_cast<MainWindow *>(window())) main->setPanelMaximized(false);
   mLogTimer.stop();
+  mLogView->setVisible(visible && !mLogView->property("outputDetached").toBool() &&
+      !mLogView->property("workspacePanelHidden").toBool());
   if (visible == mIsLogVisible) return;
   mIsLogVisible = visible;
   auto parts = sizes();
@@ -1579,6 +1623,48 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
   }
 }
 
+void RepoView::recognizeSubtreeIntegration(git::SubtreeWorkflow::Action action,
+    const git::Commit &source, MergeFlags flags, const std::function<void()> &ordinary,
+    const std::function<void()> &completed) {
+  if (mRecognizingSubtree || (mWatcher && mWatcher->isRunning()) || mSubtreeAbortWatcher || mUndoLastCommitBusy || mSelectiveStashBusy) {
+    auto error = new QMessageBox(QMessageBox::Warning, tr("Operation running"),
+        tr("Wait for the current repository operation before integrating this commit."), QMessageBox::Ok, this);
+    error->setAttribute(Qt::WA_DeleteOnClose); error->open(); return;
+  }
+  mRecognizingSubtree = true;
+  const auto root = mRepo.workdir().path(), id = source.id().toString();
+  auto worker = new QFutureWatcher<git::SubtreeDiscovery::SourceResult>(this);
+  connect(worker, &QFutureWatcher<git::SubtreeDiscovery::SourceResult>::finished, this,
+      [this, worker, action, flags, id, ordinary, completed] {
+    const auto result = worker->result(); worker->deleteLater(); mRecognizingSubtree = false;
+    QString reason = result.error;
+    if (!result.records.isEmpty() && (flags.testFlag(FastForward) || flags.testFlag(Rebase)))
+      reason = flags.testFlag(Rebase) ? tr("Rebase onto a subtree root is not supported. Use a subtree-aware Merge or Cherry-pick.")
+                                     : tr("A subtree integration cannot fast-forward the whole project to a subtree root. Choose Merge instead.");
+    if (!reason.isEmpty()) {
+      auto error = new QMessageBox(QMessageBox::Warning, tr("Subtree integration unavailable"), reason, QMessageBox::Ok, this);
+      error->setObjectName("SubtreeRecognitionError"); error->setTextFormat(Qt::PlainText);
+      error->setAttribute(Qt::WA_DeleteOnClose); error->open(); return;
+    }
+    if (result.records.isEmpty()) { ordinary(); return; }
+    git::SubtreeWorkflow::Record selected;
+    const auto current = mRefs->currentSubtree();
+    for (const auto &record : result.records) if (record.prefix == current.prefix) selected = record;
+    if (result.records.size() == 1) selected = result.records.first();
+    auto dialog = new SubtreeDialog(mRepo, action, selected, this, id,
+        flags.testFlag(NoCommit), flags.testFlag(Squash), result.records);
+    dialog->setProperty("subtreeAction", int(action)); dialog->setProperty("subtreePrefix", selected.prefix);
+    mTrackedWindows.append(dialog);
+    connect(dialog, &QObject::destroyed, this, [this, dialog] { mTrackedWindows.removeAll(dialog); });
+    connect(dialog, &SubtreeDialog::repositoryChanged, this, [this] { refresh(true); });
+    connect(dialog, &SubtreeDialog::integrationFinished, this, [completed](bool success, bool pending) {
+      if (success && !pending && completed) completed();
+    });
+    dialog->show();
+  });
+  worker->setFuture(QtConcurrent::run([root, id] { return git::SubtreeDiscovery::source(root, id); }));
+}
+
 void RepoView::merge(MergeFlags flags, const git::Reference &ref,
                      const git::AnnotatedCommit &commit, LogEntry *parent,
                      const std::function<void()> &callback) {
@@ -1599,6 +1685,16 @@ void RepoView::merge(MergeFlags flags, const git::Reference &ref,
     git::Branch up = headBranch.upstream();
     if (up.isValid())
       upstreamName = up.name();
+  }
+
+  if (!mSkipSubtreeRecognition && upstream.isValid()) {
+    const QPointer<LogEntry> originalParent(parent);
+    recognizeSubtreeIntegration(git::SubtreeWorkflow::Merge, upstream.commit(), flags,
+        [this, flags, ref, commit, originalParent, callback] {
+      QScopedValueRollback guard(mSkipSubtreeRecognition, true);
+      merge(flags, ref, commit, originalParent.data(), callback);
+    }, callback);
+    return;
   }
 
   int analysis =
@@ -1780,6 +1876,23 @@ void RepoView::merge(MergeFlags flags, const git::AnnotatedCommit &upstream,
 }
 
 void RepoView::mergeAbort(LogEntry *parent) {
+  if (hasSubtreeIntegrationPending()) {
+    if (mSubtreeAbortWatcher) return;
+    const auto snapshot = git::SubtreeWorkflow::pending(mRepo.workdir().path());
+    if (!snapshot.error.isEmpty()) {
+      auto error = new QMessageBox(QMessageBox::Warning, tr("Cannot abort subtree integration"), snapshot.error, QMessageBox::Ok, this);
+      error->setAttribute(Qt::WA_DeleteOnClose); error->open(); return;
+    }
+    auto worker = new QFutureWatcher<git::SubtreeWorkflow::Result>(this); mSubtreeAbortWatcher = worker;
+    connect(worker, &QFutureWatcher<git::SubtreeWorkflow::Result>::finished, this, [this, worker] {
+      const auto result = worker->result(); worker->deleteLater(); mSubtreeAbortWatcher = nullptr; refresh(true);
+      if (!result.ok()) {
+        auto error = new QMessageBox(QMessageBox::Warning, tr("Subtree Abort failed"), result.error, QMessageBox::Ok, this);
+        error->setObjectName("SubtreeAbortError"); error->setAttribute(Qt::WA_DeleteOnClose); error->setDetailedText(result.output); error->open();
+      }
+    });
+    worker->setFuture(QtConcurrent::run([snapshot] { return git::SubtreeWorkflow::abort(snapshot); })); return;
+  }
   if (nativeInteractiveRebaseActive()) {
     abortRebase();
     return;
@@ -2055,6 +2168,12 @@ void RepoView::revert(const git::Commit &commit) {
 void RepoView::cherryPick(const git::Commit &commit) {
   if (!commit.isValid())
     return;
+  if (!mSkipSubtreeRecognition) {
+    recognizeSubtreeIntegration(git::SubtreeWorkflow::CherryPick, commit, Default, [this, commit] {
+      QScopedValueRollback guard(mSkipSubtreeRecognition, true); cherryPick(commit);
+    });
+    return;
+  }
 
   QString link = commit.link();
   git::Branch head = mRepo.head();
@@ -2380,6 +2499,21 @@ bool RepoView::commit(const git::Signature &author,
     openInteractiveRebase();
     return false;
   }
+  if (mSubtreeAbortWatcher) return false;
+  git::SubtreeWorkflow::Pending subtree;
+  if (hasSubtreeIntegrationPending()) {
+    subtree = git::SubtreeWorkflow::pending(mRepo.workdir().path());
+    if (!subtree.error.isEmpty()) {
+      auto error = new QMessageBox(QMessageBox::Warning, tr("Subtree recovery changed"), subtree.error, QMessageBox::Ok, this);
+      error->setAttribute(Qt::WA_DeleteOnClose); error->open(); return false;
+    }
+    if (subtree.finished) {
+      const auto cleanup = git::SubtreeWorkflow::clearPending(mRepo.workdir().path());
+      if (!cleanup.isEmpty()) { addLogEntry(cleanup, tr("Subtree recovery"))->addEntry(LogEntry::Error, cleanup); return false; }
+    }
+  }
+  QScopedValueRollback suppressSubtreePush(mSuppressAutomaticPush,
+      mSuppressAutomaticPush || (subtree.active && !pushAfter));
   // Check for detached head.
   git::Reference head = mRepo.head();
   if (!force && head.isValid() && !head.isLocalBranch()) {
@@ -2409,11 +2543,41 @@ bool RepoView::commit(const git::Signature &author,
   QString text = tr("<i>no commit</i>");
   LogEntry *entry = addLogEntry(text, tr("Commit"), parent);
 
-  git::Commit commit = mRepo.commit(author, commiter, message, upstream);
+  if (subtree.active) {
+    auto index = mRepo.index();
+    if (!index.reload()) {
+      error(entry, tr("read the resolved subtree index"));
+      return false;
+    }
+    if (index.hasConflicts()) {
+      error(entry, tr("complete subtree integration"), subtree.prefix,
+          tr("Resolve and stage all conflicts before committing the subtree integration."));
+      return false;
+    }
+  }
+
+  auto effectiveAuthor = author;
+  auto effectiveUpstream = upstream;
+  if (subtree.active) {
+    if (subtree.kind == "cherry-pick") {
+      const auto source = mRepo.lookupCommit(subtree.source);
+      if (!source.isValid()) { error(entry, tr("complete subtree cherry-pick"), subtree.source, tr("The original source commit is unavailable.")); return false; }
+      effectiveAuthor = source.author(); effectiveUpstream = {};
+    } else if (subtree.kind == "merge") {
+      const auto target = mRepo.lookupCommit(subtree.mergeTarget);
+      if (!target.isValid()) { error(entry, tr("complete subtree merge"), subtree.mergeTarget, tr("The native merge target is unavailable.")); return false; }
+      effectiveUpstream = target.annotatedCommit();
+    } else effectiveUpstream = {};
+  }
+  git::Commit commit = mRepo.commit(effectiveAuthor, commiter, message, effectiveUpstream);
 
   if (!commit.isValid()) {
     error(entry, tr("commit"));
     return false;
+  }
+  if (subtree.active) {
+    const auto cleanup = git::SubtreeWorkflow::clearPending(mRepo.workdir().path());
+    if (!cleanup.isEmpty()) entry->addEntry(LogEntry::Warning, cleanup);
   }
 
   // Log commit message.
@@ -3544,6 +3708,10 @@ void RepoView::openBisect() {
   dialog->show();
 }
 
+bool RepoView::hasSubtreeIntegrationPending() const {
+  return QFileInfo::exists(mRepo.dir().filePath("git-manager-subtree-pending.json"));
+}
+
 void RepoView::openSubtree(git::SubtreeWorkflow::Action action,
     const git::SubtreeWorkflow::Record &record) {
   if (mRepo.isBare()) return;
@@ -3815,8 +3983,6 @@ bool RepoView::checkForConflicts(LogEntry *parent, const QString &action) {
                      "correct change. Then click the 'Save' button to apply.");
   QString hint2 = tr("2. Edit the file in the editor to make a different "
                      "change. Remember to remove conflict markers.");
-  QString hint3 = tr("3. Use an external merge tool. Right-click on the "
-                     "files in the list and choose 'External Merge'.");
   QString mark = tr("After all conflicts in the file are resolved, "
                     "click the check box to mark it as resolved.");
   QString commit = tr("After all conflicted files are staged, "
@@ -3825,7 +3991,6 @@ bool RepoView::checkForConflicts(LogEntry *parent, const QString &action) {
   LogEntry *resolve = details->addEntry(LogEntry::Entry, conflicts);
   resolve->addEntry(LogEntry::Entry, hint1);
   resolve->addEntry(LogEntry::Entry, hint2);
-  resolve->addEntry(LogEntry::Entry, hint3);
   details->addEntry(LogEntry::Entry, mark);
   details->addEntry(LogEntry::Entry, commit.arg(action));
   mLogView->setEntryExpanded(details, false);

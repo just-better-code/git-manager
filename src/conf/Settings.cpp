@@ -298,12 +298,6 @@ QDir Settings::themesDir() {
   return dir;
 }
 
-QDir Settings::pluginsDir() {
-  QDir dir(confDir());
-  dir.cd("plugins");
-  return dir;
-}
-
 QDir Settings::userDir() {
   return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
 }

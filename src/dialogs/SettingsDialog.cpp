@@ -10,16 +10,13 @@
 #include "SettingsDialog.h"
 #include "AboutDialog.h"
 #include "DiffPanel.h"
-#include "ExternalToolsDialog.h"
 #include "HotkeysPanel.h"
-#include "PluginsPanel.h"
 #include "app/Application.h"
 #include "app/CustomTheme.h"
 #include "conf/Settings.h"
 #include "cred/CredentialHelper.h"
 #include "git/Config.h"
 #include "log/LogEntry.h"
-#include "tools/ExternalTool.h"
 #include "ui/BlameEditor.h"
 #include "ui/EditorWindow.h"
 #include "ui/MainWindow.h"
@@ -44,6 +41,8 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScrollArea>
+#include <QScreen>
 #include <QSignalBlocker>
 #include <QShortcut>
 #include <QSpinBox>
@@ -56,35 +55,6 @@
 #endif
 
 namespace {
-
-void populateExternalTools(QComboBox *comboBox, const QString &type) {
-  comboBox->clear();
-  comboBox->addItem(QCoreApplication::translate("ToolsPanel", "Built-in"), QString());
-
-  QList<ExternalTool::Info> tools = ExternalTool::readGlobalTools(type) +
-                                    ExternalTool::readBuiltInTools(type);
-
-  QStringList names;
-  for (const ExternalTool::Info &tool : tools) {
-    if (tool.found)
-      names.append(tool.name);
-  }
-
-  std::sort(names.begin(), names.end());
-  for (const QString &tool : names)
-    comboBox->addItem(tool, tool);
-}
-
-class StackedWidget : public QStackedWidget {
-public:
-  StackedWidget(QWidget *parent = nullptr) : QStackedWidget(parent) {}
-
-  QSize sizeHint() const override { return currentWidget()->sizeHint(); }
-
-  QSize minimumSizeHint() const override {
-    return currentWidget()->minimumSizeHint();
-  }
-};
 
 class GeneralPanel : public QWidget {
   Q_OBJECT
@@ -445,6 +415,7 @@ public:
       : QWidget(parent), mConfig(git::Config::global()) {
     // external editor
     QLineEdit *editTool = new QLineEdit(this);
+    editTool->setObjectName("ExternalEditorCommand");
     editTool->setText(mConfig.value<QString>("gui.editor"));
     connect(editTool, &QLineEdit::textChanged, this,
             [this](const QString &text) {
@@ -455,25 +426,11 @@ public:
               }
             });
 
-    // external diff/merge
-    QHBoxLayout *diffTool = externalTools("diff");
-    QHBoxLayout *mergeTool = externalTools("merge");
-
-    // backup files
-    QCheckBox *backup =
-        new QCheckBox(tr("Keep backup of merge files (.orig)"), this);
-    backup->setChecked(mConfig.value<bool>("mergetool.keepBackup"));
-    connect(backup, &QCheckBox::toggled, this, [this](bool checked) {
-      mConfig.setValue("mergetool.keepBackup", checked);
-    });
-
     QFormLayout *layout = new QFormLayout(this);
     layout->addRow(tr("External editor:"), editTool);
-    layout->addRow(tr("External diff:"), diffTool);
-    layout->addRow(tr("External merge:"), mergeTool);
-    layout->addRow(tr("Backup files:"), backup);
 
     QLineEdit *mTerminalCommand = new QLineEdit(this);
+    mTerminalCommand->setObjectName("TerminalCommand");
     QHBoxLayout *terminalLayout = new QHBoxLayout();
     terminalLayout->addWidget(mTerminalCommand);
     terminalLayout->addWidget(new QLabel("\"%1\" = Repo Path", this));
@@ -486,6 +443,7 @@ public:
     });
 
     QLineEdit *mFileManagerCommand = new QLineEdit(this);
+    mFileManagerCommand->setObjectName("FileManagerCommand");
     QHBoxLayout *fileManagerLayout = new QHBoxLayout();
     fileManagerLayout->addWidget(mFileManagerCommand);
     fileManagerLayout->addWidget(new QLabel("\"%1\" = Repo Path", this));
@@ -501,51 +459,7 @@ public:
   }
 
 private:
-  QHBoxLayout *externalTools(const QString &type) {
-    // Fill combo box with git config entries.
-    QComboBox *comboBox = new QComboBox(this);
-    comboBox->setObjectName(type == "diff" ? "ExternalDiffTool" : "ExternalMergeTool");
-    mExternalTools.insert(type, comboBox);
-    populateExternalTools(comboBox, type);
-
-    // Read tool from git config.
-    QString key = QString("%1.tool").arg(type);
-    QString name = mConfig.value<QString>(key);
-    comboBox->setCurrentIndex(comboBox->findData(name));
-
-    // React to combo box selections.
-    auto signal = QOverload<int>::of(&QComboBox::currentIndexChanged);
-    connect(comboBox, signal, this, [this, key, comboBox](int index) {
-      mConfig.setValue(key, comboBox->currentData().toString());
-    });
-
-    QPushButton *configure = new QPushButton(tr("Configure"), this);
-    connect(configure, &QPushButton::clicked, this, [this, comboBox, type] {
-      ExternalToolsDialog *dialog = new ExternalToolsDialog(type, this);
-
-      // Update combo box when external tools dialog closes.
-      connect(dialog, &QDialog::finished, this, [this] {
-        const auto config = git::Config::global();
-        for (auto it = mExternalTools.cbegin(); it != mExternalTools.cend(); ++it) {
-          const QSignalBlocker selectionSignals(it.value());
-          const auto name = config.value<QString>(QString("%1.tool").arg(it.key()));
-          populateExternalTools(it.value(), it.key());
-          it.value()->setCurrentIndex(it.value()->findData(name));
-        }
-      });
-
-      dialog->open();
-    });
-
-    QHBoxLayout *layout = new QHBoxLayout;
-    layout->addWidget(comboBox, 1);
-    layout->addWidget(configure);
-
-    return layout;
-  }
-
   git::Config mConfig;
-  QMap<QString, QComboBox *> mExternalTools;
 };
 
 class WindowPanel : public QWidget {
@@ -957,9 +871,8 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
   addToolBar(toolbar);
 
   // Create central stack widget.
-  StackedWidget *stack = new StackedWidget(this);
-  connect(stack, &StackedWidget::currentChanged, this,
-          &SettingsDialog::adjustSize);
+  QStackedWidget *stack = new QStackedWidget(this);
+  stack->setObjectName("SettingsPages");
 
   QString text =
       tr("Global git settings can be overridden for each repository in "
@@ -984,7 +897,12 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
 
   QWidget *widget = new QWidget(this);
   QVBoxLayout *layout = new QVBoxLayout(widget);
-  layout->addWidget(stack);
+  auto scroll = new QScrollArea(widget);
+  scroll->setObjectName("SettingsPageScroll");
+  scroll->setFrameShape(QFrame::NoFrame);
+  scroll->setWidgetResizable(true);
+  scroll->setWidget(stack);
+  layout->addWidget(scroll);
   layout->addWidget(description);
 
 #ifdef Q_OS_WIN
@@ -1057,14 +975,6 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
 
   stack->addWidget(new UpdatePanel(this));
 
-  // Add plugins panel.
-  QAction *plugins = toolbar->addAction(QIcon(":/plugins.png"), tr("Plugins"));
-  plugins->setData(Plugins);
-  plugins->setActionGroup(actions);
-  plugins->setCheckable(true);
-
-  stack->addWidget(new PluginsPanel(git::Repository(), this));
-
   // Add misc panel.
   QAction *misc = toolbar->addAction(QIcon(":/misc.png"), tr("Misc"));
   misc->setData(Misc);
@@ -1095,6 +1005,9 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
   actions->actions().at(index)->trigger();
 
   setMinimumWidth(toolbar->sizeHint().width());
+  auto initialSize = QSize(840, 660).expandedTo(minimumSize());
+  if (auto currentScreen = screen()) initialSize = initialSize.boundedTo(currentScreen->availableGeometry().size() * 0.9);
+  resize(initialSize);
 }
 
 void SettingsDialog::openSharedInstance(Index index) {

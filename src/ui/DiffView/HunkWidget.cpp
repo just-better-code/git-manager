@@ -7,6 +7,7 @@
 #include "EditButton.h"
 #include "DiscardButton.h"
 #include "app/Application.h"
+#include "editor/DiffChecks.h"
 
 #include "HunkTextEditor.h"
 
@@ -806,11 +807,7 @@ void HunkWidget::load(git::Patch &staged, bool force) {
     }
   }
 
-  // Execute hunk plugins.
-  for (const PluginRef &plugin : mView->plugins()) {
-    if (plugin->isValid() && plugin->isEnabled())
-      plugin->hunk(mEditor);
-  }
+  DiffChecks::apply(mEditor, DiffChecks::options(RepoView::parentView(this)->repo().appConfig()));
 
   mEditor->updateGeometry();
 

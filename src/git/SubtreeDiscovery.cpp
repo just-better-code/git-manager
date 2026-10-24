@@ -44,6 +44,7 @@ struct Context {
   git_oid head{};
   bool hasHead = false;
   QString root;
+  QString headName;
   QByteArray fingerprint;
   QMap<QString, QString> config;
   QMap<QString, Ref> refs;
@@ -57,7 +58,7 @@ QString open(const QString &root, Context &ctx) {
   const auto freeHead = qScopeGuard([&] { git_reference_free(head); });
   if (headCode && headCode != GIT_EUNBORNBRANCH && headCode != GIT_ENOTFOUND) return nativeError();
   QByteArray key;
-  if (head && git_reference_target(head)) { ctx.head = *git_reference_target(head); ctx.hasHead = true; key += oid(&ctx.head).toUtf8(); }
+  if (head && git_reference_target(head)) { ctx.head = *git_reference_target(head); ctx.hasHead = true; key += oid(&ctx.head).toUtf8(); ctx.headName = QString::fromUtf8(git_reference_name(head)); }
   QFile shallow(QDir(QString::fromUtf8(git_repository_commondir(ctx.repo))).filePath("shallow"));
   if (shallow.exists()) {
     if (!shallow.open(QIODevice::ReadOnly)) return shallow.errorString();
@@ -261,6 +262,59 @@ git::SubtreeDiscovery::Result git::SubtreeDiscovery::read(const QString &root,
   {
     QMutexLocker lock(&cacheMutex);
     if (result.error.isEmpty()) cache.insert(ctx.root, new Cached{ctx.fingerprint, result});
+  }
+  return result;
+}
+
+git::SubtreeDiscovery::SourceResult git::SubtreeDiscovery::source(const QString &root,
+    const QString &commit, const std::shared_ptr<std::atomic_bool> &cancel) {
+  SourceResult result;
+  const auto discovery = read(root, cancel);
+  if (discovery.canceled || canceled(cancel)) { result.error = QObject::tr("Subtree source recognition was canceled."); return result; }
+  if (!discovery.error.isEmpty()) { result.error = discovery.error; return result; }
+  if (discovery.records.isEmpty()) return result;
+  Context ctx; result.error = open(root, ctx); if (!result.error.isEmpty()) return result;
+  git_oid sourceId{};
+  if (!validId(commit) || git_oid_fromstr(&sourceId, commit.toLatin1())) { result.error = QObject::tr("Choose a full source commit ID."); return result; }
+  git_commit *source = nullptr, *head = nullptr; git_tree *sourceTree = nullptr, *headTree = nullptr;
+  const auto release = qScopeGuard([&] { git_tree_free(sourceTree); git_tree_free(headTree); git_commit_free(source); git_commit_free(head); });
+  if (git_commit_lookup(&source, ctx.repo, &sourceId) || git_commit_tree(&sourceTree, source) ||
+      !ctx.hasHead || git_commit_lookup(&head, ctx.repo, &ctx.head) || git_commit_tree(&headTree, head)) { result.error = nativeError(); return result; }
+  QMap<QString, Record> matches;
+  auto ancestor = [&](const QString &tip, const QString &candidate) {
+    if (tip == candidate) return true;
+    git_oid tipId{}, ancestorId{};
+    return !git_oid_fromstr(&tipId, tip.toLatin1()) && !git_oid_fromstr(&ancestorId, candidate.toLatin1()) &&
+        git_graph_descendant_of(ctx.repo, &tipId, &ancestorId) == 1;
+  };
+  for (auto ref = discovery.refs.cbegin(); ref != discovery.refs.cend(); ++ref) {
+    if (canceled(cancel)) { result.error = QObject::tr("Subtree source recognition was canceled."); return result; }
+    if (ctx.refs.value(ref.key()).id != discovery.refObjectIds.value(ref.key()) || !ancestor(ctx.refs.value(ref.key()).id, commit)) continue;
+    for (const auto &record : ref.value()) matches.insert(record.prefix, record);
+  }
+  for (const auto &record : discovery.records) {
+    if (canceled(cancel)) { result.error = QObject::tr("Subtree source recognition was canceled."); return result; }
+    const auto split = QString::fromLatin1(record.splitId);
+    if (validId(split) && ancestor(split, commit)) matches.insert(record.prefix, record);
+    if (!matches.contains(record.prefix) && validId(split) && ancestor(commit, split)) {
+      git_tree_entry *entry = nullptr;
+      const bool mainTree = !git_tree_entry_bypath(&entry, sourceTree, record.prefix.toUtf8()) && git_tree_entry_type(entry) == GIT_OBJECT_TREE;
+      git_tree_entry_free(entry);
+      if (!mainTree) { result.error = QObject::tr("This source is related to a subtree, but its identity is not proven by an imported split or subtree branch. Fetch/select its actual subtree branch before merging; no root-level merge was attempted."); return result; }
+    }
+  }
+  for (const auto &record : matches) {
+    git_tree_entry *entry = nullptr;
+    const bool embedded = !git_tree_entry_bypath(&entry, headTree, record.prefix.toUtf8()) && git_tree_entry_type(entry) == GIT_OBJECT_TREE;
+    git_tree_entry_free(entry);
+    if (!embedded) {
+      bool rootBranch = false;
+      if (ctx.refs.value(ctx.headName).id == oid(&ctx.head))
+        for (const auto &current : discovery.refs.value(ctx.headName)) rootBranch |= current.prefix == record.prefix;
+      if (rootBranch) continue; // A checked-out split branch uses ordinary root-level Git operations.
+      result.error = QObject::tr("The selected subtree folder '%1' is absent from the current branch. No root-level merge was attempted.").arg(record.prefix); return result;
+    }
+    result.records << record;
   }
   return result;
 }

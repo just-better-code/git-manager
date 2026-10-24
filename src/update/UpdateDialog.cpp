@@ -10,7 +10,6 @@
 #include "UpdateDialog.h"
 #include "DownloadDialog.h"
 #include "Updater.h"
-#include "ui/MenuBar.h"
 #include "conf/Settings.h"
 #include "dialogs/IconLabel.h"
 #include <QCheckBox>
@@ -146,18 +145,12 @@ UpdateDialog::UpdateDialog(const QString &platform, const QString &version,
 #endif // ENABLE_UPDATE
 
   QHBoxLayout *l = new QHBoxLayout();
-  QPushButton *supportButton =
-      new QPushButton(QIcon(":/liberapay_icon_130890.png"), tr("Donate"), this);
   QSpacerItem *spacer =
       new QSpacerItem(0, 0, QSizePolicy::Expanding, QSizePolicy::Minimum);
 #if ENABLE_UPDATE
   l->addWidget(download);
 #endif // ENABLE_UPDATE
   l->addItem(spacer);
-  l->addWidget(supportButton);
-  connect(supportButton, &QPushButton::pressed, []() {
-    QDesktopServices::openUrl(QUrl(MenuBar::donationUrlLiberapay));
-  });
 
   QVBoxLayout *content = new QVBoxLayout;
   content->addWidget(new QLabel(label, this));

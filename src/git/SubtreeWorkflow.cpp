@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "SubtreeWorkflow.h"
+#include "SubtreeDiscovery.h"
 #include "git2.h"
 #include <QCryptographicHash>
 #include <QDir>
@@ -7,6 +8,9 @@
 #include <QFileInfo>
 #include <QLockFile>
 #include <QMap>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
@@ -21,7 +25,8 @@
 namespace {
 using Workflow = git::SubtreeWorkflow;
 QString run(const QString &root, const QStringList &args, QByteArray &out,
-            QString *transcript = nullptr, bool allowOne = false, int timeout = 120000) {
+            QString *transcript = nullptr, bool allowOne = false, int timeout = 120000,
+            const QByteArray &input = {}, int *exitCode = nullptr) {
   QProcess process;
   auto env = QProcessEnvironment::systemEnvironment();
   for (const auto key : {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX"}) env.remove(key);
@@ -33,6 +38,8 @@ QString run(const QString &root, const QStringList &args, QByteArray &out,
 #endif
   process.start("git", args);
   if (!process.waitForStarted(10000)) return process.errorString();
+  if (!input.isEmpty()) process.write(input);
+  process.closeWriteChannel();
   const auto processId = process.processId();
   if (!process.waitForFinished(timeout)) {
 #ifdef Q_OS_UNIX
@@ -42,6 +49,7 @@ QString run(const QString &root, const QStringList &args, QByteArray &out,
     return QObject::tr("Git subtree timed out. Inspect repository state before retrying; no automatic reset was attempted.");
   }
   out = process.readAllStandardOutput(); const auto stderrText = process.readAllStandardError();
+  if (exitCode) *exitCode = process.exitCode();
   if (transcript) *transcript += QString::fromUtf8(out + stderrText);
   if (process.exitStatus() == QProcess::NormalExit && (process.exitCode() == 0 || (allowOne && process.exitCode() == 1))) return {};
   return QString::fromUtf8(stderrText.isEmpty() ? out : stderrText).trimmed().isEmpty()
@@ -122,7 +130,7 @@ QString state(Workflow::Snapshot &s) {
   error = read(s.indexPath, s.indexBytes); if (!error.isEmpty()) return error;
   error = run(s.workdir, {"config", "--null", "--list", "--show-origin"}, s.config); if (!error.isEmpty()) return error;
   for (const auto &dir : {s.gitdir, s.commonDir})
-    for (const auto marker : {"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_START", "index.lock", "HEAD.lock", "gitflow/state/merge.json"})
+    for (const auto marker : {"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_START", "index.lock", "HEAD.lock", "git-manager-subtree-pending.json", "gitflow/state/merge.json"})
       if (QFileInfo::exists(QDir(dir).filePath(marker))) return QObject::tr("Finish the pending Git operation or wait for its lock before using Subtree.");
   error = run(s.workdir, {"status", "--porcelain=v1", "-z", "--untracked-files=no"}, out); if (!error.isEmpty()) return error;
   if (!out.isEmpty()) return QObject::tr("Commit or stash all staged and working changes before using Subtree. Untracked files outside the subtree are kept.");
@@ -131,6 +139,44 @@ QString state(Workflow::Snapshot &s) {
     if (!record.isEmpty() && (record[0] == 'S' || (record[0] >= 'a' && record[0] <= 'z')))
       return QObject::tr("Clear assume-unchanged and skip-worktree flags before using Subtree; hidden working changes cannot be checked safely.");
   return {};
+}
+QString writeMarker(const Workflow::Snapshot &s, const QString &kind, const QByteArray &target) {
+  QSaveFile file(QDir(s.gitdir).filePath("git-manager-subtree-pending.json")); file.setDirectWriteFallback(false);
+  const auto bytes = QJsonDocument(QJsonObject{{"head", QString::fromLatin1(s.headKey.toBase64())},
+      {"kind", kind}, {"prefix", s.options.prefix}, {"source", QString::fromLatin1(s.targetId)},
+      {"mergeTarget", QString::fromLatin1(target)}}).toJson(QJsonDocument::Compact);
+  if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) return file.errorString();
+  return {};
+}
+QString squashBase(Workflow::Snapshot &s) {
+  QByteArray out;
+  auto error = run(s.workdir, {"log", "HEAD", "--no-show-signature", "--format=%H%x00%B%x00"}, out); if (!error.isEmpty()) return error;
+  const auto parts = out.split('\0');
+  for (int i = 0; i + 1 < parts.size(); i += 2) {
+    QString prefix; QByteArray split; bool mainline = false;
+    for (const auto &line : parts[i + 1].split('\n')) {
+      if (line.startsWith("git-subtree-dir: ")) prefix = QString::fromUtf8(line.mid(17));
+      if (line.startsWith("git-subtree-split: ")) split = line.mid(19).trimmed();
+      if (line.startsWith("git-subtree-mainline: ")) mainline = true;
+    }
+    while (prefix.endsWith('/')) prefix.chop(1);
+    if (prefix != s.options.prefix || split.isEmpty()) continue;
+    s.squashBaseId = parts[i].trimmed();
+    if (mainline) {
+      error = run(s.workdir, {"rev-parse", "--verify", QString::fromLatin1(s.squashBaseId) + "^2"}, out); if (!error.isEmpty()) return error;
+      s.squashBaseId = out.trimmed();
+    }
+    error = run(s.workdir, {"show", "--no-patch", "--format=%B", QString::fromLatin1(s.squashBaseId)}, out); if (!error.isEmpty()) return error;
+    QString verifiedPrefix;
+    for (const auto &line : out.split('\n')) {
+      if (line.startsWith("git-subtree-dir: ")) verifiedPrefix = QString::fromUtf8(line.mid(17));
+      if (line.startsWith("git-subtree-split: ")) s.squashBaseSplit = line.mid(19).trimmed();
+    }
+    while (verifiedPrefix.endsWith('/')) verifiedPrefix.chop(1);
+    if (verifiedPrefix != s.options.prefix || s.squashBaseSplit.isEmpty()) break;
+    return {};
+  }
+  return QObject::tr("The native squash-import checkpoint is unavailable. No unrelated-history merge was attempted.");
 }
 QString persist(const Workflow::Snapshot &s, const QByteArray &split) {
   git_repository *repo = nullptr; git_config *config = nullptr; git_transaction *transaction = nullptr;
@@ -195,12 +241,30 @@ git::SubtreeWorkflow::Result git::SubtreeWorkflow::inspect(const QString &workdi
   if (QFileInfo(QString::fromUtf8(out).trimmed()).canonicalFilePath() != s.workdir) { error = QObject::tr("Select the repository working-tree root."); return result; }
   error = state(s); if (!error.isEmpty()) return result;
   error = prefixError(s.workdir, options.prefix, options.action == Add); if (!error.isEmpty()) return result;
-  error = checkNativePrefixLookup(s); if (!error.isEmpty()) return result;
+  const bool integration = options.action == Merge || options.action == CherryPick;
+  if (!integration) { error = checkNativePrefixLookup(s); if (!error.isEmpty()) return result; }
   error = run(s.workdir, {"ls-files", "--others", "-z", "--", options.prefix}, out); if (!error.isEmpty()) return result;
   if (!out.isEmpty()) { error = QObject::tr("The subtree folder contains untracked or ignored files. Move them aside before synchronizing."); return result; }
   if (options.action != Add) {
     error = run(s.workdir, {"rev-parse", "--verify", "HEAD:" + options.prefix}, s.prefixTree);
     if (!error.isEmpty()) return result;
+  }
+  if (integration) {
+    if (options.target.isEmpty() || options.target.contains(QChar::Null)) { error = QObject::tr("Choose an explicit subtree source commit."); return result; }
+    error = run(s.workdir, {"rev-parse", "--verify", "--end-of-options", options.target + "^{commit}"}, out); if (!error.isEmpty()) return result;
+    s.targetId = out.trimmed();
+    const auto source = SubtreeDiscovery::source(s.workdir, QString::fromLatin1(s.targetId));
+    if (!source.error.isEmpty()) { error = source.error; return result; }
+    bool recognized = false;
+    for (const auto &record : source.records) if (record.prefix == options.prefix) { s.options.squash = record.squash; recognized = true; break; }
+    if (!recognized) { error = QObject::tr("This commit does not have a proven relationship to the selected subtree. No root-level integration was attempted."); return result; }
+    error = run(s.workdir, {"rev-parse", QString::fromLatin1(s.targetId) + "^{tree}"}, out); if (!error.isEmpty()) return result; s.targetTree = out.trimmed();
+    if (options.action == CherryPick) {
+      error = run(s.workdir, {"cat-file", "commit", QString::fromLatin1(s.targetId)}, out); if (!error.isEmpty()) return result;
+      int parents = 0; for (const auto &line : out.left(out.indexOf("\n\n")).split('\n')) if (line.startsWith("parent ")) ++parents;
+      if (parents > 1) error = QObject::tr("Cherry-picking a merge commit requires an explicit mainline choice. Select a single-parent subtree commit.");
+    } else if (s.options.squash) error = squashBase(s);
+    return result;
   }
   if (options.annotate.contains(QChar::Null)) { error = QObject::tr("The annotation contains an invalid character."); return result; }
   if (options.action != Split) {
@@ -250,10 +314,44 @@ git::SubtreeWorkflow::Result git::SubtreeWorkflow::execute(const Snapshot &s) {
   auto current = inspect(s.workdir, s.options);
   if (!current.ok()) { result.error = current.error; return result; }
   const auto &fresh = current.snapshot;
-  if (fresh.headKey != s.headKey || fresh.indexBytes != s.indexBytes || fresh.config != s.config || fresh.prefixTree != s.prefixTree || fresh.localBranchId != s.localBranchId || fresh.remoteUrl != s.remoteUrl) {
+  if (fresh.headKey != s.headKey || fresh.indexBytes != s.indexBytes || fresh.config != s.config || fresh.prefixTree != s.prefixTree || fresh.localBranchId != s.localBranchId || fresh.remoteUrl != s.remoteUrl || fresh.targetId != s.targetId || fresh.squashBaseId != s.squashBaseId) {
     result.error = QObject::tr("Repository, subtree branch or configuration changed after review. Review the operation again; nothing was written."); return result;
   }
   const auto &o = s.options; QByteArray out;
+  if (o.action == Merge || o.action == CherryPick) {
+    QByteArray target = s.targetId;
+    if (o.action == Merge && o.squash) {
+      if (s.targetId == s.squashBaseSplit) target = s.squashBaseId;
+      else {
+        const auto message = "Squashed '" + o.prefix.toUtf8() + "/' changes\n\ngit-subtree-dir: " + o.prefix.toUtf8() + "\ngit-subtree-split: " + s.targetId + '\n';
+        result.error = run(s.workdir, {"-c", "commit.gpgsign=false", "commit-tree", QString::fromLatin1(s.targetTree), "-p", QString::fromLatin1(s.squashBaseId)}, out, &result.output, false, 120000, message);
+        if (!result.ok()) return result;
+        target = out.trimmed();
+      }
+    }
+    const auto kind = o.action == CherryPick ? QString("cherry-pick") : o.squashMerge ? QString("squash") : QString("merge");
+    result.error = writeMarker(s, kind, target); if (!result.ok()) return result;
+    QStringList args{"-c", "commit.gpgsign=false", "-c", "merge.autoStash=false", "-c", "rerere.autoupdate=false"};
+    if (o.action == CherryPick) args << "cherry-pick" << "--strategy=ort" << "-Xsubtree=" + o.prefix << QString::fromLatin1(target);
+    else {
+      args << "merge" << "--strategy=ort" << "-Xsubtree=" + o.prefix;
+      if (o.squashMerge) args << "--squash"; else args << "--no-ff";
+      if (o.noCommit || o.squashMerge) args << "--no-commit";
+      args << "--no-edit" << QString::fromLatin1(target);
+    }
+    result.error = run(s.workdir, args, out, &result.output);
+    QByteArray conflicts; run(s.workdir, {"ls-files", "--unmerged", "-z"}, conflicts); result.conflicts = !conflicts.isEmpty();
+    int staged = 0; const auto statusError = run(s.workdir, {"diff", "--cached", "--quiet", "HEAD", "--"}, out, nullptr, true, 120000, {}, &staged);
+    result.pending = QFileInfo::exists(QDir(s.gitdir).filePath(o.action == CherryPick ? "CHERRY_PICK_HEAD" : "MERGE_HEAD")) || (o.squashMerge && (staged == 1 || result.conflicts));
+    QByteArray head; run(s.workdir, {"rev-parse", "HEAD"}, head);
+    result.changed = head.trimmed() != s.headKey.mid(s.headKey.indexOf('\0') + 1) || staged == 1 || result.conflicts;
+    if (result.error.isEmpty() && !statusError.isEmpty()) result.error = statusError;
+    if (!result.pending) {
+      const auto cleanup = clearPending(s.workdir); if (result.error.isEmpty()) result.error = cleanup;
+    }
+    if (!result.ok() && result.changed) result.error += QObject::tr("\nNative subtree integration state was retained. Resolve/stage and Commit, or use Abort; no automatic reset or push was performed.");
+    return result;
+  }
   auto command = [&](const QStringList &args) { return run(s.workdir, QStringList{"-c", "commit.gpgsign=false", "-c", "merge.autoStash=false", "-c", "grep.patternType=basic", "subtree"} + args, out, &result.output); };
   if (o.action == Add || o.action == Pull) {
     QStringList args{o.action == Add ? "add" : "pull", "--prefix=" + o.prefix};
@@ -293,4 +391,90 @@ git::SubtreeWorkflow::Result git::SubtreeWorkflow::execute(const Snapshot &s) {
   if (!result.error.isEmpty() && result.changed)
     result.error += QObject::tr("\nThe operation may have changed repository state. Review Output and resolve/abort any native Git merge; no automatic reset was performed.");
   return result;
+}
+
+git::SubtreeWorkflow::Pending git::SubtreeWorkflow::pending(const QString &workdir) {
+  Pending result; result.workdir = QFileInfo(workdir).canonicalFilePath();
+  git_repository *repo = nullptr; git_reference *head = nullptr;
+  const auto release = qScopeGuard([&] { git_reference_free(head); git_repository_free(repo); });
+  if (git_repository_open_ext(&repo, result.workdir.toUtf8(), GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr)) {
+    result.error = QObject::tr("The subtree repository is unavailable."); return result;
+  }
+  result.gitdir = QDir(QString::fromUtf8(git_repository_path(repo))).absolutePath();
+  result.commonDir = QDir(QString::fromUtf8(git_repository_commondir(repo))).absolutePath();
+  const auto path = QDir(result.gitdir).filePath("git-manager-subtree-pending.json");
+  if (!QFileInfo::exists(path)) return result;
+  if (QFileInfo(path).isSymLink()) { result.error = QObject::tr("The subtree recovery marker must be a regular file."); return result; }
+  result.error = read(path, result.marker); if (!result.error.isEmpty()) return result;
+  QJsonParseError parse;
+  const auto document = QJsonDocument::fromJson(result.marker, &parse);
+  const auto object = document.object();
+  result.kind = object.value("kind").toString(); result.prefix = object.value("prefix").toString();
+  result.source = object.value("source").toString(); result.mergeTarget = object.value("mergeTarget").toString();
+  result.headKey = QByteArray::fromBase64(object.value("head").toString().toLatin1());
+  const QRegularExpression id("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\z");
+  if (parse.error != QJsonParseError::NoError || !QStringList{"merge", "squash", "cherry-pick"}.contains(result.kind) ||
+      !id.match(result.source).hasMatch() || !id.match(result.mergeTarget).hasMatch() ||
+      !result.headKey.startsWith("refs/heads/") || result.headKey.count('\0') != 1 ||
+      !id.match(QString::fromLatin1(result.headKey.mid(result.headKey.indexOf('\0') + 1))).hasMatch()) {
+    result.error = QObject::tr("The subtree recovery marker is invalid. Inspect native Git state before continuing."); return result;
+  }
+  if (git_repository_head(&head, repo) || !git_reference_target(head)) { result.error = QObject::tr("The pending subtree HEAD could not be read."); return result; }
+  char text[GIT_OID_MAX_HEXSIZE + 1]; git_oid_tostr(text, sizeof(text), git_reference_target(head));
+  const auto headKey = QByteArray(git_reference_name(head)) + '\0' + QByteArray(text);
+  const int nativeState = git_repository_state(repo);
+  if (headKey != result.headKey) {
+    if (nativeState == GIT_REPOSITORY_STATE_NONE) { result.finished = true; return result; }
+    result.error = QObject::tr("HEAD changed while a native subtree operation is pending. Inspect it in Git; no reset was attempted."); return result;
+  }
+  if (result.kind != "squash") {
+    const auto marker = QDir(result.gitdir).filePath(result.kind == "merge" ? "MERGE_HEAD" : "CHERRY_PICK_HEAD");
+    if (!QFileInfo::exists(marker)) {
+      if (nativeState == GIT_REPOSITORY_STATE_NONE) result.finished = true;
+      else result.error = QObject::tr("The native operation no longer matches the saved subtree operation.");
+      return result;
+    }
+    QByteArray target; result.error = read(marker, target); if (!result.error.isEmpty()) return result;
+    if (target.trimmed() != result.mergeTarget.toLatin1()) { result.error = QObject::tr("The native subtree source changed. Reload and inspect Git state."); return result; }
+  } else if (nativeState != GIT_REPOSITORY_STATE_NONE) {
+    result.error = QObject::tr("Another native Git operation replaced the saved subtree squash."); return result;
+  }
+  result.active = true; return result;
+}
+
+QString git::SubtreeWorkflow::clearPending(const QString &workdir) {
+  const auto current = pending(workdir);
+  if (current.gitdir.isEmpty()) return current.error;
+  const auto path = QDir(current.gitdir).filePath("git-manager-subtree-pending.json");
+  if (QFileInfo(path).isSymLink()) return QObject::tr("The subtree marker must not be a symbolic link.");
+  return !QFileInfo::exists(path) || QFile::remove(path) ? QString() : QObject::tr("Could not remove completed subtree recovery metadata.");
+}
+
+git::SubtreeWorkflow::Result git::SubtreeWorkflow::abort(const Pending &snapshot) {
+  Result result; result.snapshot.workdir = snapshot.workdir;
+  QLockFile lock(QDir(snapshot.commonDir).filePath("git-manager-subtree.lock"));
+  if (!lock.tryLock(0)) { result.error = QObject::tr("Another subtree operation is running."); return result; }
+  const auto current = pending(snapshot.workdir);
+  if (!current.error.isEmpty()) { result.error = current.error; return result; }
+  if (current.marker != snapshot.marker || current.headKey != snapshot.headKey) { result.error = QObject::tr("The subtree recovery state changed. Reload before aborting."); return result; }
+  if (current.finished) { result.error = clearPending(snapshot.workdir); return result; }
+  if (!current.active) { result.error = QObject::tr("No subtree integration is pending."); return result; }
+  QByteArray out;
+  result.error = run(snapshot.workdir, {"diff", "--cached", "--no-renames", "--name-only", "-z", QString::fromLatin1(current.headKey.mid(current.headKey.indexOf('\0') + 1)), "--"}, out);
+  if (!result.ok()) return result;
+  const auto prefix = current.prefix.toUtf8();
+  for (const auto &path : out.split('\0'))
+    if (!path.isEmpty() && path != prefix && !path.startsWith(prefix + '/')) {
+      result.error = QObject::tr("New staging outside the subtree would be discarded by native Abort. Commit or unstage it explicitly before aborting; no staging or working bytes were discarded."); return result;
+    }
+  result.error = run(snapshot.workdir, {"ls-files", "-v", "-z"}, out); if (!result.ok()) return result;
+  for (const auto &entry : out.split('\0'))
+    if (!entry.isEmpty() && (entry[0] == 'S' || (entry[0] >= 'a' && entry[0] <= 'z'))) {
+      result.error = QObject::tr("Clear Assume Unchanged and Skip Worktree flags before aborting the subtree operation; hidden working changes were kept."); return result;
+    }
+  QStringList args = current.kind == "merge" ? QStringList{"merge", "--abort"} : current.kind == "cherry-pick" ? QStringList{"cherry-pick", "--abort"}
+      : QStringList{"reset", "--merge", QString::fromLatin1(current.headKey.mid(current.headKey.indexOf('\0') + 1))};
+  result.error = run(snapshot.workdir, args, out, &result.output); result.changed = true;
+  if (result.ok()) result.error = clearPending(snapshot.workdir);
+  result.pending = !result.ok(); return result;
 }

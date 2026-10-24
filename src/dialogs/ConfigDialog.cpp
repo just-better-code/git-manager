@@ -14,7 +14,6 @@
 #include "DeleteBranchDialog.h"
 #include "DiffPanel.h"
 #include "NewBranchDialog.h"
-#include "PluginsPanel.h"
 #include "RemoteTableModel.h"
 #include "SubmoduleDelegate.h"
 #include "SubmoduleTableModel.h"
@@ -811,13 +810,6 @@ ConfigDialog::ConfigDialog(RepoView *view, Index index) : QDialog(view) {
   search->setCheckable(true);
 
   mStack->addWidget(new SearchPanel(view, this));
-
-  // Add plugins panel.
-  QAction *plugins = toolbar->addAction(QIcon(":/plugins.png"), tr("Plugins"));
-  plugins->setActionGroup(mActions);
-  plugins->setCheckable(true);
-
-  mStack->addWidget(new PluginsPanel(view->repo(), this));
 
   // Add LFS panel.
   QAction *lfs = toolbar->addAction(QIcon(":/lfs.png"), tr("LFS"));

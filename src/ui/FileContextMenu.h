@@ -26,8 +26,6 @@ public:
                   const git::Index &index = git::Index(),
                   QWidget *parent = nullptr);
 
-  QAction *doubleClickAction() { return mDoubleClickAction; }
-
 private slots:
   void ignoreFile();
 
@@ -42,7 +40,6 @@ private:
 
   RepoView *mView;
   QStringList mFiles;
-  QAction *mDoubleClickAction{nullptr};
   void addIndexFlagsActions(const QStringList &files);
 
   friend class TestTreeView;

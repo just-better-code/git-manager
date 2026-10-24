@@ -58,7 +58,6 @@ public:
   static QDir dictionariesDir();
   static QDir lexerDir();
   static QDir themesDir();
-  static QDir pluginsDir();
 
   static QDir userDir();
 

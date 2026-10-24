@@ -254,89 +254,24 @@ FileContextMenu::FileContextMenu(RepoView *view, const QStringList &files,
   if (supplemental) {
     if (files.size() == 1) {
       const QString path = repo.workdir().filePath(files.first());
-      mDoubleClickAction = addAction(tr("Open File"), this, [path] {
+      auto open = addAction(tr("Open File"), this, [path] {
         QDesktopServices::openUrl(QUrl::fromLocalFile(path));
       });
-      mDoubleClickAction->setEnabled(QFileInfo::exists(path));
+      open->setEnabled(QFileInfo::exists(path));
       addAction(tr("Copy Relative Path"), this, [files] { QApplication::clipboard()->setText(files.first()); });
     }
     return;
   }
   if (!diff.isValid()) return;
 
-  // Create external tools.
-  QList<ExternalTool *> showTools;
-  QList<ExternalTool *> editTools;
-  QList<ExternalTool *> diffTools;
-  QList<ExternalTool *> diffToLocalTools;
-  QList<ExternalTool *> mergeTools;
+  QList<ExternalTool *> showTools, editTools;
   for (const QString &file : files) {
-    // Convert to absolute path.
-    QString path = repo.workdir().filePath(file);
-
-    // Add show tool.
+    const auto path = repo.workdir().filePath(file);
     showTools.append(new ShowTool(path, this));
-
-    // Add edit tool.
     editTools.append(new EditTool(path, this));
-
-    ExternalTool *tool = nullptr;
-    // Add diff to local
-    if ((tool = ExternalTool::create(file, diff, repo, true, this))) {
-      Q_ASSERT(tool->kind() == ExternalTool::Diff);
-      diffToLocalTools.append(tool);
-      connect(tool, &ExternalTool::error, [this](ExternalTool::Error error) {
-        if (error != ExternalTool::BashNotFound)
-          return;
-
-        QString title = tr("Bash Not Found");
-        QString text = tr("Bash was not found on your PATH.");
-        QMessageBox msg(QMessageBox::Warning, title, text, QMessageBox::Ok,
-                        this);
-        msg.setInformativeText(
-            tr("Bash is required to execute external tools."));
-        msg.exec();
-      });
-    }
-
-    // Add diff or merge tool.
-    if ((tool = ExternalTool::create(file, diff, repo, false, this))) {
-      switch (tool->kind()) {
-        case ExternalTool::Diff:
-          diffTools.append(tool);
-          break;
-
-        case ExternalTool::Merge:
-          mergeTools.append(tool);
-          break;
-
-        case ExternalTool::Show: // fall through
-        case ExternalTool::Edit:
-          Q_ASSERT(false);
-          break;
-      }
-
-      connect(tool, &ExternalTool::error, [this](ExternalTool::Error error) {
-        if (error != ExternalTool::BashNotFound)
-          return;
-
-        QString title = tr("Bash Not Found");
-        QString text = tr("Bash was not found on your PATH.");
-        QMessageBox msg(QMessageBox::Warning, title, text, QMessageBox::Ok,
-                        this);
-        msg.setInformativeText(
-            tr("Bash is required to execute external tools."));
-        msg.exec();
-      });
-    }
   }
-
-  // Add external tool actions.
   addExternalToolsAction(showTools);
   addExternalToolsAction(editTools);
-  addExternalToolsAction(diffTools);
-  mDoubleClickAction = addExternalToolsAction(diffToLocalTools);
-  addExternalToolsAction(mergeTools);
 
   if (!isEmpty())
     addSeparator();
@@ -715,13 +650,6 @@ FileContextMenu::addExternalToolsAction(const QList<ExternalTool *> &tools) {
           kind = tr("edit");
           break;
 
-        case ExternalTool::Diff:
-          kind = tr("diff");
-          break;
-
-        case ExternalTool::Merge:
-          kind = tr("merge");
-          break;
       }
 
       QString title = tr("External Tool Not Found");
