@@ -16,7 +16,12 @@
 #include "git2/buffer.h"
 #include "git2/clone.h"
 #include "git2/remote.h"
+#include "git2/refs.h"
+#include "git2/refspec.h"
+#include "git2/repository.h"
+#include "git2/version.h"
 #include "git2/signature.h"
+#include "git2/transaction.h"
 #include "git2/sys/errors.h"
 #include <libssh2.h>
 #include <QCoreApplication>
@@ -30,7 +35,9 @@
 #include <QUrl>
 #include <QVector>
 #include <functional>
+#include <QScopeGuard>
 #include <cstdint>
+#include <algorithm>
 
 namespace git {
 
@@ -534,8 +541,152 @@ void Remote::setUrl(const QString &url) {
   git_remote_set_url(repo, git_remote_name(d.data()), url.toUtf8());
 }
 
-Result Remote::fetch(Callbacks *callbacks, bool tags, bool prune) {
+bool Remote::supportsFetchDepth() {
+#if LIBGIT2_VERSION_MAJOR > 1 || (LIBGIT2_VERSION_MAJOR == 1 && LIBGIT2_VERSION_MINOR >= 9)
+  return true;
+#else
+  return false;
+#endif
+}
+
+bool Remote::isShallow() const {
+  return isValid() && git_repository_is_shallow(git_remote_owner(d.data())) == 1;
+}
+
+Result Remote::heads(Callbacks *callbacks, QList<Head> &heads) {
+  heads.clear();
+  git_remote *remote = nullptr;
+  if (const int error = git_remote_dup(&remote, d.data())) return error;
+  git_remote_callbacks cbs = GIT_REMOTE_CALLBACKS_INIT;
+  const auto release = qScopeGuard([&] {
+#ifndef USE_SYSTEM_LIBGIT2
+    git_remote_disconnect(remote, &cbs);
+#else
+    git_remote_disconnect(remote);
+#endif
+    git_remote_free(remote);
+  });
+#ifndef USE_SYSTEM_LIBGIT2
+  cbs.connected = &Remote::Callbacks::connected;
+  cbs.about_to_disconnect = &Remote::Callbacks::about_to_disconnect;
+#endif
+  cbs.credentials = &Remote::Callbacks::credentials;
+  cbs.certificate_check = &Remote::Callbacks::certificate;
+  cbs.remote_ready = &Remote::Callbacks::remoteReady;
+  cbs.payload = callbacks;
+  git_proxy_options proxyOpts = GIT_PROXY_OPTIONS_INIT;
+  const auto proxy = proxyUrl(url(), proxyOpts.type);
+  proxyOpts.url = proxy.constData();
+  if (const int error = git_remote_connect(remote, GIT_DIRECTION_FETCH, &cbs, &proxyOpts, nullptr)) return error;
+  const git_remote_head **advertised = nullptr;
+  size_t count = 0;
+  if (const int error = git_remote_ls(&advertised, &count, remote)) return error;
+  for (size_t i = 0; i < count; ++i) {
+    const auto name = QString::fromUtf8(advertised[i]->name);
+    if (name.startsWith("refs/heads/") && Reference::isNameValid(name))
+      heads << Head{name.mid(11), Id(advertised[i]->oid)};
+  }
+  std::sort(heads.begin(), heads.end(), [](const Head &a, const Head &b) { return a.name < b.name; });
+  return 0;
+}
+
+QStringList Remote::fetchRefspecs() const {
+  git_strarray values{};
+  QStringList result;
+  if (!git_remote_get_fetch_refspecs(&values, d.data()))
+    for (size_t i = 0; i < values.count; ++i) result << QString::fromUtf8(values.strings[i]);
+  git_strarray_dispose(&values);
+  return result;
+}
+
+QStringList Remote::historyRefspecs() const {
+  QStringList result, exclusions;
+  for (const auto &value : fetchRefspecs()) {
+    if (value.startsWith('^')) { exclusions << value; continue; }
+    git_refspec *parsed = nullptr;
+    if (git_refspec_parse(&parsed, value.toUtf8().constData(), true)) continue;
+    const auto source = QString::fromUtf8(git_refspec_src(parsed));
+    git_refspec_free(parsed);
+    if (!source.startsWith("refs/heads/")) continue;
+    const auto canonical = '+' + source + ":refs/remotes/" + name() + '/' + source.mid(11);
+    if (!result.contains(canonical)) result << canonical;
+  }
+  return result.isEmpty() ? result : result + exclusions;
+}
+
+Result Remote::rememberFetchRefspecs(const QString &expectedConfigUrl, const QStringList &expected, const QStringList &additions) {
+  git_config *config = nullptr;
+  git_transaction *transaction = nullptr;
+  const auto release = qScopeGuard([&] { git_transaction_free(transaction); git_config_free(config); });
+  if (const int error = git_repository_config(&config, git_remote_owner(d.data()))) return error;
+  if (const int error = git_config_lock(&transaction, config)) return error;
+  git_buf configuredUrl = GIT_BUF_INIT;
+  const auto urlKey = QString("remote.%1.url").arg(QString::fromUtf8(git_remote_name(d.data()))).toUtf8();
+  const int urlError = git_config_get_string_buf(&configuredUrl, config, urlKey.constData());
+  const auto actualUrl = QString::fromUtf8(configuredUrl.ptr, configuredUrl.size);
+  git_buf_dispose(&configuredUrl);
+  if (urlError || actualUrl != expectedConfigUrl) {
+    git_error_set_str(GIT_ERROR_CONFIG, "Fetch completed, but the remote URL changed. Fetch configuration was kept unchanged.");
+    return GIT_EMODIFIED;
+  }
+  const auto key = QString("remote.%1.fetch").arg(QString::fromUtf8(git_remote_name(d.data()))).toUtf8();
+  QStringList current;
+  const int error = git_config_get_multivar_foreach(config, key.constData(), nullptr,
+      [](const git_config_entry *entry, void *payload) {
+        static_cast<QStringList *>(payload)->append(QString::fromUtf8(entry->value)); return 0;
+      }, &current);
+  if (error && error != GIT_ENOTFOUND) return error;
+  if (current != expected) {
+    git_error_set_str(GIT_ERROR_CONFIG, "Fetch completed, but remote fetch configuration changed. It was kept unchanged.");
+    return GIT_EMODIFIED;
+  }
+  for (const auto &value : additions) {
+    if (current.contains(value)) continue;
+    const auto exact = ("^" + QRegularExpression::escape(value) + "$").toUtf8();
+    if (const int error = git_config_set_multivar(config, key.constData(), exact.constData(), value.toUtf8().constData())) return error;
+    current << value;
+  }
+  return git_transaction_commit(transaction);
+}
+
+Result Remote::fetch(Callbacks *callbacks, bool tags, bool prune, int depth, const QStringList &refspecs) {
+  git_remote *explicitRemote = nullptr;
+  const auto releaseRemote = qScopeGuard([&] { git_remote_free(explicitRemote); });
+  git_remote *target = d.data();
+  if (!refspecs.isEmpty()) {
+    // Named remotes also update configured passive refspecs, even when the
+    // caller supplies explicit mappings. Keep these fetches isolated.
+    git_remote_create_options options = GIT_REMOTE_CREATE_OPTIONS_INIT;
+    options.repository = git_remote_owner(d.data());
+    options.flags = GIT_REMOTE_CREATE_SKIP_INSTEADOF | GIT_REMOTE_CREATE_SKIP_DEFAULT_FETCHSPEC;
+    if (const int error = git_remote_create_with_opts(&explicitRemote, git_remote_url(d.data()), &options)) return error;
+    target = explicitRemote;
+  }
+  for (const auto &value : refspecs) {
+    git_refspec *parsed = nullptr;
+    if (const int error = git_refspec_parse(&parsed, value.toUtf8().constData(), true)) return error;
+    const auto release = qScopeGuard([&] { git_refspec_free(parsed); });
+    const auto destination = git_refspec_dst(parsed);
+    if (!destination || QByteArray(destination).contains('*')) continue;
+    git_reference *ref = nullptr;
+    if (!git_reference_lookup(&ref, git_remote_owner(d.data()), destination)) {
+      const bool symbolic = git_reference_type(ref) == GIT_REFERENCE_SYMBOLIC;
+      git_reference_free(ref);
+      if (symbolic) {
+        git_error_set_str(GIT_ERROR_REFERENCE, "The fetch destination is symbolic. It was not updated.");
+        return GIT_EINVALIDSPEC;
+      }
+    }
+  }
   git_fetch_options opts = GIT_FETCH_OPTIONS_INIT;
+#if LIBGIT2_VERSION_MAJOR > 1 || (LIBGIT2_VERSION_MAJOR == 1 && LIBGIT2_VERSION_MINOR >= 9)
+  opts.depth = depth;
+#else
+  if (depth) {
+    git_error_set_str(GIT_ERROR_NET, "This libgit2 version does not support shallow fetch.");
+    return GIT_ENOTSUPPORTED;
+  }
+#endif
 #ifndef USE_SYSTEM_LIBGIT2
   opts.callbacks.connected = &Remote::Callbacks::connected;
   opts.callbacks.about_to_disconnect = &Remote::Callbacks::about_to_disconnect;
@@ -560,7 +711,12 @@ Result Remote::fetch(Callbacks *callbacks, bool tags, bool prune) {
   // Write reflog message.
   QString msg = QString("fetch: %1").arg(name());
 
-  return git_remote_fetch(d.data(), nullptr, &opts, msg.toUtf8());
+  QVector<QByteArray> storage;
+  for (const auto &refspec : refspecs) storage << refspec.toUtf8();
+  QVector<char *> raw;
+  for (auto &refspec : storage) raw << refspec.data();
+  git_strarray array{raw.data(), size_t(raw.size())};
+  return git_remote_fetch(target, refspecs.isEmpty() ? nullptr : &array, &opts, msg.toUtf8());
 }
 
 Result Remote::push(Callbacks *callbacks, const QStringList &refspecs) {
@@ -622,9 +778,22 @@ Result Remote::push(Callbacks *callbacks, const Reference &src,
 }
 
 Result Remote::clone(Callbacks *callbacks, const QString &url,
-                     const QString &path, bool bare) {
+                     const QString &path, bool bare, int depth) {
+  if (depth < 0) {
+    git_error_set_str(GIT_ERROR_INVALID, "Clone history depth must not be negative.");
+    return GIT_EINVALID;
+  }
   git_repository *repo = nullptr;
   git_clone_options opts = GIT_CLONE_OPTIONS_INIT;
+#if LIBGIT2_VERSION_MAJOR > 1 || (LIBGIT2_VERSION_MAJOR == 1 && LIBGIT2_VERSION_MINOR >= 9)
+  opts.fetch_opts.depth = depth;
+  if (depth) opts.local = GIT_CLONE_NO_LOCAL;
+#else
+  if (depth) {
+    git_error_set_str(GIT_ERROR_NET, "This libgit2 version does not support shallow clone.");
+    return GIT_ENOTSUPPORTED;
+  }
+#endif
 #ifndef USE_SYSTEM_LIBGIT2
   opts.fetch_opts.callbacks.connected = &Remote::Callbacks::connected;
   opts.fetch_opts.callbacks.about_to_disconnect =
@@ -642,7 +811,9 @@ Result Remote::clone(Callbacks *callbacks, const QString &url,
   QByteArray proxy = proxyUrl(url, opts.fetch_opts.proxy_opts.type);
   opts.fetch_opts.proxy_opts.url = proxy;
 
-  return git_clone(&repo, url.toUtf8(), path.toUtf8(), &opts);
+  Result result = git_clone(&repo, url.toUtf8(), path.toUtf8(), &opts);
+  git_repository_free(repo);
+  return result;
 }
 
 QByteArray Remote::proxyUrl(const QString &url, git_proxy_t &type) {

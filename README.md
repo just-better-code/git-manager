@@ -1,208 +1,60 @@
-[![Gittyup Status](https://github.com/Murmele/Gittyup/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/Murmele/Gittyup/actions/workflows/build.yml)
-[![Matrix](https://img.shields.io/matrix/Gittyup:matrix.org?label=Matrix%20Chat)](https://matrix.to/#/#Gittyup:matrix.org)
-[![Donate Liberapay](https://liberapay.com/assets/widgets/donate.svg)](https://liberapay.com/Gittyup/donate)
+# Git Manager 0.9.0
 
-<a href="https://flathub.org/apps/details/com.github.Murmele.Gittyup">
-<img
-    src="https://flathub.org/assets/badges/flathub-badge-i-en.png"
-    alt="Download Gittyup on Flathub"
-    width="240px"/>
-</a>
+Git Manager — персональний Git-клієнт для Linux на основі [Gittyup](https://github.com/Murmele/Gittyup), який продовжує проєкт GitAhead. Він поєднує навігацію репозиторіями та гілками, зміни файлів, історію комітів, перегляд diff і Git Flow в одному робочому просторі Qt. Інтерфейс враховує сценарії SmartGit, але не заявляє повного паритету з ним.
 
-Gittyup
-==================================
+Застосунок використовує C++17, Qt 6 і libgit2. Проєкт призначений для особистого використання на Ubuntu 26.04 amd64. Вихідний код зберігає ліцензію MIT upstream-проєкту; див. [LICENSE.md](LICENSE.md). Реалізацію версії 0.9.0 схвалено; решту роботи перенесено до наступних цілей у [беклозі](docs/BACKLOG.md).
 
-Gittyup is a graphical Git client designed to help you understand and manage your source code history. The [latest stable release](https://github.com/Murmele/Gittyup/releases/latest)
-is available either as pre-built flatpak for Linux, 32 / 64 binary for Windows, macOS,
-or can be built from source by following the directions [below](https://github.com/Murmele/Gittyup#how-to-build).
+Реалізація Git Manager на основі Gittyup повністю згенерована Codex.
 
-The [latest development version](https://github.com/Murmele/Gittyup/releases/tag/development) is available pre-built as well.
+## Можливості
 
-Gittyup is a continuation of the [GitAhead](https://github.com/gitahead/gitahead) client.
+- Перспективи Main і History з навігацією репозиторіями та гілками, станом файлів, графом комітів і панелями зі змінюваним розміром.
+- Unified і side-by-side diff, фільтр файлів, stage/unstage (зокрема вибраних змін), Discard із підтвердженням та Index Editor.
+- Діалог коміту з amend, Commit & Push і скасуванням останнього коміту.
+- Основні операції Git: fetch, pull, push, merge, rebase, cherry-pick, stash і blame.
+- Git Flow із конфігураціями Full і Light, власними префіксами гілок і remote, окремими діалогами Configure, Start, Integrate і Finish. Integrate пропонує merge або rebase; Finish — merge commit, squash або rebase. Fetch і видалення локальної/віддаленої гілки задаються явно. Після розв'язання конфліктів незавершену операцію можна продовжити або скасувати.
+- Налаштовуваний toolbar, вбудований Conflict Solver та перевірки whitespace і довжини рядків.
 
-![Gittyup](https://raw.githubusercontent.com/Murmele/Gittyup/master/rsrc/screenshots/main_dark_orig.png)
+Каталоги англійської та української мов доступні; наповнення українського перекладу відкладене, неперекладені рядки показуються англійською. Деталі — у [нотатках про локалізацію](docs/DEVELOPMENT.md).
 
-Table of contents
-=================
-<!--ts-->
-   * [Features](#features)
-   * [How to Get Help](#how-to-get-help)
-   * [Build Environment](#build-environment)
-   * [Dependencies](#dependencies)
-   * [How to Build](#how-to-build)
-   * [How to Install](#how-to-install)
-      * [Flatpak from terminal](#flatpak-from-terminal)
-   * [How to Contribute](#how-to-contribute)
-   * [License](#license)
-<!--te-->
+## Встановлення на Ubuntu
 
-Features
----------------
-To get an overview of the current features please have a look at the [GitHub Page](https://murmele.github.io/Gittyup/)
+Якщо у вас є пакет Git Manager `.deb`, відкрийте його у встановлювачі Ubuntu або виконайте:
 
-How to Get Help
----------------
-
-Ask questions about building or using Gittyup on
-[Stack Overflow](http://stackoverflow.com/questions/tagged/gittyup) by
-including the `gittyup` tag. Remember to search for existing questions
-before creating a new one.
-
-Report bugs in Gittyup by opening an issue in the
-[issue tracker](https://github.com/Murmele/gittyup/issues).
-Remember to search for existing issues before creating a new one.
-
-If you still need help, check out our Matrix channel
-[Gittyup:matrix.org](https://matrix.to/#/#Gittyup:matrix.org).
-
-Build Environment
------------------
-
-* C++11 compiler
-  * Windows - MSVC >= 2017 recommended
-  * Linux - GCC >= 6.2 recommended
-  * macOS - Xcode >= 10.1 recommended
-* CMake >= 3.19
-* Ninja (optional)
-
-Dependencies
-------------
-
-External dependencies can be satisfied by system libraries or installed
-separately. Included dependencies are submodules of this repository. Some
-submodules are optional or may also be satisfied by system libraries.
-
-**External Dependencies**
-
-* Qt (required >= 6.4)
-
-**Included Dependencies**
-
-* libgit2 (required)
-* cmark (required)
-* git (only needed for the credential helpers)
-* libssh2 (needed by `libgit2` for SSH support)
-* openssl (needed by `libssh2` and `libgit2` on some platforms)
-
-Note that building `OpenSSL` on Windows requires `Perl` and `NASM`.
-
-How to Build
-------------
-
-**Initialize Submodules**
-
-    git submodule init
-    git submodule update --depth 1
-
-**Build OpenSSL**
-
-    # Start from root of gittyup repo.
-    cd dep/openssl/openssl
-
-Windows:
-
-    perl Configure VC-WIN64A
-    nmake
-
-macOS (Intel):
-
-    ./Configure darwin64-x86_64-cc no-shared
-    make
-    
-macOS (Apple Silicon)
-
-    ./Configure darwin64-arm64-cc no-shared
-    make
-    
-Linux:
-
-    ./config -fPIC
-    make
-
-**Configure Build**
-
-    # Start from root of gittyup repo.
-    mkdir -p build/release
-    cd build/release
-    cmake -G Ninja -DCMAKE_BUILD_TYPE=Release ../..
-
-If you have Qt installed in a non-standard location, you may have to
-specify the path to Qt by passing `-DCMAKE_PREFIX_PATH=<path-to-qt>`
-where `<path-to-qt>` points to the Qt install directory that contains
-`bin`, `lib`, etc.
-
-**Build**
-```
-    ninja
-```
-    
-### A Convenient Shell Script for Ubuntu is available [here](https://raw.githubusercontent.com/Murmele/Gittyup/master/pack/buildUbuntu.sh), and will install all the necessary prerequisites, and build a release version for immediate use.
-
-How to Install
------------------
-### Linux
-
-The easiest way to install Gittyup is by using [Flatpak](https://flathub.org/apps/details/com.github.Murmele.Gittyup).
-
-**Arch Linux**
-
-Install the `gittyup` package from the Arch User Repository.
-
-	git clone https://aur.archlinux.org/gittyup.git
-	cd gittyup
-	makepkg -si
-
-Or use an AUR helper.
-Install `gittyup-git` for the VCS build.
-
-### Mac OS
-
-**Homebrew**
-
-Install the `gittyup` cask from [Homebrew](https://formulae.brew.sh/cask/gittyup).
-
-    brew install gittyup
-
-### Flatpak from terminal
-
-If you want a more pure console use, this script run flatpak version disowning the process and silence the output pushing it to /dev/null.
-Just save the script somewhere in your path, for example `/usr/bin` (or `~/.local/bin` if you have exported it), give execution permissions `chmod +x`, and run `gittyup` from your terminal.
-
-```bash
-#!/bin/bash
-DIR=$(dirname "${BASH_SOURCE[0]}")
-function run_disown() {
-    "$@" & disown
-}
-function run_disown_silence(){
-    run_disown "$@" 1>/dev/null 2>/dev/null
-}
-run_disown_silence flatpak run com.github.Murmele.Gittyup
+```sh
+sudo apt install ./git-manager_0.9.0_amd64.deb
 ```
 
-How to Contribute
------------------
+Пакет містить зафіксований рушій git-flow-next 2.1.0 і ярлик застосунку. Цільове середовище — Ubuntu 26.04 amd64. Пакети CI завантажуються з **Artifacts** на сторінці відповідного [запуску GitHub Actions](https://github.com/just-better-code/git-manager/actions/workflows/build.yml). Самостійне збирання описане нижче; деталі перевірок — у [docs/HANDOFF.md](docs/HANDOFF.md).
 
-We welcome contributions of all kinds, including bug fixes, new features,
-documentation and translations. By contributing, you agree to release
-your contributions under the terms of the license.
+## Збирання під Linux
 
-Contribute by following the typical
-[GitHub workflow](https://docs.github.com/en/get-started/quickstart/github-flow)
-for pull requests. Fork the repository and make changes on a new named
-branch. Create pull requests against the `master` branch. Follow the
-[seven guidelines](https://chris.beams.io/posts/git-commit/) to writing a
-great commit message.
+Встановіть Git, CMake 3.19 або новішої версії, компілятор C++17, Python 3, пакети розробки Qt 6.4 або новішої версії, OpenSSL і libssh2. Для Debian або Ubuntu потрібні такі пакети:
 
-Prior to committing a change, please use `cl-fmt.sh` to ensure your code
-adheres to the formatting conventions for this project. You can also use the
-`setup-env.sh` script to install a pre-commit hook which will automatically
-run `clang-format` against all modified files.
+```sh
+sudo apt install build-essential cmake ninja-build pkg-config python3 \
+  qt6-base-dev qt6-5compat-dev qt6-svg-dev qt6-tools-dev qt6-tools-dev-tools \
+  libssl-dev libssh2-1-dev zlib1g-dev desktop-file-utils dpkg-dev
+git submodule update --init --depth 1
+bash scripts/setup-git-flow.sh
+bash scripts/dev.sh configure
+bash scripts/dev.sh build
+```
 
-Prior to pushing a change, please ensure you run the unit tests to avoid any
-regressions. These are run using `ctest` in `<build-dir>`.
+Запустіть застосунок командою `bash scripts/dev.sh run /path/to/repository`. Щоб зібрати й перевірити Ubuntu-пакет, виконайте `bash scripts/dev.sh package 0.9.0`, а потім `bash scripts/dev.sh verify-package build/packages/<package>.deb`. Верифікатор перевіряє розпакований пакет і ярлик без встановлення. Деталі збирання та цільових перевірок наведені в [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-License
--------
+Workflow [GitHub Actions](https://github.com/just-better-code/git-manager/actions/workflows/build.yml) налаштований на push, pull request і ручний запуск. Він збирає проєкт на Ubuntu 26.04, готує зафіксований рушій Flow, виконує вибрані перевірки, збирає та верифікує `.deb`. Поточний стан запуску дивіться на сторінці workflow.
 
-Gittyup and its predecessor GitAhead are licensed under the MIT license. See LICENSE.md for details.
+## Коротко про Git Flow
+
+1. Відкрийте **Branch → Git Flow** і виберіть **Full** або **Light**. Налаштуйте для репозиторію назви гілок, префікси й remote.
+2. Натисніть **Start Feature**, щоб створити topic-гілку. Виберіть базову гілку, тег або коміт і вкажіть, чи виконувати Fetch.
+3. Використайте **Integrate**, щоб додати батьківську гілку до topic, вибравши merge або rebase та потребу у Fetch.
+4. У **Finish Feature** виберіть merge commit, squash або rebase, перевірте повідомлення та вкажіть, чи видаляти локальну або віддалену гілку. Віддалена гілка видаляється після успішного локального завершення.
+5. Якщо операція зупинилася через конфлікти, розв'яжіть їх, додайте файли до index, знову відкрийте Git Flow і натисніть **Continue**. **Abort** скасовує незавершену операцію. Finish і Continue не виконують автоматичного Push.
+
+Докладніше про відновлення після помилок і крайові випадки читайте в [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), про реалізовані сценарії та прогалини — у [docs/SMARTGIT-PARITY.md](docs/SMARTGIT-PARITY.md), а про передачу й перевірки — у [docs/HANDOFF.md](docs/HANDOFF.md).
+
+## Подяки
+
+Git Manager створено на основі Gittyup, який продовжує GitAhead; авторство upstream і ліцензію MIT збережено. Набір іконок команд — [Lucide](https://lucide.dev/), що базується на [Feather](https://feathericons.com/). Повідомлення про ліцензії ISC і MIT збережені в [rsrc/lucide/LICENSE](rsrc/lucide/LICENSE) та пакеті Ubuntu. Іконки команд проєкту мають ліцензію MIT; див. [rsrc/commands](rsrc/commands/README.md).

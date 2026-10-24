@@ -69,6 +69,8 @@ public:
     ShowChangedFilesInSingleView,
     HideUntracked,
     Language,
+    ReplaceBranchNameSpaces,
+    BranchNameSpaceReplacement,
   };
   Q_ENUM(Id)
 

@@ -13,8 +13,11 @@
 #include "git/Reference.h"
 #include <QListView>
 #include <QTimer>
+#include <QSet>
 
 class Index;
+class QAbstractListModel;
+class QAbstractItemDelegate;
 
 namespace git {
 class Commit;
@@ -25,7 +28,7 @@ class CommitList : public QListView {
   Q_OBJECT
 
 public:
-  enum Role { DiffRole = Qt::UserRole, CommitRole, GraphRole, GraphColorRole };
+  enum Role { DiffRole = Qt::UserRole, CommitRole, GraphRole, GraphColorRole, LocalOnlyRole, SubtreeRootRole };
   enum class RefsFilter {
     AllRefs,
     SelectedRef,
@@ -33,6 +36,10 @@ public:
   };
 
   CommitList(Index *index, QWidget *parent = nullptr);
+  static QAbstractListModel *createPickerModel(const git::Repository &repo, QObject *parent);
+  static QAbstractItemDelegate *createPickerDelegate(const git::Repository &repo, QObject *parent);
+  static void configurePicker(QAbstractListModel *model, const QStringList &roots,
+                              const QString &filter, bool includeTracked);
 
   // Get the status diff item.
   git::Diff status() const;
@@ -49,6 +56,7 @@ public:
   void setFilter(const QString &filter);
   void setPathspec(const QString &pathspec, bool index = false);
   void setCommits(const QList<git::Commit> &commits);
+  void setSubtreeRoots(const QSet<QString> &roots);
 
   void selectReference(const git::Reference &ref);
   void resetSelection(bool spontaneous = false);
@@ -71,6 +79,7 @@ public:
 
 signals:
   void statusChanged(bool dirty);
+  void historySelectionChanged();
   void diffSelected(const git::Diff diff, const QString &file = QString(),
                     bool spontaneous = false);
 

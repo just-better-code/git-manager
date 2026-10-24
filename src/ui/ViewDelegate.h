@@ -5,7 +5,7 @@
 
 /*!
  * \brief The ViewDelegate class
- * Delegate used by the ColumnView and TreeView to paint the badges (M/A/?)
+ * Delegate used by TreeView to paint the badges (M/A/?)
  */
 class ViewDelegate : public QItemDelegate {
 public:

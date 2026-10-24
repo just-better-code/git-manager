@@ -43,7 +43,6 @@
         <file>new@2x.png</file>
         <file>open.png</file>
         <file>open@2x.png</file>
-        <file>plugins.png</file>
         <file>plugins@2x.png</file>
         <file>pull@2x.png</file>
         <file>push@2x.png</file>
@@ -69,5 +68,61 @@
         <file>logo-type_light@2x.png</file>
         <file>liberapay_icon_130890.png</file>
         <file alias="mocha.png">screenshots/catppuccin_mocha.png</file>
+        <file>lucide/archive-restore.svg</file>
+        <file>lucide/archive.svg</file>
+        <file>lucide/arrow-down-to-line.svg</file>
+        <file>lucide/arrow-down.svg</file>
+        <file>lucide/arrow-up.svg</file>
+        <file>lucide/arrow-right.svg</file>
+        <file>lucide/boxes.svg</file>
+        <file>lucide/circle-alert.svg</file>
+        <file>lucide/cloud-download.svg</file>
+        <file>lucide/cloud-upload.svg</file>
+        <file>lucide/cloud.svg</file>
+        <file>lucide/folder-git-2.svg</file>
+        <file>lucide/folder-open.svg</file>
+        <file>lucide/folder-tree.svg</file>
+        <file>lucide/file-check.svg</file>
+        <file>lucide/file-plus.svg</file>
+        <file>lucide/file-x.svg</file>
+        <file>lucide/eye-off.svg</file>
+        <file>lucide/file-minus.svg</file>
+        <file>lucide/folder-cog.svg</file>
+        <file>lucide/folder-check.svg</file>
+        <file>lucide/folder-heart.svg</file>
+        <file>lucide/git-branch.svg</file>
+        <file>lucide/git-fork.svg</file>
+        <file>lucide/git-commit-horizontal.svg</file>
+        <file>lucide/git-commit-vertical.svg</file>
+        <file>lucide/git-compare-arrows.svg</file>
+        <file>lucide/git-merge.svg</file>
+        <file>lucide/git-pull-request-arrow.svg</file>
+        <file>lucide/list-tree.svg</file>
+        <file>lucide/minus.svg</file>
+        <file>lucide/message-square.svg</file>
+        <file>lucide/pencil.svg</file>
+        <file>lucide/panels-top-left.svg</file>
+        <file>lucide/plus.svg</file>
+        <file>lucide/refresh-cw.svg</file>
+        <file>lucide/search.svg</file>
+        <file>lucide/settings.svg</file>
+        <file>lucide/tag.svg</file>
+        <file>lucide/terminal.svg</file>
+        <file>lucide/user.svg</file>
+        <file alias="lucide/command-stage.svg">commands/stage.svg</file>
+        <file alias="lucide/command-unstage.svg">commands/unstage.svg</file>
+        <file alias="lucide/command-history.svg">commands/history.svg</file>
+        <file alias="lucide/command-merge.svg">commands/merge.svg</file>
+        <file alias="lucide/command-rebase.svg">commands/rebase.svg</file>
+        <file alias="lucide/command-amend.svg">commands/amend.svg</file>
+        <file alias="lucide/command-flow-start.svg">commands/flow-start.svg</file>
+        <file alias="lucide/command-flow-update.svg">commands/flow-update.svg</file>
+        <file alias="lucide/command-flow-finish.svg">commands/flow-finish.svg</file>
+        <file alias="lucide/command-flow-publish.svg">commands/flow-publish.svg</file>
+        <file alias="lucide/command-flow-track.svg">commands/flow-track.svg</file>
+        <file alias="lucide/command-flow-configure.svg">commands/flow-configure.svg</file>
+        <file alias="lucide/command-flow-continue.svg">commands/flow-continue.svg</file>
+        <file alias="lucide/command-flow-abort.svg">commands/flow-abort.svg</file>
+        <file alias="lucide/command-flow-recovery.svg">commands/flow-recovery.svg</file>
     </qresource>
 </RCC>

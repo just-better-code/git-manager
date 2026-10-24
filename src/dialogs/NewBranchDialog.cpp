@@ -12,6 +12,7 @@
 #include "ui/ExpandButton.h"
 #include "ui/ReferenceList.h"
 #include "ui/RepoView.h"
+#include "ui/BranchNameInput.h"
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialogButtonBox>
@@ -26,6 +27,7 @@ NewBranchDialog::NewBranchDialog(const git::Repository &repo,
   setAttribute(Qt::WA_DeleteOnClose);
 
   mName = new QLineEdit(this);
+  mName->setObjectName("NewBranchName");
 
   auto kinds = ReferenceView::InvalidRef | ReferenceView::RemoteBranches;
   mUpstream = new ReferenceList(repo, kinds, this);
@@ -56,6 +58,7 @@ NewBranchDialog::NewBranchDialog(const git::Repository &repo,
   buttons->addButton(QDialogButtonBox::Cancel);
   QPushButton *create =
       buttons->addButton(tr("Create Branch"), QDialogButtonBox::AcceptRole);
+  create->setObjectName("CreateBranch");
   create->setEnabled(false);
   connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -65,7 +68,9 @@ NewBranchDialog::NewBranchDialog(const git::Repository &repo,
   layout->addWidget(buttons);
 
   // Update button when name text changes.
-  connect(mName, &QLineEdit::textChanged, [repo, create](const QString &text) {
+  connect(mName, &QLineEdit::textChanged, this, [this, repo, create] {
+    BranchNameInput::normalize(mName);
+    const auto text = mName->text();
     create->setEnabled(git::Branch::isNameValid(text) &&
                        !repo.lookupBranch(text, GIT_BRANCH_LOCAL).isValid());
   });

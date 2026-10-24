@@ -3,6 +3,7 @@
 
 #include "git/Repository.h"
 #include "git/Diff.h"
+#include "git/Reference.h"
 
 #include <QFrame>
 #include <QTextCharFormat>
@@ -12,6 +13,7 @@ class QLabel;
 class TemplateButton;
 class TextEdit;
 class QTextEdit;
+class QCheckBox;
 
 /*!
  * \brief The CommitEditor class
@@ -24,6 +26,7 @@ class CommitEditor : public QFrame {
 
 public:
   CommitEditor(const git::Repository &repo, QWidget *parent = nullptr);
+  ~CommitEditor() override;
   void commit(bool force = false);
   void abortRebase();
   void continueRebase();
@@ -38,7 +41,13 @@ public:
   void setMessage(const QStringList &files);
   void setMessage(const QString &message);
   QString message() const;
+  void offerUndoneMessage(const QString &message);
   void setDiff(const git::Diff &diff);
+  git::Reference amendedHead() const;
+  void resetAfterCommit();
+
+signals:
+  void amendChanged();
 
 public slots:
   void applyTemplate(const QString &t, const QStringList &files);
@@ -46,6 +55,7 @@ public slots:
 
 private:
   void updateButtons(bool yieldFocus = true);
+  void submit(bool pushAfter, bool force = false);
   QTextEdit *textEdit() const;
 
   git::Repository mRepo;
@@ -53,15 +63,22 @@ private:
 
   QLabel *mStatus;
   TextEdit *mMessage;
+  QPushButton *mUseUndoneMessage;
+  QString mUndoneMessage;
   QPushButton *mStage;
   QPushButton *mUnstage;
   QPushButton *mCommit;
+  QPushButton *mCommitPush;
+  QCheckBox *mAmend;
+  QLabel *mAmendNotice;
+  git::Reference mAmendHead;
+  QString mNormalMessage;
   QPushButton *mRebaseAbort;
   QPushButton *mRebaseContinue;
   QPushButton *mMergeAbort;
   TemplateButton *mTemplate;
 
-  bool mEditorEmpty = true;
+  bool mHasMessage = false;
   bool mPopulate = true;
 
   QString mDictName;

@@ -13,6 +13,8 @@
 #include "DiffTreeModel.h"
 #include "DetailView.h"
 #include "git/Index.h"
+#include "git/Patch.h"
+#include "git/IndexEditorState.h"
 #include <QModelIndexList>
 #include "conf/Settings.h"
 
@@ -22,6 +24,10 @@ class BlameEditor;
 class StatePushButton;
 class DiffView;
 class QLabel;
+class SideBySideDiff;
+class QLineEdit;
+class QMenu;
+class QAction;
 
 // button in treeview:
 // https://stackoverflow.com/questions/40716138/how-to-add-a-button-to-a-qtreeview-row
@@ -35,9 +41,11 @@ class DoubleTreeWidget : public ContentWidget {
 
 public:
   DoubleTreeWidget(const git::Repository &repo, QWidget *parent = nullptr);
+  ~DoubleTreeWidget() override;
   QModelIndex selectedIndex() const override;
   QList<QModelIndex> selectedIndices() const;
   QString selectedFile() const override;
+  QStringList selectedFiles() const;
 
   void setDiff(const git::Diff &diff, const QString &file = QString(),
                const QString &pathspec = QString()) override;
@@ -50,13 +58,16 @@ public:
   void findPrevious() override;
 
   uint32_t setDiffCounter() { return mSetDiffCounter; }
+  QWidget *filePanel() const { return mFilePanel; }
+  void navigateChange(bool previous = false);
+  void stageSelection(bool staged);
+  void refreshFileFilters(bool rememberSelection = true);
+  static QList<QAction *> createFileFilterActions(QObject *parent, bool shortcuts = false);
 
 private slots:
   void collapseCountChanged(int count);
   static void showFileContextMenu(const QPoint &pos, RepoView *view,
                                   QTreeView *tree, bool staged);
-  static void openExternalDiffTool(const QModelIndex &index, RepoView *view,
-                                   bool staged);
 
 private:
   enum View {
@@ -73,6 +84,10 @@ private:
   void toggleCollapseUnstagedFiles();
   QAction *setupAppearanceAction(const char *name, Setting::Id id,
                                  bool defaultValue = false);
+  void resetBlockTransfer();
+  void prepareBlockTransfer(const git::Patch &display, bool stage);
+  void transferBlock(int block);
+  void updateBlockTransferAvailability();
 
   DiffTreeModel *mDiffTreeModel{nullptr};
   TreeView *stagedFiles{nullptr};
@@ -109,6 +124,29 @@ private:
    * Shows BlameEditor or DiffView
    */
   QStackedWidget *mFileView{nullptr};
+  QWidget *mFilePanel{nullptr};
+  SideBySideDiff *mSideBySide{nullptr};
+  QAction *mComparisonMode{nullptr};
+  int mComparison = 0;
+  QLineEdit *mDiffSearch{nullptr};
+  QMenu *mFindMenu{nullptr};
+  QAction *mDiffContext{nullptr};
+  int mContextLines = 3;
+  QAction *mIgnoreWhitespace{nullptr};
+  QAction *mHighlightWords{nullptr};
+  QList<QAction *> mViewActions;
+  QAction *mDiffNotice{nullptr};
+  QLabel *mDiffTitle{nullptr};
+  git::Patch mWorkdirPatch;
+  QByteArray mWorkdirSnapshot;
+  git::IndexEditorSnapshot mBlockSnapshot;
+  git::IndexEditorState::BlockAction mBlockAction = git::IndexEditorState::StageBlock;
+  quint64 mBlockGeneration = 0;
+  bool mBlockCandidate = false, mBlockReady = false, mBlockBusy = false;
+  QString mBlockDisabledReason;
+  QLabel *mInventoryNotice{nullptr};
+  quint64 mInventoryGeneration = 0;
+  int mRequestedView = 2;
   bool mIgnoreSelectionChange{false};
 
   git::Diff mDiff;

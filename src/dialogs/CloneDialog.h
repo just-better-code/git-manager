@@ -38,6 +38,9 @@ public:
   QString path() const;
   QString message() const;
   QString messageTitle() const;
+
+private:
+  Kind mKind;
 };
 
 #endif

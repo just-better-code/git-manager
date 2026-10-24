@@ -139,7 +139,7 @@ void TestInitRepo::commitFile() {
   QVERIFY(stageAll);
 
   mouseClick(stageAll, Qt::LeftButton);
-  view->commit();
+  Test::commit(view);
 }
 
 void TestInitRepo::amendCommit() {
@@ -182,11 +182,15 @@ void TestInitRepo::editFile() {
   auto doubleTree = view->findChild<DoubleTreeWidget *>();
   QVERIFY(doubleTree);
 
-  auto files = doubleTree->findChild<TreeView *>("Staged");
+  auto files = doubleTree->findChild<TreeView *>("Unstaged");
   QVERIFY(files);
 
   files->selectionModel()->select(files->model()->index(0, 0),
                                   QItemSelectionModel::Select);
+  // Edit is a Unified file-header action; hidden renderers stay unloaded.
+  auto unified = view->findChild<QAction *>("diff.mode.1");
+  QVERIFY(unified);
+  unified->trigger();
 
   DiffView *diff = view->findChild<DiffView *>();
   QVERIFY(diff);

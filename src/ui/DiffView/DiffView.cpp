@@ -65,8 +65,6 @@ DiffView::DiffView(const git::Repository &repo, QWidget *parent)
   setFocusPolicy(Qt::NoFocus);
   setContextMenuPolicy(Qt::ActionsContextMenu);
 
-  mPlugins = Plugin::plugins(repo);
-
   // Update comments.
   if (Repository *remote = RepoView::parentView(this)->remoteRepo()) {
     connect(remote->account(), &Account::commentsReady, this,
@@ -398,6 +396,7 @@ void DiffView::dragEnterEvent(QDragEnterEvent *event) {
 }
 
 bool DiffView::canFetchMore() {
+  if (!mEnabled) return false;
   if (!mFiles.isEmpty()) {
     FileWidget *lastFile = mFiles.last();
     if (lastFile->canFetchMore())
@@ -407,8 +406,10 @@ bool DiffView::canFetchMore() {
   auto dtw = dynamic_cast<DoubleTreeWidget *>(
       mParent); // for an unknown reason parent() and p are not the same
   assert(dtw);
-  return mDiff.isValid() &&
-         mFiles.size() < mDiffTreeModel->fileCount(dtw->selectedIndex());
+  QSet<int> patches;
+  for (auto index : dtw->selectedIndices())
+    for (int patch : mDiffTreeModel->patchIndices(index)) patches.insert(patch);
+  return mDiff.isValid() && mFiles.size() < patches.size();
 }
 
 /*!
@@ -418,7 +419,7 @@ bool DiffView::canFetchMore() {
  */
 void DiffView::fetchMore(int fetchWidgets) {
   // Back out early if we're reentrant or lazy loading isn't triggered
-  if (mFetching ||
+  if (!mEnabled || mFetching ||
       (verticalScrollBar()->maximum() - verticalScrollBar()->value() >
        height() / 2))
     return;
@@ -470,7 +471,7 @@ void DiffView::fetchMore(int fetchWidgets) {
       git::Patch patch = mDiff.patch(pidx);
       if (!patch.isValid()) {
         // This diff is stale. Refresh the view.
-        QTimer::singleShot(0, [view]() { view->refresh(); });
+        QTimer::singleShot(0, view, [view]() { view->refresh(); });
         return;
       }
 

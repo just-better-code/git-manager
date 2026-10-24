@@ -1,0 +1,245 @@
+// Copyright (c) 2026 Git Manager contributors. MIT License.
+#include "Test.h"
+#include "ui/MainWindow.h"
+#include "ui/RepoView.h"
+#include "ui/RemoteCallbacks.h"
+#include "dialogs/ConfigDialog.h"
+#include "git/Config.h"
+#include "git/Branch.h"
+#include <QFile>
+#include <QHostAddress>
+#include <QMessageBox>
+#include <QProcess>
+#include <QPushButton>
+#include <QScopeGuard>
+#include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include "log/LogEntry.h"
+
+class TestPushWorkflow : public QObject {
+  Q_OBJECT
+  static QByteArray git(const QString &root, const QStringList &args, int expected = 0) {
+    QProcess process;
+    process.start("git", QStringList{"-C", root} + args);
+    if (!process.waitForFinished(30000) || process.exitCode() != expected)
+      qFatal("Fixture Git failed: %s", process.readAllStandardError().constData());
+    return process.readAllStandardOutput().trimmed();
+  }
+  static void write(const QString &path, const QByteArray &bytes, bool executable = false) {
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()) qFatal("Fixture write failed");
+    if (executable) file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+  }
+  struct Fixture {
+    Test::ScratchRepository repo;
+    QTemporaryDir storage;
+    QString root, bare;
+    QPointer<MainWindow> window;
+    Fixture(const QString &remote = "origin") {
+      root = repo->workdir().path(); bare = storage.filePath("remote.git");
+      repo->appConfig().setValue("autofetch.enable", false);
+      write(QDir(root).filePath("file.txt"), "base\n");
+      git(root, {"add", "."});
+      git(root, {"-c", "commit.gpgsign=false", "commit", "-m", "Base"});
+      git(root, {"branch", "-M", "main"});
+      git(storage.path(), {"init", "--bare", "-b", "main", bare});
+      if (!remote.isEmpty()) git(root, {"remote", "add", remote, bare});
+    }
+    ~Fixture() {
+      if (window) { window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); }
+    }
+    RepoView *open(const git::Repository &selected = {}) {
+      const auto actual = selected.isValid() ? selected : static_cast<git::Repository>(repo);
+      window = new MainWindow(actual); window->show();
+      if (!QTest::qWaitForWindowExposed(window)) qFatal("Fixture window did not open");
+      auto view = window->currentView();
+      if (!actual.isBare()) Test::refresh(view, false);
+      return view;
+    }
+    void gateHook() {
+      write(repo->dir().filePath("hooks/pre-push"),
+          "#!/bin/sh\nprintf ready > gate-ready\nwhile [ ! -f gate-release ]; do sleep 0.01; done\nexit 0\n", true);
+    }
+    void release() { write(QDir(root).filePath("gate-release"), "release\n"); }
+    QByteArray config(const QString &key) { return repo->gitConfig().value<QString>(key).toUtf8(); }
+  };
+  static QMessageBox *errorDialog(RepoView *view) { return view->findChild<QMessageBox *>("PushErrorDialog"); }
+private slots:
+  void ordinaryFirstPushCreatesTrackingOnlyAfterSuccess_data() {
+    QTest::addColumn<QString>("remote");
+    QTest::newRow("origin") << QString("origin");
+    QTest::newRow("sole named remote") << QString("backup");
+  }
+  void ordinaryFirstPushCreatesTrackingOnlyAfterSuccess() {
+    QFETCH(QString, remote);
+    Fixture f(remote);
+    auto view = f.open();
+    const auto head = git(f.root, {"rev-parse", "HEAD"});
+    QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->push();
+    QVERIFY(f.config("branch.main.remote").isEmpty());
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    QVERIFY(finished.first()[1].toBool());
+    QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/main"}), head);
+    QCOMPARE(f.config("branch.main.remote"), remote.toUtf8());
+    QCOMPARE(f.config("branch.main.merge"), QByteArray("refs/heads/main"));
+    QVERIFY(git::Branch(f.repo->head()).upstream().isValid());
+    QVERIFY(!errorDialog(view));
+    QCOMPARE(git(f.root, {"branch", "--show-current"}), QByteArray("main"));
+  }
+  void configuredTrackingWithoutCachedRefUsesItsRemoteAndTarget() {
+    Fixture f;
+    const auto backup = f.storage.filePath("backup.git");
+    git(f.storage.path(), {"init", "--bare", backup});
+    git(f.root, {"remote", "add", "backup", backup});
+    git(f.root, {"config", "branch.main.remote", "backup"});
+    git(f.root, {"config", "branch.main.merge", "refs/heads/deploy"});
+    QVERIFY(!git::Branch(f.repo->head()).upstream().isValid());
+    auto view = f.open(); QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->push(); QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    QVERIFY(finished.first()[1].toBool());
+    QCOMPARE(git(backup, {"rev-parse", "refs/heads/deploy"}), git(f.root, {"rev-parse", "HEAD"}));
+    QVERIFY(git(f.bare, {"for-each-ref", "--format=%(refname)"}).isEmpty());
+    QCOMPARE(f.config("branch.main.remote"), QByteArray("backup"));
+    QCOMPARE(f.config("branch.main.merge"), QByteArray("refs/heads/deploy"));
+  }
+  void firstPushFailuresNeverSetTracking_data() {
+    QTest::addColumn<QString>("failure");
+    QTest::newRow("non fast-forward") << QString("diverged");
+    QTest::newRow("transport") << QString("transport");
+    QTest::newRow("pre-push stdout") << QString("hook");
+  }
+  void firstPushFailuresNeverSetTracking() {
+    QFETCH(QString, failure);
+    Fixture f;
+    QByteArray remoteHead;
+    if (failure == "diverged") {
+      const auto other = f.storage.filePath("other");
+      git(f.storage.path(), {"clone", f.bare, other});
+      git(other, {"config", "user.name", "Push Fixture"}); git(other, {"config", "user.email", "push@example.invalid"});
+      write(QDir(other).filePath("remote.txt"), "remote history\n"); git(other, {"add", "."});
+      git(other, {"-c", "commit.gpgsign=false", "commit", "-m", "Remote root"});
+      git(other, {"push", "origin", "main"}); remoteHead = git(f.bare, {"rev-parse", "refs/heads/main"});
+    }
+    if (failure == "transport") git(f.root, {"remote", "set-url", "origin", f.storage.filePath("missing.git")});
+    if (failure == "hook") write(f.repo->dir().filePath("hooks/pre-push"), "#!/bin/sh\necho project-policy-explanation\nexit 1\n", true);
+    auto view = f.open(); QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->push(); QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    QVERIFY(!finished.first()[1].toBool());
+    QVERIFY(f.config("branch.main.remote").isEmpty()); QVERIFY(f.config("branch.main.merge").isEmpty());
+    auto dialog = errorDialog(view); QVERIFY(dialog && dialog->isVisible());
+    QVERIFY(!dialog->text().isEmpty()); QVERIFY(dialog->detailedText().contains("Destination: refs/heads/main"));
+    if (failure == "hook") QVERIFY(dialog->detailedText().contains("project-policy-explanation"));
+    if (!remoteHead.isEmpty()) QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/main"}), remoteHead);
+    else QVERIFY(git(f.bare, {"for-each-ref", "--format=%(refname)"}).isEmpty());
+    for (auto button : dialog->buttons()) QVERIFY(!button->text().contains("Force", Qt::CaseInsensitive));
+  }
+  void explicitTargetsAndTagsKeepTrackingOptIn() {
+    Fixture f;
+    auto view = f.open(); QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->push(f.repo->lookupRemote("origin"), f.repo->head(), "refs/heads/other");
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000); QVERIFY(finished.last()[1].toBool());
+    QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/other"}), git(f.root, {"rev-parse", "HEAD"}));
+    QVERIFY(f.config("branch.main.remote").isEmpty());
+    git(f.root, {"-c", "tag.gpgsign=false", "tag", "v1"});
+    view->push(f.repo->lookupRemote("origin"), f.repo->lookupRef("refs/tags/v1"), "refs/tags/v2");
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 10000); QVERIFY(finished.last()[1].toBool());
+    QCOMPARE(git(f.bare, {"rev-parse", "refs/tags/v2"}), git(f.root, {"rev-parse", "HEAD"}));
+    QVERIFY(f.config("branch.main.remote").isEmpty());
+    view->push(f.repo->lookupRemote("origin"), f.repo->head(), "refs/heads/other", true);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 3, 10000); QVERIFY(finished.last()[1].toBool());
+    QCOMPARE(f.config("branch.main.merge"), QByteArray("refs/heads/other"));
+    view->push(f.repo->lookupRemote("origin"), f.repo->lookupRef("refs/remotes/origin/other"), "refs/heads/rejected-source");
+    QCOMPARE(finished.size(), 4); QVERIFY(!finished.last()[1].toBool());
+    QVERIFY(errorDialog(view));
+    QCOMPARE(git(f.bare, {"rev-parse", "--verify", "--quiet", "refs/heads/rejected-source"}, 1), QByteArray());
+  }
+  void missingRemoteDialogOpensTheCorrectRepositorySettings() {
+    Fixture f(""); auto view = f.open();
+    QSignalSpy finished(view, &RepoView::remoteOperationFinished); view->push();
+    QCOMPARE(finished.size(), 1); QVERIFY(!finished.first()[1].toBool());
+    auto dialog = errorDialog(view); QVERIFY(dialog);
+    const auto configure = dialog->findChild<QPushButton *>("ConfigurePushRemotes"); QVERIFY(configure);
+    Fixture other; const auto otherView = other.open();
+    configure->click();
+    QTRY_VERIFY(view->findChild<ConfigDialog *>());
+    QVERIFY(!otherView->findChild<ConfigDialog *>());
+    QVERIFY(f.repo->remotes().isEmpty());
+    view->findChild<ConfigDialog *>()->close();
+  }
+  void asyncCompletionUsesCapturedBranchAndPreservesNewConfig_data() {
+    QTest::addColumn<QString>("change");
+    QTest::newRow("checkout another branch") << QString("checkout");
+    QTest::newRow("advance source") << QString("commit");
+    QTest::newRow("tracking edited") << QString("config");
+  }
+  void asyncCompletionUsesCapturedBranchAndPreservesNewConfig() {
+    QFETCH(QString, change);
+    Fixture f; f.gateHook(); auto view = f.open();
+    const auto original = git(f.root, {"rev-parse", "HEAD"});
+    QSignalSpy finished(view, &RepoView::remoteOperationFinished); view->push();
+    const auto release = qScopeGuard([&] { f.release(); });
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(QDir(f.root).filePath("gate-ready")), 10000);
+    if (change == "checkout") git(f.root, {"checkout", "-b", "other"});
+    if (change == "commit") git(f.root, {"-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "New local commit"});
+    if (change == "config") { git(f.root, {"config", "branch.main.remote", "new-choice"}); git(f.root, {"config", "branch.main.merge", "refs/heads/new-choice"}); }
+    f.release();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    QCOMPARE(finished.last()[1].toBool(), change == "checkout");
+    QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/main"}), original);
+    if (change == "checkout") {
+      QCOMPARE(f.config("branch.main.remote"), QByteArray("origin"));
+      QVERIFY(f.config("branch.other.remote").isEmpty());
+      QCOMPARE(git(f.root, {"branch", "--show-current"}), QByteArray("other"));
+    } else if (change == "config") {
+      QCOMPARE(f.config("branch.main.remote"), QByteArray("new-choice"));
+      QCOMPARE(f.config("branch.main.merge"), QByteArray("refs/heads/new-choice")); QVERIFY(errorDialog(view));
+    } else { QVERIFY(f.config("branch.main.remote").isEmpty()); QVERIFY(errorDialog(view)); }
+  }
+  void detachedAndBareSourcesAreHandled() {
+    Fixture f; git(f.root, {"checkout", "--detach", "HEAD"});
+    auto view = f.open(); QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->push(); QCOMPARE(finished.size(), 1); QVERIFY(!finished.last()[1].toBool());
+    QVERIFY(errorDialog(view)); errorDialog(view)->accept();
+    view->push(f.repo->lookupRemote("origin"), f.repo->lookupBranch("main", GIT_BRANCH_LOCAL), "refs/heads/main");
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 10000); QVERIFY(finished.last()[1].toBool());
+    QVERIFY(f.config("branch.main.remote").isEmpty());
+    const auto bareSource = f.storage.filePath("bare-source.git"), destination = f.storage.filePath("bare-destination.git");
+    git(f.storage.path(), {"clone", "--bare", f.bare, bareSource}); git(f.storage.path(), {"init", "--bare", destination});
+    git(bareSource, {"remote", "remove", "origin"}); git(bareSource, {"remote", "add", "origin", destination});
+    Fixture bareWindow(""); const auto bareRepo = git::Repository::open(bareSource);
+    auto bareView = bareWindow.open(bareRepo); QSignalSpy bareFinished(bareView, &RepoView::remoteOperationFinished);
+    bareView->push(); QTRY_COMPARE_WITH_TIMEOUT(bareFinished.size(), 1, 10000);
+    QVERIFY(bareFinished.last()[1].toBool());
+    QCOMPARE(git(destination, {"rev-parse", "refs/heads/main"}), git(f.root, {"rev-parse", "main"}));
+    QCOMPARE(git(bareSource, {"config", "branch.main.remote"}), QByteArray("origin"));
+  }
+  void serverRejectionWithNativeResultZeroStillFails() {
+    Fixture f;
+    write(QDir(f.bare).filePath("hooks/pre-receive"), "#!/bin/sh\necho server-maintenance-policy >&2\nexit 1\n", true);
+    QTcpServer reservation;
+    QVERIFY2(reservation.listen(QHostAddress::LocalHost, 0), qPrintable(reservation.errorString()));
+    const auto port = reservation.serverPort(); reservation.close();
+    QProcess daemon;
+    daemon.start("git", {"daemon", "--reuseaddr", "--export-all", "--enable=receive-pack", "--listen=127.0.0.1", "--port=" + QString::number(port), "--base-path=" + f.storage.path(), f.storage.path()});
+    QVERIFY(daemon.waitForStarted());
+    const auto stop = qScopeGuard([&] { daemon.kill(); daemon.waitForFinished(); });
+    QTcpSocket probe;
+    QTRY_VERIFY_WITH_TIMEOUT(([&] {
+      probe.abort(); probe.connectToHost(QHostAddress::LocalHost, port); return probe.waitForConnected(100);
+    })(), 5000);
+    probe.abort();
+    git(f.root, {"remote", "set-url", "origin", QString("git://127.0.0.1:%1/remote.git").arg(port)});
+    auto view = f.open(); QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->push(); QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    QVERIFY(!finished.last()[1].toBool());
+    const auto dialog = errorDialog(view); QVERIFY(dialog);
+    QVERIFY(dialog->detailedText().contains("server-maintenance-policy"));
+    QVERIFY(dialog->detailedText().contains("Native result: 0"));
+    QVERIFY(f.config("branch.main.remote").isEmpty());
+    QVERIFY(git(f.bare, {"for-each-ref", "--format=%(refname)"}).isEmpty());
+  }
+};
+TEST_MAIN(TestPushWorkflow)
+#include "PushWorkflow.moc"

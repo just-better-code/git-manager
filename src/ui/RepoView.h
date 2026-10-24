@@ -18,18 +18,21 @@
 #include "git/Reference.h"
 #include "git/Remote.h"
 #include "git/Repository.h"
+#include "git/SubtreeWorkflow.h"
 #include "git/Submodule.h"
 #include "git/Rebase.h"
 #include "host/Account.h"
 #include <QFuture>
 #include <QFutureWatcher>
 #include <QProcess>
+#include <QPointer>
 #include <QSplitter>
 #include <QTimer>
 #include <functional>
 
 class CommitList;
 class DetailView;
+class InteractiveRebaseDialog;
 class EditorWindow;
 class History;
 class Index;
@@ -45,18 +48,13 @@ struct ContributorInfo;
 
 namespace git {
 class Result;
+struct SelectiveStashSnapshot;
 }
 
 class RepoView : public QSplitter {
   Q_OBJECT
 
 public:
-  enum ViewMode {
-    DoubleTree,
-    // Diff,
-    Tree,
-  };
-
   enum MergeFlag {
     Default = 0x0,
     Merge = 0x1,
@@ -64,7 +62,8 @@ public:
     FastForward = 0x4,   // equivalent to --ff-only
     NoFastForward = 0x8, // equivalent to --no-ff
     NoCommit = 0x10,     // equivalent to --no-commit
-    Squash = 0x20
+    Squash = 0x20,
+    NoAutoPush = 0x40
   };
 
   Q_DECLARE_FLAGS(MergeFlags, MergeFlag);
@@ -82,6 +81,21 @@ public:
   git::Repository repo() const { return mRepo; }
   History *history() const { return mHistory; }
   Index *index() const { return mIndex; }
+  QWidget *navigationWidget() const { return mNavigation; }
+  enum WorkspaceLayout { WorkingTreeLayout, HistoryLayout };
+  void setWorkspaceLayout(WorkspaceLayout layout);
+  WorkspaceLayout workspaceLayout() const { return mWorkspaceLayout; }
+  enum WorkspacePanel { BranchesPanel, FilesPanel, ChangesPanel, JournalPanel,
+                        CommitPanel, OutputPanel };
+  QWidget *panelWidget(WorkspacePanel panel) const;
+  void focusPanel(WorkspacePanel panel);
+  void resetWorkspaceLayout();
+  void navigateChange(bool previous = false);
+  void stageSelection(bool staged);
+  void discardSelection();
+  bool isDiscardSelectionEnabled() const;
+  void openIndexEditor(const QString &path = QString());
+  void undoLastCommit();
 
   Repository *remoteRepo();
 
@@ -100,10 +114,6 @@ public:
   void unstage();
   bool isUnstageEnabled() const;
 
-  // mode
-  ViewMode viewMode() const;
-  void setViewMode(ViewMode mode);
-
   // workdir
   bool isWorkingDirectoryDirty() const;
 
@@ -118,7 +128,7 @@ public:
   // current selection
   QList<git::Commit> commits() const;
   git::Diff diff() const;
-  git::Tree tree() const;
+  git::Diff workingTreeDiff() const;
 
   // background tasks
   void cancelRemoteTransfer();
@@ -180,12 +190,19 @@ public:
                              QStringList *submodules = nullptr);
   QFuture<git::Result> fetch(const git::Remote &remote, bool tags,
                              bool interactive, LogEntry *parent,
-                             QStringList *submodules, bool prune);
+                             QStringList *submodules, bool prune, int depth = 0,
+                             const QStringList &refspecs = {}, const QStringList &remember = {});
+  void promptToFetchMore();
+  void promptToSetDepth();
+  void queryRemoteHeads(const git::Remote &remote,
+      const std::function<void(git::Result, QList<git::Remote::Head>)> &completed);
+  void promptToRecoverStaging();
+  void synchronize(bool pushFirst);
 
   // pull
   void pull(MergeFlags flags = Default,
             const git::Remote &remote = git::Remote(), bool tags = false,
-            bool prune = false);
+            bool prune = false, const std::function<void()> &completed = {});
   void merge(MergeFlags flags, const git::Reference &ref = git::Reference(),
              const git::AnnotatedCommit &commit = git::AnnotatedCommit(),
              LogEntry *parent = nullptr,
@@ -204,13 +221,23 @@ public:
   void mergeAbort(LogEntry *parent = nullptr);
 
   // rebase
-  void rebase(const git::AnnotatedCommit &upstream, LogEntry *parent);
+  void rebase(const git::AnnotatedCommit &upstream, LogEntry *parent,
+               const std::function<void()> &completed = {});
 
   // Aborting the current ongoing rebase
   void abortRebase();
 
   // Continuouing the current ongoing rebase
   void continueRebase();
+  void stepRebase();
+  bool nativeInteractiveRebaseActive() const;
+  bool rebaseOngoing() const;
+  InteractiveRebaseDialog *openInteractiveRebase(const QString &oldest = {},
+      const QString &preset = {}, const QStringList &commits = {});
+  void openBisect();
+  void openSubtree(git::SubtreeWorkflow::Action action,
+      const git::SubtreeWorkflow::Record &record = {});
+  bool hasSubtreeIntegrationPending() const;
 
   // squash
   void squash(const git::AnnotatedCommit &upstream, LogEntry *parent);
@@ -228,18 +255,22 @@ public:
   void push(const git::Remote &remote = git::Remote(),
             const git::Reference &src = git::Reference(),
             const QString &dst = QString(), bool setUpstream = false,
-            bool force = false, bool tags = false);
+            bool force = false, bool tags = false,
+            const std::function<void(bool)> &completed = {});
 
   // commit
   bool commit(const git::Signature &author, const git::Signature &commiter,
               const QString &message,
               const git::AnnotatedCommit &upstream = git::AnnotatedCommit(),
               LogEntry *parent = nullptr, bool force = false,
-              bool fakeSignature = false);
+              bool fakeSignature = false, bool pushAfter = false);
   bool commit(const QString &message,
               const git::AnnotatedCommit &upstream = git::AnnotatedCommit(),
-              LogEntry *parent = nullptr, bool force = false);
+              LogEntry *parent = nullptr, bool force = false,
+              bool pushAfter = false);
   void amendCommit();
+  bool amendHead(const git::Reference &expectedHead, const QString &message,
+                 bool pushAfter = false);
 
   // checkout
   void promptToCheckout();
@@ -259,10 +290,19 @@ public:
 
   // stash
   void promptToStash();
+  void promptToStashSelection(const QStringList &paths);
+  void stashSelection(const QStringList &paths, const QString &message = QString());
+  void promptToRenameStash(const git::Commit &stash);
+  void promptToRenameCurrentStash();
+  git::Commit selectedStash() const;
+  void renameStash(const git::Commit &stash, const QString &message);
   void stash(const QString &message = QString());
   void applyStash(int index = 0);
   void dropStash(int index = 0);
   void popStash(int index = 0);
+  enum StashAction { ApplyStash, PopStash, DropStash };
+  bool runStashAction(const git::Commit &stash, StashAction action);
+  void promptToDropStash(const git::Commit &stash);
 
   // tag
   void promptToAddTag(const git::Commit &commit);
@@ -273,6 +313,7 @@ public:
              const git::Signature &committer, const QString &commitMessage);
 
   // reset
+  void promptToReset();
   void promptToReset(const git::Commit &commit, git_reset_t type);
   void reset(const git::Commit &commit, git_reset_t type,
              const git::Commit &commitToAmend = git::Commit());
@@ -283,7 +324,8 @@ public:
   void updateSubmodules(
       const QList<git::Submodule> &submodules = QList<git::Submodule>(),
       bool recursive = true, bool init = false, bool checkout_force = false,
-      LogEntry *parent = nullptr, bool restoreSelection = true);
+      LogEntry *parent = nullptr, bool restoreSelection = true,
+      const std::function<void(bool)> &completed = {});
   bool openSubmodule(const git::Submodule &submodule);
 
   // config
@@ -319,34 +361,6 @@ public:
 
   static RepoView *parentView(const QWidget *widget);
 
-  enum class DetailSplitterWidgets {
-    NotDefined,
-    SideBar,    // commit list, header, ...
-    DetailView, // DiffView, TreeView
-  };
-  /*!
-   * \brief match
-   * Check recursively if the searched object \p search is one of the childs of
-   * \p parent The \p parent is not checked. This must be done manually \param
-   * search Object which should match \param parent Parent of the childs which
-   * should be checked \return true if one of the childs is the searched one,
-   * else false
-   */
-  static bool match(QObject *search, QObject *parent);
-  /*!
-   * \brief detailsMaximized
-   * Returns if the details are maximized or not
-   * \return
-   */
-  bool detailsMaximized();
-  /*!
-   * \brief detailSplitterMaximize
-   *
-   * \param maximized
-   */
-  DetailSplitterWidgets detailSplitterMaximize(
-      bool maximized,
-      DetailSplitterWidgets maximizeWidget = DetailSplitterWidgets::NotDefined);
 
 public slots:
   void diffSelected(const git::Diff diff, const QString &file,
@@ -363,14 +377,22 @@ private slots:
   void rebaseConflict(const git::Rebase rebase);
 
 signals:
+  void commitCreated();
+  void remoteOperationFinished(const QString &operation, bool success);
   void statusChanged(bool dirty);
   void loadingChanged(bool loading);
+  void workspaceLayoutAboutToChange();
+  void workspaceLayoutChanged();
 
 protected:
   void showEvent(QShowEvent *event) override;
   void closeEvent(QCloseEvent *event) override;
 
 private:
+  void recognizeSubtreeIntegration(git::SubtreeWorkflow::Action action, const git::Commit &source,
+      MergeFlags flags, const std::function<void()> &ordinary, const std::function<void()> &completed = {});
+  bool mRecognizingSubtree = false, mSkipSubtreeRecognition = false;
+  QFutureWatcher<git::SubtreeWorkflow::Result> *mSubtreeAbortWatcher = nullptr;
   struct SubmoduleInfo {
     git::Submodule submodule;
     git::Repository repo;
@@ -381,6 +403,8 @@ private:
   CommitList *commitList() const;
 
   void notifyReferenceUpdated(const QString &name);
+  void pushCommittedChanges(bool requested);
+  void clearSubtreePathFilter();
 
   void startLogTimer();
   bool suspendLogTimer();
@@ -393,7 +417,9 @@ private:
   void updateSubmodulesAsync(const QList<SubmoduleInfo> &submodules,
                              bool recursive = true, bool init = false,
                              bool checkout_force = false,
-                             bool restoreSelection = true);
+                             bool restoreSelection = true,
+                             const std::function<void(bool)> &completed = {},
+                             bool success = true);
 
   QList<SubmoduleInfo>
   submoduleResetInfoList(const git::Repository &repo,
@@ -419,12 +445,24 @@ private:
 
   ReferenceWidget *mRefs;
   PathspecWidget *mPathspec;
+  QString mSubtreePathFilter, mBeforeSubtreePathspec;
   CommitList *mCommits;
   DetailView *mDetails;
   QWidget *mSideBar;
+  QPointer<QWidget> mNavigation;
+  QWidget *mChanges = nullptr;
+  WorkspaceLayout mWorkspaceLayout = WorkingTreeLayout;
+  bool mWorkspaceReady = false;
+  bool mFocusCommitRequested = false;
+  bool mUndoLastCommitBusy = false;
+  bool mSelectiveStashBusy = false;
+  void saveSelectedStash(const git::SelectiveStashSnapshot &snapshot, const QString &message);
+  void saveWorkspaceState() const;
 
   LogEntry *mLogRoot;
   LogEntry *mRebase{nullptr};
+  std::function<void()> mRebaseCompleted;
+  bool mSuppressAutomaticPush = false;
   LogView *mLogView;
   QTimer mLogTimer;
   bool mIsLogVisible = false;
@@ -444,13 +482,6 @@ private:
    * Splits the history list and the detailview (diffView, TreeView)
    */
   QSplitter *mDetailSplitter;
-  /*!
-   * \brief mMaximized
-   * Maximizes the widgets in the mDetailSplitter
-   * true: single widget is visible and the others are invisible
-   * false: all widgets are sized normaly and visible
-   */
-  bool mMaximized{false};
 };
 
 #endif

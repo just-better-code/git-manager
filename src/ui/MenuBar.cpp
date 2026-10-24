@@ -16,8 +16,15 @@
 #include "HotkeyManager.h"
 #include "MainWindow.h"
 #include "RepoView.h"
+#include "RemoteActions.h"
+#include "GitFlowDialog.h"
+#include "Icons.h"
+#include "DoubleTreeWidget.h"
+#include "FileContextMenu.h"
+#include "ToolBar.h"
 #include "TabWidget.h"
 #include "StateAction.h"
+#include <QActionGroup>
 #include "app/Application.h"
 #include "conf/RecentRepositories.h"
 #include "conf/RecentRepository.h"
@@ -65,9 +72,6 @@ void openCloneDialog(CloneDialog::Kind kind) {
 
 } // namespace
 
-const QString MenuBar::donationUrlLiberapay =
-    QStringLiteral("https://liberapay.com/Gittyup/donate");
-
 bool MenuBar::sDebugMenuVisible = false;
 
 static Hotkey newFileHotkey = HotkeyManager::registerHotkey(
@@ -81,6 +85,11 @@ static Hotkey cloneHotkey = HotkeyManager::registerHotkey(
 
 static Hotkey initHotkey = HotkeyManager::registerHotkey(
     "Ctrl+Alt+N", "file/init", "File/Initialize New Repository");
+
+static Hotkey undoLastCommitHotkey = HotkeyManager::registerHotkey(
+    "Ctrl+Alt+R", "local/undoLastCommit", "Local/Undo Last Commit");
+static Hotkey resetLocalHotkey = HotkeyManager::registerHotkey(
+    nullptr, "local/reset", "Local/Reset");
 
 static Hotkey openHotkey = HotkeyManager::registerHotkey(
     QKeySequence::Open, "file/open", "File/Open Repository");
@@ -134,9 +143,6 @@ static Hotkey toggleLogHotkey =
 
 static Hotkey toggleMaximizeHotkey = HotkeyManager::registerHotkey(
     "Ctrl+M", "view/toggleMaximize", "View/Toggle Maximize");
-
-static Hotkey toggleViewHotkey = HotkeyManager::registerHotkey(
-    nullptr, "view/toggleView", "View/Toggle Tree View");
 
 static Hotkey toggleMenuBarHotkey = HotkeyManager::registerHotkey(
     "Ctrl+B", "view/toggleMenuBar", "View/Toggle Menu Bar");
@@ -206,6 +212,10 @@ static Hotkey mergeHotkey = HotkeyManager::registerHotkey(
 
 static Hotkey rebaseHotkey = HotkeyManager::registerHotkey(
     "Ctrl+Shift+R", "branch/rebase", "Branch/Rebase");
+static Hotkey interactiveRebaseHotkey = HotkeyManager::registerHotkey(
+    nullptr, "branch/interactiveRebase", "Branch/Interactive Rebase");
+static Hotkey bisectHotkey = HotkeyManager::registerHotkey(
+    nullptr, "branch/bisect", "Branch/Bisect");
 
 static Hotkey abortHotkey = HotkeyManager::registerHotkey(
     "Ctrl+Shift+A", "branch/abort", "Branch/Abort Merge");
@@ -486,6 +496,47 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   // View
   QMenu *viewMenu = addMenu(tr("View"));
 
+  QAction *workingLayout = viewMenu->addAction(tr("Main Perspective"));
+  workingLayout->setObjectName("command.main");
+  workingLayout->setCheckable(true);
+  workingLayout->setShortcut(QKeySequence("Ctrl+Alt+1"));
+  connect(workingLayout, &QAction::triggered, this, [this] {
+    if (view()) view()->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+  });
+  QAction *historyLayout = viewMenu->addAction(Icons::get("command-history"), tr("History Perspective"));
+  historyLayout->setObjectName("command.history");
+  historyLayout->setCheckable(true);
+  auto perspectiveGroup = new QActionGroup(this);
+  perspectiveGroup->addAction(workingLayout);
+  perspectiveGroup->addAction(historyLayout);
+  historyLayout->setShortcut(QKeySequence("Ctrl+Alt+2"));
+  connect(historyLayout, &QAction::triggered, this, [this] {
+    if (view()) view()->setWorkspaceLayout(RepoView::HistoryLayout);
+  });
+  auto previousChange = viewMenu->addAction(tr("Previous Change"));
+  previousChange->setShortcut(QKeySequence("Shift+F6"));
+  connect(previousChange, &QAction::triggered, this, [this] {
+    if (view()) view()->navigateChange(true);
+  });
+  auto nextChange = viewMenu->addAction(tr("Next Change"));
+  nextChange->setShortcut(QKeySequence("F6"));
+  connect(nextChange, &QAction::triggered, this, [this] {
+    if (view()) view()->navigateChange();
+  });
+  viewMenu->addSeparator();
+
+  mToggleNavigation = viewMenu->addAction(tr("Repository and Branch Sidebar"));
+  mToggleNavigation->setObjectName("command.toggleNavigation");
+  mToggleNavigation->setCheckable(true);
+  mToggleNavigation->setShortcut(QKeySequence("Ctrl+Alt+0"));
+  connect(mToggleNavigation, &QAction::triggered, this, [this](bool checked) {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->setSideBarVisible(checked);
+  });
+
+  auto configureToolbar = viewMenu->addAction(tr("Configure Toolbar..."));
+  connect(configureToolbar, &QAction::triggered, this, [this] {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->toolBar()->configureCommands();
+  });
   mRefresh = viewMenu->addAction(tr("Refresh"));
   refreshHotkey.use(mRefresh);
   connect(mRefresh, &QAction::triggered, [this] { view()->refresh(); });
@@ -499,31 +550,14 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     view->setLogVisible(!view->isLogVisible());
   });
 
-  mToggleMaximize = new StateAction(tr("Normal"), tr("Maximize"), viewMenu);
+  mToggleMaximize = new QAction(tr("Maximize View"), viewMenu);
+  mToggleMaximize->setObjectName("command.maximizePanel");
+  mToggleMaximize->setCheckable(true);
   viewMenu->addAction(mToggleMaximize);
   toggleMaximizeHotkey.use(mToggleMaximize);
-  mToggleMaximize->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
-  connect(mToggleMaximize, &QAction::triggered, [this] {
-    bool maximize = mToggleMaximize->isActive();
-    RepoView *view = this->view();
-    RepoView::DetailSplitterWidgets widget =
-        view->detailSplitterMaximize(maximize);
-    assert(!maximize ||
-           (maximize == true &&
-            widget != RepoView::DetailSplitterWidgets::NotDefined));
-
-    QList<RepoView *> repos = this->views();
-    for (auto repo : repos) {
-      repo->detailSplitterMaximize(maximize, widget);
-    }
-  });
-
-  mToggleView = viewMenu->addAction(tr("Show Tree View"));
-  toggleViewHotkey.use(mToggleView);
-  connect(mToggleView, &QAction::triggered, [this] {
-    RepoView *view = this->view();
-    bool diff = (view->viewMode() == RepoView::DoubleTree);
-    view->setViewMode(diff ? RepoView::Tree : RepoView::DoubleTree);
+  mToggleMaximize->setShortcuts({QKeySequence("Shift+F11"), QKeySequence("Ctrl+M")});
+  connect(mToggleMaximize, &QAction::triggered, this, [this](bool checked) {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->setPanelMaximized(checked);
   });
 
   mToggleMenuBar = viewMenu->addAction(tr("Hide Menu Bar"));
@@ -532,6 +566,10 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     setHidden(!isHidden());
     Settings::instance()->setValue(Setting::Id::HideMenuBar, isHidden());
   });
+
+  viewMenu->addSeparator();
+  mFileFilterActions = DoubleTreeWidget::createFileFilterActions(this, true);
+  viewMenu->addActions(mFileFilterActions);
 
   // Repository
   QMenu *repository = addMenu(tr("Repository"));
@@ -543,23 +581,49 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
 
   repository->addSeparator();
 
-  mStageAll = repository->addAction(tr("Stage All"));
+  mStageAll = repository->addAction(Icons::get("command-stage"), tr("Stage All"));
   stageAllHotkey.use(mStageAll);
   connect(mStageAll, &QAction::triggered, [this] { view()->stage(); });
 
-  mUnstageAll = repository->addAction(tr("Unstage All"));
+  mUnstageAll = repository->addAction(Icons::get("command-unstage"), tr("Unstage All"));
   unstageAllHotkey.use(mUnstageAll);
   connect(mUnstageAll, &QAction::triggered, [this] { view()->unstage(); });
+
+  mIndexEditor = repository->addAction(tr("Index Editor…"));
+  mIndexEditor->setObjectName("command.indexEditor");
+  connect(mIndexEditor, &QAction::triggered, this, [this] { view()->openIndexEditor(); });
 
   repository->addSeparator();
 
   mCommit = repository->addAction(tr("Commit"));
+  mCommit->setObjectName("command.commit");
   commitHotkey.use(mCommit);
   connect(mCommit, &QAction::triggered, [this] { view()->commit(); });
 
-  mAmendCommit = repository->addAction(tr("Amend Commit"));
+  mAmendCommit = repository->addAction(Icons::get("command-amend"), tr("Amend Commit"));
   amendCommitHotkey.use(mAmendCommit);
   connect(mAmendCommit, &QAction::triggered, [this] { view()->amendCommit(); });
+
+  mUndoLastCommit = new QAction(tr("Undo Last Commit…"), this);
+  mUndoLastCommit->setObjectName("command.undoLastCommit");
+  undoLastCommitHotkey.use(mUndoLastCommit);
+  window()->addAction(mUndoLastCommit);
+  connect(mUndoLastCommit, &QAction::triggered, this, [this] {
+    if (auto current = view()) current->undoLastCommit();
+  });
+  mRecoverIndex = new QAction(tr("Recover Saved Staging…"), this);
+  mRecoverIndex->setObjectName("command.recoverStaging");
+  connect(mRecoverIndex, &QAction::triggered, this, [this] {
+    if (auto current = view()) current->promptToRecoverStaging();
+  });
+
+  mReset = new QAction(tr("Reset…"), this);
+  mReset->setObjectName("command.reset");
+  resetLocalHotkey.use(mReset);
+  window()->addAction(mReset);
+  connect(mReset, &QAction::triggered, this, [this] {
+    if (auto current = view()) current->promptToReset();
+  });
 
   repository->addSeparator();
 
@@ -576,6 +640,55 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   lfsInitializeHotkey.use(mLfsInitialize);
   connect(mLfsInitialize, &QAction::triggered,
           [this] { view()->lfsInitialize(); });
+
+  QMenu *local = new QMenu(tr("Local"), this);
+  local->setObjectName("LocalMenu");
+  connect(local, &QMenu::aboutToShow, this, [this, local] {
+    updateStash();
+    local->clear();
+    qDeleteAll(local->findChildren<QMenu *>(QString(), Qt::FindDirectChildrenOnly));
+    const auto current = view();
+    if (!current) return;
+    FileContextMenu *files = nullptr;
+    if (current->commits().isEmpty() && !current->repo().isBare()) {
+      const auto panel = current->findChild<DoubleTreeWidget *>();
+      const auto paths = panel ? panel->selectedFiles() : QStringList();
+      if (!paths.isEmpty()) files = new FileContextMenu(current, paths, current->repo().index(), local);
+    }
+    QList<QAction *> remaining = files ? files->actions() : QList<QAction *>();
+    auto take = [local, &remaining](const QString &name) {
+      for (auto action : remaining) {
+        if (action->objectName() != name) continue;
+        local->addAction(action);
+        remaining.removeOne(action);
+        return;
+      }
+    };
+    for (const auto &name : {"file.fixLineEndings", "file.stage", "file.unstage", "file.indexEditor", "IgnoreAction", "file.indexFlags", "file.moveRename"})
+      take(QString::fromLatin1(name));
+    if (!local->isEmpty()) local->addSeparator();
+    local->addAction(mCommit);
+    local->addAction(mAmendCommit);
+    local->addAction(mReset);
+    local->addAction(mUndoLastCommit);
+    local->addAction(mRecoverIndex);
+    if (files) {
+      local->addSeparator();
+      take("file.discard");
+      take("RemoveAction");
+    }
+    local->addSeparator();
+    local->addAction(mStash);
+    local->addAction(mStashSelection);
+    local->addAction(mStashApply);
+    local->addAction(mStashPop);
+    QList<QAction *> other;
+    for (auto action : remaining) if (!action->isSeparator()) other << action;
+    if (!other.isEmpty()) {
+      local->addSeparator();
+      local->addMenu(tr("File Tools"))->addActions(other);
+    }
+  });
 
   // Remote
   QMenu *remote = addMenu(tr("Remote"));
@@ -603,6 +716,13 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     dialog->open();
   });
 
+  mFetchMore = remote->addAction(tr("Fetch More…"));
+  mFetchMore->setObjectName("command.fetchMore");
+  connect(mFetchMore, &QAction::triggered, this, [this] { if (view()) view()->promptToFetchMore(); });
+  mSetDepth = remote->addAction(tr("Set Depth…"));
+  mSetDepth->setObjectName("command.setDepth");
+  connect(mSetDepth, &QAction::triggered, this, [this] { if (view()) view()->promptToSetDepth(); });
+
   remote->addSeparator();
 
   mPull = remote->addAction(tr("Pull"));
@@ -614,6 +734,12 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   connect(mPullFrom, &QAction::triggered, [this] {
     RemoteDialog *dialog = new RemoteDialog(RemoteDialog::Pull, view());
     dialog->open();
+  });
+
+  mSynchronize = remote->addAction(tr("Synchronize"));
+  mSynchronize->setObjectName("command.sync");
+  connect(mSynchronize, &QAction::triggered, this, [this] {
+    if (view()) view()->synchronize(RemoteActions::pushFirst());
   });
 
   remote->addSeparator();
@@ -629,8 +755,23 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     dialog->open();
   });
 
+  auto subtree = remote->addMenu(tr("Subtree"));
+  subtree->setObjectName("SubtreeMenu");
+  const QStringList subtreeNames{tr("Add…"), tr("Pull…"), tr("Split…"), tr("Push…")};
+  const QStringList subtreeIds{"subtreeAdd", "subtreePull", "subtreeSplit", "subtreePush"};
+  for (int i = 0; i < subtreeNames.size(); ++i) {
+    auto action = subtree->addAction(Icons::get("git-branch"), subtreeNames[i]);
+    action->setObjectName("command." + subtreeIds[i]);
+    mSubtreeActions << action;
+    connect(action, &QAction::triggered, this, [this, i] {
+      if (auto current = view()) current->openSubtree(git::SubtreeWorkflow::Action(i));
+    });
+  }
+
   // Branch
+  addMenu(local);
   QMenu *branch = addMenu(tr("Branch"));
+  connect(branch, &QMenu::aboutToShow, this, &MenuBar::updateBranch);
 
   mConfigureBranches = branch->addAction(tr("Configure Branches..."));
   mConfigureBranches->setMenuRole(QAction::NoRole);
@@ -651,7 +792,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
 
   branch->addSeparator();
 
-  mCheckoutCurrent = branch->addAction(tr("Checkout Current"));
+  mCheckoutCurrent = branch->addAction(Icons::get("arrow-right"), tr("Checkout Current"));
   checkoutCurrentHotkey.use(mCheckoutCurrent);
   connect(mCheckoutCurrent, &QAction::triggered, [this] {
     RepoView *view = this->view();
@@ -662,44 +803,80 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     view->checkout(ref, !ref.isLocalBranch());
   });
 
-  mCheckout = branch->addAction(tr("Checkout..."));
+  mCheckout = branch->addAction(Icons::get("arrow-right"), tr("Checkout..."));
   checkoutHotkey.use(mCheckout);
   connect(mCheckout, &QAction::triggered,
           [this] { view()->promptToCheckout(); });
 
   branch->addSeparator();
 
-  mMerge = branch->addAction(tr("Merge..."));
+  mMerge = branch->addAction(Icons::get("command-merge"), tr("Merge..."));
   mergeHotkey.use(mMerge);
   connect(mMerge, &QAction::triggered, [this] {
     RepoView *view = this->view();
     MergeDialog *dialog = new MergeDialog(RepoView::Merge, view->repo(), view);
     connect(dialog, &QDialog::accepted, [view, dialog] {
-      view->merge(dialog->flags(), dialog->reference());
+      const auto ref = dialog->reference();
+      view->merge(dialog->flags(), ref, ref.isValid() ? git::AnnotatedCommit() : dialog->target().annotatedCommit());
     });
 
     dialog->open();
   });
 
-  mRebase = branch->addAction(tr("Rebase..."));
+  mRebase = branch->addAction(Icons::get("command-rebase"), tr("Rebase..."));
   rebaseHotkey.use(mRebase);
   connect(mRebase, &QAction::triggered, [this] {
     RepoView *view = this->view();
     MergeDialog *dialog = new MergeDialog(RepoView::Rebase, view->repo(), view);
     connect(dialog, &QDialog::accepted, [view, dialog] {
-      view->merge(dialog->flags(), dialog->reference());
+      const auto ref = dialog->reference();
+      view->merge(dialog->flags(), ref, ref.isValid() ? git::AnnotatedCommit() : dialog->target().annotatedCommit());
     });
 
     dialog->open();
   });
 
-  mSquash = branch->addAction(tr("Squash..."));
+  mInteractiveRebase = branch->addAction(Icons::get("git-compare-arrows"), tr("Rebase Interactively…"));
+  mInteractiveRebase->setObjectName("command.interactiveRebase");
+  interactiveRebaseHotkey.use(mInteractiveRebase);
+  connect(mInteractiveRebase, &QAction::triggered, this, [this] { if (view()) view()->openInteractiveRebase(); });
+  mBisect = branch->addAction(Icons::get("git-branch"), tr("Bisect…"));
+  mBisect->setObjectName("command.bisect");
+  bisectHotkey.use(mBisect);
+  connect(mBisect, &QAction::triggered, this, [this] { if (view()) view()->openBisect(); });
+
+  mContinueRebase = branch->addAction(tr("Continue Rebase"));
+  mContinueRebase->setObjectName("command.continueRebase");
+  connect(mContinueRebase, &QAction::triggered, this, [this] { if (view()) view()->continueRebase(); });
+
+  mStepRebase = branch->addAction(Icons::get("arrow-right"), tr("Step Rebase"));
+  mStepRebase->setObjectName("command.stepRebase");
+  connect(mStepRebase, &QAction::triggered, this, [this] { if (view()) view()->stepRebase(); });
+
+  const QStringList historyIds{"modifyCommit", "splitCommit", "editCommitMessage", "editCommitAuthor", "squashCommits"};
+  const QStringList historyPresets{"edit", "split", "reword", "author", "squash"};
+  const QStringList historyLabels{tr("Modify Commit…"), tr("Split Commit…"), tr("Edit Commit Message…"),
+      tr("Edit Commit Author…"), tr("Squash Selected Commits…")};
+  const QStringList historyIcons{"pencil", "git-fork", "message-square", "user", "git-merge"};
+  branch->addSeparator();
+  for (int i = 0; i < historyIds.size(); ++i) {
+    auto action = branch->addAction(Icons::get(historyIcons[i]), historyLabels[i]);
+    action->setObjectName("command." + historyIds[i]);
+    action->setData(historyPresets[i]);
+    mHistoryActions << action;
+    connect(action, &QAction::triggered, this, [this, preset = historyPresets[i]] {
+      if (view()) view()->openInteractiveRebase({}, preset);
+    });
+  }
+
+  mSquash = branch->addAction(tr("Squash Merge…"));
   squashHotkey.use(mSquash);
   connect(mSquash, &QAction::triggered, [this] {
     RepoView *view = this->view();
     MergeDialog *dialog = new MergeDialog(RepoView::Squash, view->repo(), view);
     connect(dialog, &QDialog::accepted, [view, dialog] {
-      view->merge(dialog->flags(), dialog->reference());
+      const auto ref = dialog->reference();
+      view->merge(dialog->flags(), ref, ref.isValid() ? git::AnnotatedCommit() : dialog->target().annotatedCommit());
     });
 
     dialog->open();
@@ -708,8 +885,63 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   branch->addSeparator();
 
   mAbort = branch->addAction(tr("Abort Merge"));
+  mAbort->setObjectName("command.abortMerge");
   abortHotkey.use(mAbort);
   connect(mAbort, &QAction::triggered, [this] { view()->mergeAbort(); });
+
+  QMenu *gitFlow = new QMenu(tr("Git Flow"), branch);
+  branch->insertMenu(branch->actions().first(), gitFlow);
+  gitFlow->setObjectName("GitFlowMenu");
+  gitFlow->setIcon(Icons::flow("start"));
+  QAction *manageFlow = gitFlow->addAction(Icons::flow("configure"), tr("Manage Workflow..."));
+  manageFlow->setShortcut(QKeySequence("Ctrl+Shift+G"));
+  connect(gitFlow, &QMenu::aboutToShow, this, [this, manageFlow] {
+    manageFlow->setEnabled(view() && !view()->repo().isBare());
+  });
+  connect(manageFlow, &QAction::triggered, this, [this] {
+    if (auto repo = view())
+      (new GitFlowDialog(repo))->open();
+  });
+  gitFlow->addSeparator();
+  auto integrate = gitFlow->addAction(Icons::flow("update"), tr("Integrate Parent Branch..."));
+  connect(gitFlow, &QMenu::aboutToShow, this, [this, integrate] {
+    bool enabled = false;
+    if (view() && !view()->repo().isBare()) {
+      git::GitFlow flow(view()->repo().workdir().path());
+      enabled = !flow.currentName("feature").isEmpty() && !flow.recovery().active;
+    }
+    integrate->setEnabled(enabled);
+  });
+  connect(integrate, &QAction::triggered, this, [this] {
+    if (!view()) return;
+    auto dialog = new GitFlowDialog(view());
+    dialog->selectOperation("feature", "update");
+    dialog->open();
+  });
+  for (const auto &topic : {"feature", "release", "hotfix", "support"}) {
+    for (const auto &operation : {"start", "finish"}) {
+      if (QString(topic) == "support" && QString(operation) == "finish") continue;
+      QString title = QString("%1 %2...").arg(operation, topic);
+      title[0] = title[0].toUpper();
+      auto action = gitFlow->addAction(Icons::flow(operation), title);
+      connect(gitFlow, &QMenu::aboutToShow, this, [this, action, topic, operation] {
+        bool enabled = false;
+        if (view() && !view()->repo().isBare()) {
+          git::GitFlow flow(view()->repo().workdir().path());
+          enabled = flow.configuration().topics.contains(topic);
+          if (QString(operation) == "finish") enabled = enabled && !flow.currentName(topic).isEmpty();
+          enabled = enabled && !flow.recovery().active;
+        }
+        action->setEnabled(enabled);
+      });
+      connect(action, &QAction::triggered, this, [this, topic, operation] {
+        if (!view()) return;
+        auto dialog = new GitFlowDialog(view());
+        dialog->selectOperation(topic, operation);
+        dialog->open();
+      });
+    }
+  }
 
   // Submodule
   QMenu *submodule = addMenu(tr("Submodule"));
@@ -762,6 +994,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
 
   // Stash
   QMenu *stash = addMenu(tr("Stash"));
+  connect(stash, &QMenu::aboutToShow, this, &MenuBar::updateStash);
 
   mShowStashes = stash->addAction(tr("Show Stashes"));
   showStashesHotkey.use(mShowStashes);
@@ -776,9 +1009,31 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   stashHotkey.use(mStash);
   connect(mStash, &QAction::triggered, [this] { view()->promptToStash(); });
 
+  mStashSelection = stash->addAction(tr("Stash Selection…"));
+  mStashSelection->setObjectName("command.stashSelection");
+  connect(mStashSelection, &QAction::triggered, this, [this] {
+    QPointer<RepoView> current = view();
+    if (!current || !current->commits().isEmpty() || current->repo().isBare()) return;
+    const auto panel = current->findChild<DoubleTreeWidget *>();
+    const auto paths = panel ? panel->selectedFiles() : QStringList();
+    if (!paths.isEmpty()) current->promptToStashSelection(paths);
+  });
+
   mStashPop = stash->addAction(tr("Pop Stash"));
+  mStashPop->setObjectName("command.popStash");
   stashPopHotkey.use(mStashPop);
   connect(mStashPop, &QAction::triggered, [this] { view()->popStash(); });
+
+  mStashApply = stash->addAction(tr("Apply Stash"));
+  mStashApply->setObjectName("command.applyStash");
+  connect(mStashApply, &QAction::triggered, this, [this] { RemoteActions::applyLatestStash(view()); });
+
+  stash->addSeparator();
+  mStashRename = stash->addAction(tr("Rename Stash…"));
+  mStashRename->setObjectName("command.renameStash");
+  connect(mStashRename, &QAction::triggered, this, [this] {
+    if (auto current = view()) current->promptToRenameCurrentStash();
+  });
 
   // History
   QMenu *historyMenu = addMenu(tr("History"));
@@ -795,6 +1050,65 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
 
   // Window
   QMenu *windowMenu = addMenu(tr("Window"));
+  mFullScreen = windowMenu->addAction(tr("Full Screen"));
+  mFullScreen->setObjectName("command.fullScreen");
+  mFullScreen->setCheckable(true);
+  mFullScreen->setShortcut(QKeySequence("F11"));
+  connect(mFullScreen, &QAction::triggered, this, [this](bool checked) {
+    auto win = window();
+    win->setWindowState(checked ? win->windowState() | Qt::WindowFullScreen
+                                : win->windowState() & ~Qt::WindowFullScreen);
+  });
+  windowMenu->addAction(mToggleMaximize);
+  mHideView = windowMenu->addAction(tr("Hide View"));
+  mHideView->setObjectName("command.hideView");
+  connect(mHideView, &QAction::triggered, this, [this] {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->hideView();
+  });
+  mOutputWindow = windowMenu->addAction(tr("Show Output Window"));
+  mOutputWindow->setObjectName("command.outputWindow");
+  connect(mOutputWindow, &QAction::triggered, this, [this] {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->showOutputWindow();
+  });
+  mAttachOutput = windowMenu->addAction(tr("Attach Output"));
+  mAttachOutput->setObjectName("command.attachOutput");
+  connect(mAttachOutput, &QAction::triggered, this, [this] {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->attachOutput();
+  });
+  windowMenu->addSeparator();
+  mFocusRepositories = windowMenu->addAction(tr("Repositories"));
+  mFocusRepositories->setObjectName("command.focusRepositories");
+  mFocusRepositories->setShortcut(QKeySequence("Ctrl+Shift+1"));
+  connect(mFocusRepositories, &QAction::triggered, this, [this] {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->focusRepositories();
+  });
+  auto panelAction = [this, windowMenu](const QString &label, const QString &id,
+                                        int number, RepoView::WorkspacePanel panel) {
+    auto action = windowMenu->addAction(label);
+    action->setObjectName("command.focus" + id);
+    action->setShortcut(QKeySequence(QString("Ctrl+Shift+%1").arg(number)));
+    connect(action, &QAction::triggered, this, [this, panel] {
+      if (panel == RepoView::OutputPanel) {
+        if (auto main = qobject_cast<MainWindow *>(window())) main->focusOutput();
+      } else if (view()) view()->focusPanel(panel);
+    });
+    mPanelActions << action;
+  };
+  panelAction(tr("Branches"), "Branches", 2, RepoView::BranchesPanel);
+  panelAction(tr("Files"), "Files", 3, RepoView::FilesPanel);
+  panelAction(tr("Changes"), "Changes", 4, RepoView::ChangesPanel);
+  panelAction(tr("Journal"), "Journal", 5, RepoView::JournalPanel);
+  panelAction(tr("Commit"), "Commit", 6, RepoView::CommitPanel);
+  panelAction(tr("Output"), "Output", 7, RepoView::OutputPanel);
+  windowMenu->addSeparator();
+  mResetPerspective = windowMenu->addAction(tr("Reset Perspective"));
+  mResetPerspective->setObjectName("command.resetPerspective");
+  connect(mResetPerspective, &QAction::triggered, this, [this] {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->resetPerspective();
+  });
+  windowMenu->addAction(workingLayout);
+  windowMenu->addAction(historyLayout);
+  windowMenu->addSeparator();
   mPrevTab = windowMenu->addAction(tr("Show Previous Tab"));
   prevTabHotkey.use(mPrevTab);
   connect(mPrevTab, &QAction::triggered, [this] {
@@ -819,9 +1133,10 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   chooserHotkey.use(chooser);
   connect(chooser, &QAction::triggered, &StartDialog::openSharedInstance);
 
-  // Tools
-  QMenu *tools = addMenu(tr("Tools"));
-  QAction *preferences = tools->addAction(tr("Options..."));
+  edit->addSeparator();
+  QAction *preferences = edit->addAction(tr("Options..."));
+  preferences->setObjectName("command.preferences");
+  preferences->setMenuRole(QAction::PreferencesRole);
   preferencesHotkey.use(preferences);
   connect(preferences, &QAction::triggered,
           [] { SettingsDialog::openSharedInstance(); });
@@ -834,19 +1149,11 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   connect(about, &QAction::triggered,
           [] { AboutDialog::openSharedInstance(); });
 
+#ifdef ENABLE_UPDATE_OVER_GUI
   QAction *update = help->addAction(tr("Check For Updates..."));
   update->setMenuRole(QAction::ApplicationSpecificRole);
   connect(update, &QAction::triggered, Updater::instance(), &Updater::update);
-
-  QAction *plugin = help->addAction(tr("Plugin Documentation..."));
-  connect(plugin, &QAction::triggered, [] {
-    QString url = Settings::docDir().filePath("plugin.html");
-    QDesktopServices::openUrl(QUrl::fromLocalFile(url));
-  });
-
-  QAction *donation = help->addAction(tr("Support us via Liberapay"));
-  connect(donation, &QAction::triggered,
-          [] { QDesktopServices::openUrl(QUrl(donationUrlLiberapay)); });
+#endif
 
   // Debug
   if (sDebugMenuVisible) {
@@ -1010,27 +1317,38 @@ void MenuBar::updateView() {
   MainWindow *win = qobject_cast<MainWindow *>(window());
   RepoView *view = win ? win->currentView() : nullptr;
   mRefresh->setEnabled(view);
+  mToggleNavigation->setEnabled(win);
+  mToggleNavigation->setChecked(win && win->isSideBarVisible());
+  for (auto action : mFileFilterActions) action->setEnabled(view && view->commits().isEmpty());
   mToggleLog->setEnabled(view);
-  mToggleView->setEnabled(view);
   mToggleMaximize->setEnabled(view);
+  mToggleMaximize->setChecked(win && win->isPanelMaximized());
+  mToggleMaximize->setText(win && win->isPanelMaximized() ? tr("Restore View") : tr("Maximize View"));
+  for (auto name : {"command.main", "command.history"})
+    findChild<QAction *>(name)->setEnabled(view);
+  findChild<QAction *>("command.main")->setChecked(view && view->workspaceLayout() == RepoView::WorkingTreeLayout);
+  findChild<QAction *>("command.history")->setChecked(view && view->workspaceLayout() == RepoView::HistoryLayout);
+  mFullScreen->setChecked(window()->isFullScreen());
 
   if (!view)
     return;
 
-  bool diff = (view->viewMode() == RepoView::DoubleTree);
   mToggleLog->setText(view->isLogVisible() ? tr("Hide Log") : tr("Show Log"));
-  mToggleView->setText(diff ? tr("Show Tree View")
-                            : tr("Show Double Tree View"));
 }
 
 void MenuBar::updateRepository() {
   MainWindow *win = qobject_cast<MainWindow *>(window());
   RepoView *view = win ? win->currentView() : nullptr;
+  if (win) win->toolBar()->updateRepository();
   mConfigureRepository->setEnabled(view);
   mCommit->setEnabled(view && view->isCommitEnabled());
   mStageAll->setEnabled(view && view->isStageEnabled());
   mUnstageAll->setEnabled(view && view->isUnstageEnabled());
+  mIndexEditor->setEnabled(view && !view->repo().isBare());
   mAmendCommit->setEnabled(view);
+  mUndoLastCommit->setEnabled(view && !view->repo().isBare() && view->repo().head().isValid());
+  mRecoverIndex->setEnabled(view && !view->repo().isBare());
+  mReset->setEnabled(view && !view->repo().isBare() && view->repo().head().isValid());
 
   bool lfs = view && view->repo().lfsIsInitialized();
   mLfsUnlock->setEnabled(lfs);
@@ -1046,8 +1364,12 @@ void MenuBar::updateRemote() {
   mPull->setEnabled(view && !view->repo().isBare());
   mPush->setEnabled(view);
   mFetchFrom->setEnabled(view);
+  mFetchMore->setEnabled(view && !view->repo().remotes().isEmpty());
+  mSetDepth->setEnabled(view && !view->repo().remotes().isEmpty() && git::Remote::supportsFetchDepth());
+  mSynchronize->setEnabled(view && !view->repo().isBare());
   mPullFrom->setEnabled(view);
   mPushTo->setEnabled(view);
+  for (auto action : mSubtreeActions) action->setEnabled(view && !view->repo().isBare());
 }
 
 void MenuBar::updateBranch() {
@@ -1065,6 +1387,17 @@ void MenuBar::updateBranch() {
 
   mMerge->setEnabled(head.isValid());
   mRebase->setEnabled(head.isValid());
+  mInteractiveRebase->setEnabled(view && !view->repo().isBare() && (head.isValid() || view->nativeInteractiveRebaseActive()));
+  mBisect->setEnabled(view && !view->repo().isBare() && head.isValid());
+  mContinueRebase->setEnabled(view && view->rebaseOngoing());
+  mStepRebase->setEnabled(view && view->nativeInteractiveRebaseActive());
+  const auto selected = view ? view->commits() : QList<git::Commit>();
+  const bool editableHistory = view && head.isValid() && head.isLocalBranch() &&
+      !view->repo().isBare() && view->repo().state() == GIT_REPOSITORY_STATE_NONE &&
+      !view->hasSubtreeIntegrationPending();
+  for (auto action : mHistoryActions)
+    action->setEnabled(editableHistory &&
+        (action->data().toString() == "squash" ? selected.size() >= 2 : selected.size() == 1));
   mSquash->setEnabled(head.isValid());
 
   bool merging = false;
@@ -1096,8 +1429,12 @@ void MenuBar::updateBranch() {
   }
 
   git::Branch headBranch = head;
+  const bool nativeRebase = view && view->nativeInteractiveRebaseActive();
+  const bool subtreePending = view && view->hasSubtreeIntegrationPending();
+  if (nativeRebase) text = tr("Rebase");
+  else if (subtreePending) text = tr("Subtree Integration");
   mAbort->setText(tr("Abort %1").arg(text));
-  mAbort->setEnabled(headBranch.isValid() && merging);
+  mAbort->setEnabled(nativeRebase || subtreePending || (headBranch.isValid() && merging));
 }
 
 void MenuBar::updateSubmodules() {
@@ -1121,6 +1458,11 @@ void MenuBar::updateStash() {
   mShowStashes->setEnabled(stash);
   mStash->setEnabled(view && view->isWorkingDirectoryDirty());
   mStashPop->setEnabled(stash);
+  mStashApply->setEnabled(stash && !view->repo().isBare());
+  const auto files = view ? view->findChild<DoubleTreeWidget *>() : nullptr;
+  mStashSelection->setEnabled(view && !view->repo().isBare() && view->commits().isEmpty() &&
+                              files && !files->selectedFiles().isEmpty());
+  mStashRename->setEnabled(view && view->selectedStash().isValid());
 }
 
 void MenuBar::updateHistory() {
@@ -1132,6 +1474,12 @@ void MenuBar::updateHistory() {
 
 void MenuBar::updateWindow() {
   MainWindow *win = qobject_cast<MainWindow *>(window());
+  mHideView->setEnabled(win && win->canHideView());
+  mOutputWindow->setEnabled(win && win->currentView());
+  mAttachOutput->setEnabled(win && win->isOutputDetached());
+  mFocusRepositories->setEnabled(win);
+  for (auto action : mPanelActions) action->setEnabled(win && win->currentView());
+  mResetPerspective->setEnabled(win && win->currentView());
   mPrevTab->setEnabled(win && win->count() > 1);
   mNextTab->setEnabled(win && win->count() > 1);
 }
@@ -1167,7 +1515,9 @@ MenuBar *MenuBar::instance(QWidget *widget) {
 #else
   Q_ASSERT(widget);
 
-  QMainWindow *window = qobject_cast<QMainWindow *>(widget->window());
+  QMainWindow *window = nullptr;
+  for (auto parent = widget; parent && !window; parent = parent->parentWidget())
+    window = qobject_cast<QMainWindow *>(parent);
   if (!window)
     return nullptr;
 
@@ -1178,8 +1528,31 @@ MenuBar *MenuBar::instance(QWidget *widget) {
 #endif
 }
 
-bool MenuBar::isMaximized() { return mToggleMaximize->isActive(); }
+bool MenuBar::isMaximized() { return mToggleMaximize->isChecked(); }
 
 void MenuBar::registerActions(QWidget *parent) const {
   parent->addActions(actions());
+}
+
+QList<QPair<QString, QAction *>> MenuBar::toolbarCommands() const {
+  return {{"fetch", mFetch}, {"fetchAll", mFetchAll}, {"pull", mPull},
+          {"push", mPush}, {"checkout", mCheckout}, {"newBranch", mNewBranch},
+          {"merge", mMerge}, {"rebase", mRebase}, {"interactiveRebase", mInteractiveRebase},
+          {"bisect", mBisect},
+          {"stepRebase", mStepRebase},
+          {"modifyCommit", mHistoryActions[0]}, {"splitCommit", mHistoryActions[1]},
+          {"editCommitMessage", mHistoryActions[2]}, {"editCommitAuthor", mHistoryActions[3]},
+          {"squashCommits", mHistoryActions[4]},
+          {"subtreeAdd", mSubtreeActions[0]}, {"subtreePull", mSubtreeActions[1]},
+          {"subtreeSplit", mSubtreeActions[2]}, {"subtreePush", mSubtreeActions[3]},
+          {"stageAll", mStageAll},
+          {"unstageAll", mUnstageAll}, {"amend", mAmendCommit},
+          {"indexEditor", mIndexEditor}, {"reset", mReset},
+          {"stash", mStash}, {"applyStash", mStashApply}, {"popStash", mStashPop},
+          {"stashSelection", mStashSelection}, {"renameStash", mStashRename},
+          {"sync", mSynchronize}, {"fetchMore", mFetchMore}, {"setDepth", mSetDepth},
+          {"recoverStaging", mRecoverIndex}, {"refresh", mRefresh},
+          {"output", mToggleLog},
+          {"main", findChild<QAction *>("command.main")},
+          {"history", findChild<QAction *>("command.history")}};
 }

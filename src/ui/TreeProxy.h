@@ -29,7 +29,8 @@ public:
                int role = Qt::EditRole, bool ignoreIndexChanges = false);
   bool staged() { return mStaged; }
 
-  void enableFilter(bool enable) { mFilter = enable; }
+  void enableFilter(bool enable) { mFilter = enable; invalidate(); }
+  void setFileFilters(bool unchanged, bool unversioned, bool ignored, bool assumed, bool skipped, bool recursive);
 
   int columnCount(const QModelIndex &parent = QModelIndex()) const override {
     return sourceModel()->columnCount();
@@ -42,6 +43,8 @@ private:
   bool mStaged{
       true}; // indicates, if only staged or only unstages files should be shown
   bool mFilter = true;
+  bool mUnchanged = false, mUnversioned = true, mIgnored = false;
+  bool mAssumed = false, mSkipped = false, mRecursive = true;
 };
 
 #endif // TREEPROXY_H

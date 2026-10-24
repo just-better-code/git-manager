@@ -4,12 +4,14 @@ add_library(
   Badge.cpp
   BlameEditor.cpp
   BlameMargin.cpp
-  ColumnView.cpp
+  BisectDialog.cpp
   CommitList.cpp
+  CommitGraphPicker.cpp
   CommitToolBar.cpp
   CommitEditor.cpp
   ContextMenuButton.cpp
   DetailView.cpp
+  DiffEditor.cpp
   DiffView/DiffView.cpp
   DiffView/HunkWidget.cpp
   DiffView/FileWidget.cpp
@@ -23,10 +25,14 @@ add_library(
   FileContextMenu.cpp
   FindWidget.cpp
   Footer.cpp
+  GitFlowDialog.cpp
   History.cpp
+  Icons.cpp
   IgnoreDialog.cpp
   HotkeyManager.cpp
   IndexCompleter.cpp
+  IndexEditorDialog.cpp
+  InteractiveRebaseDialog.cpp
   Location.cpp
   MainWindow.cpp
   MenuBar.cpp
@@ -38,11 +44,16 @@ add_library(
   ReferenceWidget.cpp
   RepoView.cpp
   RemoteCallbacks.cpp
+  RemoteActions.cpp
+  RemoteHistoryDialog.cpp
+  UndoIndexRecoveryDialog.cpp
   SearchField.cpp
   SideBar.cpp
+  SideBySideDiff.cpp
   StateAction.cpp
   StatePushButton.cpp
   SpellChecker.cpp
+  SubtreeDialog.cpp
   TabBar.cpp
   TabWidget.cpp
   TemplateButton.cpp
@@ -52,13 +63,12 @@ add_library(
   DiffTreeModel.cpp
   TreeProxy.cpp
   TreeView.cpp
-  TreeWidget.cpp
   ViewDelegate.cpp
   ConfigKeys.cpp)
 
 target_compile_definitions(ui PRIVATE BUILD_DESCRIPTION="${BUILD_DESCRIPTION}")
 
-target_include_directories(ui PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(ui PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${LIBSSH2_INCLUDE_DIRS})
 
 target_link_libraries(
   ui
@@ -72,13 +82,13 @@ target_link_libraries(
   hunspell
   index
   loglib
-  plugins
   tools
   update
   watcher
   Qt6::Concurrent
   Qt6::Core5Compat
   Qt6::Network
+  Qt6::Svg
   Qt6::Widgets)
 
 set_target_properties(ui PROPERTIES AUTOMOC ON)

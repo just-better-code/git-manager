@@ -143,7 +143,18 @@ public:
   static Patch fromBuffers(const QByteArray &oldBuffer,
                            const QByteArray &newBuffer,
                            const QString &oldPath = QString(),
-                           const QString &newPath = QString());
+                           const QString &newPath = QString(),
+                           int contextLines = 0, bool ignoreWhitespace = false);
+
+  // Regenerate a repository-backed patch for read-only display. Keep the
+  // original patch for staging: whitespace-filtered hunks are not applyable.
+  Patch forDisplay(int contextLines, bool ignoreWhitespace,
+                   QString *error = nullptr) const;
+
+  // A full, unfiltered buffer patch can restore one contiguous changed block
+  // in the worktree. Reject stale files/index and preserve the index itself.
+  bool revertWorkdirBlock(const Repository &repo, const QByteArray &expectedWorking,
+                          int block, QString *error = nullptr) const;
 
   static void clearConflictResolutions(const Repository &repo);
 
@@ -169,6 +180,9 @@ private:
 
   Patch(git_patch *patch);
 
+  // libgit2 keeps pointers into buffers passed to git_patch_from_buffers.
+  // Retain their implicitly shared storage for every copy of this patch.
+  QByteArray mOldBuffer, mNewBuffer;
   QSharedPointer<git_patch> d;
   QList<ConflictHunk> mConflicts;
 

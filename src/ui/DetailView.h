@@ -15,6 +15,9 @@
 #include <QWidget>
 
 class QStackedWidget;
+class QDialog;
+class DiffTreeModel;
+class DoubleTreeWidget;
 
 namespace git {
 class Diff;
@@ -59,6 +62,8 @@ public:
 
   // commit
   void commit(bool force = false);
+  void focusCommitEditor();
+  void updateCommitDialog();
   bool isCommitEnabled() const;
   bool isRebaseContinueVisible() const;
   bool isRebaseAbortVisible() const;
@@ -68,10 +73,6 @@ public:
   bool isStageEnabled() const;
   void unstage();
   bool isUnstageEnabled() const;
-
-  // mode
-  RepoView::ViewMode viewMode() const;
-  void setViewMode(RepoView::ViewMode mode, bool spontaneous);
 
   QString file() const;
 
@@ -90,23 +91,21 @@ public:
   QString overrideUser() const;
   QString overrideEmail() const;
 
-signals:
-  void viewModeChanged(RepoView::ViewMode mode, bool spontaneous = false);
-
 private:
   enum DetailIndex { CommitIndex, EditorIndex };
 
-  enum ContentIndex { DiffIndex, TreeIndex };
-
   QStackedWidget *mDetail;
-  QStackedWidget *mContent;
+  DoubleTreeWidget *mContent;
   QLabel *mAuthorLabel;
   QString mOverrideUser;
   QString mOverrideEmail;
-  CommitEditor *mCommitEditor;
+  CommitEditor *mCommitEditor{nullptr};
+  QDialog *mCommitDialog;
+  DiffTreeModel *mCommitFiles;
 
   void authorLinkActivated(const QString &href);
   void updateAuthor();
+  void updateCommitDetailsVisibility();
 };
 
 #endif
