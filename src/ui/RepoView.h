@@ -92,6 +92,8 @@ public:
   void resetWorkspaceLayout();
   void navigateChange(bool previous = false);
   void stageSelection(bool staged);
+  void discardSelection();
+  bool isDiscardSelectionEnabled() const;
   void openIndexEditor(const QString &path = QString());
   void undoLastCommit();
 
@@ -235,6 +237,7 @@ public:
   void openBisect();
   void openSubtree(git::SubtreeWorkflow::Action action,
       const git::SubtreeWorkflow::Record &record = {});
+  bool hasSubtreeIntegrationPending() const;
 
   // squash
   void squash(const git::AnnotatedCommit &upstream, LogEntry *parent);
@@ -386,6 +389,10 @@ protected:
   void closeEvent(QCloseEvent *event) override;
 
 private:
+  void recognizeSubtreeIntegration(git::SubtreeWorkflow::Action action, const git::Commit &source,
+      MergeFlags flags, const std::function<void()> &ordinary, const std::function<void()> &completed = {});
+  bool mRecognizingSubtree = false, mSkipSubtreeRecognition = false;
+  QFutureWatcher<git::SubtreeWorkflow::Result> *mSubtreeAbortWatcher = nullptr;
   struct SubmoduleInfo {
     git::Submodule submodule;
     git::Repository repo;

@@ -12,6 +12,9 @@
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QTimer>
+#include <QAction>
+#include <QStackedWidget>
+#include <QToolBar>
 
 class TestSettingsDialog : public QObject {
   Q_OBJECT
@@ -23,11 +26,32 @@ private slots:
   void optionalCredentialHelperDoesNotInterruptSettings();
   void credentialHelperChangesRequireAnExplicitChoice();
   void launcherShortcutRequiresApplyAndProtectsExistingFiles();
+  void toolsKeepEditorAndShellCommandsWithoutExternalDiffMerge();
+  void pageChangesAndReshowPreserveWindowSize();
 
 private:
   QTemporaryDir mConfigDir;
   QMap<int, QByteArray> mSearchPaths;
 };
+
+void TestSettingsDialog::pageChangesAndReshowPreserveWindowSize() {
+  SettingsDialog dialog(SettingsDialog::General);
+  dialog.setAttribute(Qt::WA_DeleteOnClose, false); dialog.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+  auto stack = dialog.findChild<QStackedWidget *>("SettingsPages"); QVERIFY(stack);
+  auto toolbar = dialog.findChild<QToolBar *>(); QVERIFY(toolbar);
+  dialog.resize(dialog.size() + QSize(40, 30));
+  QCoreApplication::processEvents(); const auto chosenSize = dialog.size();
+  for (auto page : {SettingsDialog::Diff, SettingsDialog::Tools, SettingsDialog::Window,
+                    SettingsDialog::Editor, SettingsDialog::Misc, SettingsDialog::Hotkeys, SettingsDialog::General}) {
+    QAction *action = nullptr;
+    for (auto candidate : toolbar->actions()) if (candidate->isCheckable() && candidate->data().toInt() == page) action = candidate;
+    QVERIFY(action); action->trigger(); QCoreApplication::processEvents();
+    QCOMPARE(stack->currentIndex(), int(page)); QCOMPARE(dialog.size(), chosenSize);
+  }
+  dialog.hide(); dialog.show(); QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+  QCOMPARE(dialog.size(), chosenSize); dialog.close();
+}
 
 void TestSettingsDialog::initTestCase() {
   QVERIFY(mConfigDir.isValid());
@@ -46,6 +70,23 @@ void TestSettingsDialog::cleanupTestCase() {
   for (auto it = mSearchPaths.cbegin(); it != mSearchPaths.cend(); ++it)
     QCOMPARE(git_libgit2_opts(GIT_OPT_SET_SEARCH_PATH, it.key(),
                              it.value().constData()), 0);
+}
+
+void TestSettingsDialog::toolsKeepEditorAndShellCommandsWithoutExternalDiffMerge() {
+  SettingsDialog dialog(SettingsDialog::Tools);
+  auto editor = dialog.findChild<QLineEdit *>("ExternalEditorCommand");
+  QVERIFY(editor);
+  QVERIFY(dialog.findChild<QLineEdit *>("TerminalCommand"));
+  QVERIFY(dialog.findChild<QLineEdit *>("FileManagerCommand"));
+  QVERIFY(!dialog.findChild<QComboBox *>("ExternalDiffTool"));
+  QVERIFY(!dialog.findChild<QComboBox *>("ExternalMergeTool"));
+  editor->setText("editor --wait");
+  QCOMPARE(git::Config::global().value<QString>("gui.editor"), QString("editor --wait"));
+  for (auto label : dialog.findChildren<QLabel *>()) {
+    QVERIFY(label->text() != "External diff:");
+    QVERIFY(label->text() != "External merge:");
+    QVERIFY(label->text() != "Backup files:");
+  }
 }
 
 void TestSettingsDialog::optionalCredentialHelperDoesNotInterruptSettings_data() {

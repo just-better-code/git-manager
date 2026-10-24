@@ -65,8 +65,6 @@ DiffView::DiffView(const git::Repository &repo, QWidget *parent)
   setFocusPolicy(Qt::NoFocus);
   setContextMenuPolicy(Qt::ActionsContextMenu);
 
-  mPlugins = Plugin::plugins(repo);
-
   // Update comments.
   if (Repository *remote = RepoView::parentView(this)->remoteRepo()) {
     connect(remote->account(), &Account::commentsReady, this,

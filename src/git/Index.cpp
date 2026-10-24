@@ -342,6 +342,13 @@ void Index::read() {
   d->stagedCache.clear();
 }
 
+bool Index::reload() {
+  if (!isValid() || git_index_read(d->index, true))
+    return false;
+  d->stagedCache.clear();
+  return true;
+}
+
 Tree Index::writeTree() const {
   // Write the index tree.
   git_oid id;

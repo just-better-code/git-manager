@@ -1,28 +1,36 @@
-# Хендоф — 2026-10-23
+# Хендоф — 2026-10-24
 
-## ПАУЗА — пряма вказівка користувача наприкінці роботи
+## R11 — зауваження користувача перед наступним білдом
 
-Користувач двічі попросив закруглитися й поставити роботу на паузу. Нових правок не робити до явного продовження. Повна ціль 0.3 не завершена й не схвалена. Останній доставлений перевірений пакет — **revision 10**; revision 11 **не зібраний і не доставлений**.
+Роботу відновлено за прямою вказівкою користувача. Пріоритет B036–B044, після них — Ubuntu `.deb`. Другорядних сценаріїв не починати. Повна ціль **0.3** активна й не схвалена користувачем. Попередня пауза більше не діє.
 
-- Останній code commit: `bb7bf9cc` — Bisect Run/Try Commit, 27 pass. Наступні великі зміни лишаються **незакоміченими в worktree**, включно з новими файлами; не скидати й не чистити їх. Всі три субагенти завершені, активних збірок немає. Останній build session `21138` підтверджено terminal exit 2.
-- Перед новими зауваженнями перевірено R11: SubtreeIntegration **13**, SubtreeWorkflow **11**, WorkspacePanels **7** + final root coverage **4**, RemoteActions Sync/Pull **12**, Workspace **19**; нуль skips. Логи `/tmp/git-manager-revision11-{subtree-core,subtree-verified,panels-final,panel-coverage,remote,workspace}.log`, Bisect — `bisect-detailed.log`. Actual committed subtree blobs/parents/cherry author перевірені після checked force Index::reload(). Screenshot pending-root-layout був fixture timing; після root hidden-size=0/coverage очікування blank зник, зображення переглянуте.
-- Потім користувач явно зупинив другорядні напрями й задав **B036–B044**. Пріоритет при продовженні: простий Git Flow за новими refs, Discard, toolbar ПКМ/іконки/окремі команди, власний About і прибраний Support Us, чіткі Merge/Checkout, видалення Plugins та External Diff/Merge, inline file filters, стабільні **загальні Options**. Це не прохання стабілізувати розмір Git Flow замість його окремих наданих діалогів.
-- Увесь цей останній набір є в коді, але **не пройшов фінальну збірку/перевірки**. Flow backend має explicit fetch/strategy/cleanup + protected FF local parent із remote; Compact GitFlowDialog під'єднаний, toolbar primary labels видимі; actual Full/Light button roundtrip tests написані. Discard використовує base HEAD selected index+WT semantics, зберігає інші файли/staging. Plugins прибрані, Whitespace/LineLength портовані в native DiffChecks; External Diff/Merge прибрані, звичайні Editor/Show/Terminal збережені. Нові header icons завантажені з pinned Lucide, filters використовують existing action factory. About/changelog власні, Donate видалено також із updater.
-- **Поточний compile blocker:** `src/dialogs/DiffPanel.cpp:16` включає `editor/DiffChecks.h`, той включає `TextEditor.h:19`, який потребує `ILexer.h`; dialogs target не має цього include dependency. Лог `/tmp/git-manager-revision11-final-build-retry.log`. До цього виправлено const-char concatenation у GitFlow.cpp. Після паузи перша дія — вузько виправити залежність (краще не тягти повний TextEditor у data-only DiffChecks options), потім завершити центральну збірку; інших помилок ще може бути, бо компіляція зупинилась тут.
-- Остання команда build: `cmake --build build/release --target gittyup test_FlowToolbar test_GitFlow test_DiscardSelection test_DiffChecks test_ToolbarMenus test_SettingsDialog test_Workspace test_CommandIcons --parallel 6`. Source/tests frozen. Нові targets зареєстровані; obsolete external_tools_dialog/config tests видалені. Не запускати одночасні builds, не стверджувати passing стан останнього набору.
-- Після build потрібні **лише цільові** checks: FlowToolbar actual primary Full/Light roundtrip; нові GitFlow explicitFetch/remoteCleanup slots; DiscardSelection, DiffChecks, ToolbarMenus; SettingsDialog geometry/removal; Workspace fileFiltersKeepPresentationSeparateFromStaging/history narrow/conflict builtin; CommandIcons й screenshot QA About/Flow/header. Далі logical code commit, configure для актуального build hash, `.deb` і verify-package. Не повторювати весь upstream suite.
-- Нові refs `Screenshot_20261023_194301/194351/194408/194428/194448/194655.png` переглянуті; inventory актуальний у `build/verification/reference-inventory.txt`. B036–B044 записані в BACKLOG. Останні screenshots user Files controls передані в чаті (`у-нас.png`, `у-референсі.png`); header controls уже додані, runtime QA ще немає. Git Flow exact Reset/інші старі gaps лишаються відкритими, але нових другорядних розширень не починати.
+- Git Flow primary прямо показує Start Feature / Integrate configured parent / Finish Feature. Реальні натискання Full/Light виконують інтеграцію й finish. Окремі Start/Integrate/Finish/Configure форми за новими референсами, Advanced згорнутий. Після screenshot QA прибирається успадкована висота прихованих configuration pages; Finish має три radio.
+- Explicit Fetch приносить remote parent commits через protected fast-forward; divergence/checked-out parent/stale state зупиняють операцію. Delete Remote виконується після local finish із exact-OID lease, без tag push. Failure має durable cleanup recovery, Retry/Keep Remote; Continue не повторює Fetch.
+- Discard — конфігурована toolbar-кнопка зі штатною HEAD-семантикою selected index + Working після підтвердження. Paths захоплюються до діалогу, інші staged/Working/untracked bytes лишаються.
+- ПКМ dropdown відкриває те саме меню; standalone Flow/Fetch/Sync/Apply actions без dropdown, іконки та persistence. Qt Flow menu треба читати через defaultAction()->menu(); дублювання explicit button menu ламало primary label, виправлено.
+- Plugins framework/UI/assets/docs видалені. Корисні whitespace/line-length checks — native DiffChecks, added-only, byte ranges та explicit fixes. Data-only options не включають приватні Scintilla headers; legacy preferences читаються як fallback.
+- External Diff/Merge видалені повністю, regular editor/file manager/terminal і builtin Conflict Solver залишені. About/власний changelog/git-fork актуалізовані, Support Us/Donate прибрані також із updater та старої index-сторінки docs.
+- Шість persisted Files-фільтрів — inline icon buttons біля text filter, чинна спільна логіка без дублювання. Main/History і narrow History переглянуті. Settings/Options зберігає користувацький розмір при page switch/hide/show, scroll area підтримує малі екрани.
 
-Нижче — історія попередніх активних етапів. Поточний стан визначає розділ ПАУЗА вище; історичні active/«іконки останніми» не є командою продовжувати.
+### Фактичні перевірки цього відновлення
 
-Етапи B022–B025 та core-сценарії B026–B031 реалізовано й перевірено. Залишок 0.3 у parity-документі зберігається; ціль active, особисте схвалення користувача ще відсутнє.
+Центральна збірка app і змінених test targets успішна, включно із заключною Flow-форми. Повний upstream CTest не повторювався. Всі Git-записи лише temp repositories/bare remotes.
 
-## R11 — у роботі після доставки revision 10
+- FlowToolbar **11 pass**, `/tmp/git-manager-r11-flow-ui-verified.log`; повний primary button roundtrip Full/Light, actual tree/refs та no unintended push. Після заключної layout-only правки — **4 pass** actual Full/Light roundtrip, `/tmp/git-manager-r11-forms-verified.log`; усі вісім Start/Integrate/Finish/Configure screenshots переглянуті, порожня висота зникла.
+- GitFlow explicitFetch/remoteCleanup/conflictRecovery **9 pass**, `/tmp/git-manager-r11-flow-core.log`; sequential release/hotfix recovery **6**, `flow-recovery.log`.
+- DiscardSelection **4**, `discard.log`; DiffChecks **5**, `checks.log`; SettingsDialog **9**, `settings.log`; ToolbarMenus **6**, `menus-verified.log`; CommandIcons **4**, `icons.log`; Workspace Files filters/narrow History/builtin conflict/Main+History **6**, `workspace-final.log`. Всі короткі назви logs мають prefix `/tmp/git-manager-r11-`; нуль skips.
+- Screenshots `build/verification/revision11/`: Main/History, Files filters, narrow History, About із власним changelog, palette/DPR, toolbar та Flow forms. Згенеровані HTML для build QA вручну скопійовані з build/release/docs у build/release/Resources; install/package rules уже включають ці HTML.
+- Початкові failures виправлені: ILexer include leak; Flow ПКМ через QAction fallback; async context readiness у standalone toolbar fixture. Зламаний проміжний Flow run після explicit setMenu зупинено (exit130); не є остаточним результатом.
 
-- Попередній goal turn — progress: commits `be888ac8`, `4a96c0b9`, `fa39e484`, перевірені Git/UI transitions та доставлений Ubuntu revision 10. Worktree на початку R11 був чистим; ціль лишається active.
-- Три незалежні виконавці: subtree-aware Merge/Cherry-pick; Bisect Run/Try Commit; Hide View/окремий Output. Root веде shared MenuBar/CMake/docs та центральні builds. Git writes лише temporary fixtures; source/test freeze перед збиранням. Готовність цих напрямів ще не доведена.
-- Subtree Reset: офіційні latest/20.2 docs не доводять точних ref/index/Working semantics, native git subtree не має reset. Staging-only restore не видається за еквівалент SmartGit. Пункт залишається відкритим; automatic Merge/Cherry-pick розвиваються незалежно.
-- Локальний skill `git-manager-dev/references/native-workflows.md` доповнений доведеними R10 прийомами reviewed Step group, pending-break retry та post-rewrite/intent recovery. Frontmatter/маршрутизація не змінені; reference перечитаний після патчу.
+### Доставка
+
+Останній доставлений пакет поки **revision 10**: `build/packages/git-manager_0.2.0~alpha.1-10_amd64.deb`. Revision 11 ще не пакувався. Далі: остаточні Flow screenshots → logical commit → configure для actual build hash → package `0.2.0~alpha.1-11` → verify-package з реальним запуском та apt upgrade 10→11 → одразу надати файл користувачеві. Push не виконувати.
+
+### Раніше завершені частини R11
+
+Bisect Run/Try Commit — `bb7bf9cc`, 27 pass. До останніх зауважень перевірено SubtreeIntegration 13, SubtreeWorkflow 11 (actual committed blobs/parents після checked force Index::reload), WorkspacePanels 7 + final root coverage 4, RemoteActions Sync/Pull 12 та Workspace 19. Це попередні цільові результати, не нові прогони. Після зауваження користувача ці напрями не розширювалися; наявні напрацювання збережені.
+
+Залишок повного паритету — у SMARTGIT-PARITY: зокрема merge-preserving interactive rebase/advanced shortcuts, Subtree Reset semantics та інші відкриті сценарії. Не видавати проміжний пакет за завершення 0.3.
 
 ## Revision 10 — поточний етап
 

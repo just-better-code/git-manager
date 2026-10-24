@@ -22,6 +22,9 @@ public:
       const std::shared_ptr<std::atomic_bool> &cancel = {});
   // Reads only the current native config/ref fingerprint; never walks history.
   static Result cached(const QString &root);
+  struct SourceResult { QList<SubtreeWorkflow::Record> records; QString error; };
+  static SourceResult source(const QString &root, const QString &commit,
+      const std::shared_ptr<std::atomic_bool> &cancel = {});
 };
 }
 Q_DECLARE_METATYPE(git::SubtreeWorkflow::Record)

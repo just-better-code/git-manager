@@ -22,7 +22,6 @@ class SearchField;
 class QButtonGroup;
 class QToolButton;
 class QMenu;
-class QMenu;
 class QTimer;
 
 class ToolBar : public QToolBar {
@@ -48,6 +47,9 @@ private:
   void requestFlowContext();
   void applyFlowContext(const git::GitFlowContext &context);
   void openFlowPrimary();
+  void createFlowCommands();
+  void updateFlowCommands(const git::GitFlowContext &context);
+  void installDropdownContext(QToolButton *button);
 
   RepoView *currentView() const;
 
@@ -88,11 +90,13 @@ private:
   bool mFlowReadPending = false;
   QAction *mStageAction;
   QAction *mUnstageAction;
+  QAction *mDiscardAction;
   QAction *mCommitAction;
   QAction *mPerspectiveAction;
   QAction *mSearchAction;
   QMap<QString, QAction *> mCommands;
   QMap<QString, QMenu *> mCommandMenus;
+  QMap<QString, QAction *> mFlowCommands;
   QStringList mCommandIds;
   QList<QAction *> mGeneratedActions;
 

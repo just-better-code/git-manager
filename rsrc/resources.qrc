@@ -43,7 +43,6 @@
         <file>new@2x.png</file>
         <file>open.png</file>
         <file>open@2x.png</file>
-        <file>plugins.png</file>
         <file>plugins@2x.png</file>
         <file>pull@2x.png</file>
         <file>push@2x.png</file>
@@ -82,6 +81,12 @@
         <file>lucide/cloud.svg</file>
         <file>lucide/folder-git-2.svg</file>
         <file>lucide/folder-open.svg</file>
+        <file>lucide/folder-tree.svg</file>
+        <file>lucide/file-check.svg</file>
+        <file>lucide/file-plus.svg</file>
+        <file>lucide/file-x.svg</file>
+        <file>lucide/eye-off.svg</file>
+        <file>lucide/file-minus.svg</file>
         <file>lucide/folder-cog.svg</file>
         <file>lucide/folder-check.svg</file>
         <file>lucide/folder-heart.svg</file>

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
+#include "dialogs/AboutDialog.h"
 #include "ui/GitFlowDialog.h"
 #include "ui/Icons.h"
 #include "ui/MainWindow.h"
@@ -119,6 +120,15 @@ private slots:
     QCOMPARE(render(abort->icon()), render(Icons::flow("abort")));
     QCOMPARE(render(advanced->icon()), render(Icons::flow("configure")));
     delete dialog;
+    const auto directoryShots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!directoryShots.isEmpty()) {
+      AboutDialog about(window);
+      about.setAttribute(Qt::WA_DeleteOnClose, false);
+      about.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&about));
+      QDir().mkpath(directoryShots);
+      QVERIFY(about.grab().save(QDir(directoryShots).filePath("about-git-manager.png")));
+    }
   }
 };
 TEST_MAIN(TestCommandIcons)

@@ -1,6 +1,5 @@
 #include "Test.h"
 #include "Debug.h"
-#include "dialogs/ExternalToolsDialog.h"
 
 #include "ui/DiffView/HunkWidget.h"
 #include "ui/DiffView/FileWidget.h"

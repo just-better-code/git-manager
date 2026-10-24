@@ -160,8 +160,6 @@ Application::Application(int &argc, char **argv, bool haltOnParseError)
             .arg(Settings::dictionariesDir().absolutePath()));
   Debug(QString("lexer dir: %1").arg(Settings::lexerDir().absolutePath()));
   Debug(QString("themes dir: %1").arg(Settings::themesDir().absolutePath()));
-  Debug(
-      QString("pluginsDir dir: %1").arg(Settings::pluginsDir().absolutePath()));
 
   // Set pathspec filter.
   mPathspec = parser.value("filter");

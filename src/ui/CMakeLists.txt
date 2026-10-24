@@ -82,7 +82,6 @@ target_link_libraries(
   hunspell
   index
   loglib
-  plugins
   tools
   update
   watcher

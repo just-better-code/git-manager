@@ -346,10 +346,6 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
   static_cast<TreeProxy *>(stagedFiles->model())->setFilterCaseSensitivity(Qt::CaseInsensitive);
   static_cast<TreeProxy *>(stagedFiles->model())->setFilterRole(Qt::EditRole);
   if (stagedFiles->model()->columnCount() == 3) stagedFiles->header()->moveSection(2, 1);
-  connect(stagedFiles, &QAbstractItemView::doubleClicked,
-          [repoView](const QModelIndex &index) {
-            openExternalDiffTool(index, repoView, true);
-          });
 
   QHBoxLayout *hBoxLayout = new QHBoxLayout();
   QLabel *label = new QLabel(stagedFilesText());
@@ -388,10 +384,6 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
       if (!text.isEmpty()) tree->expandAll();
     }
   });
-  connect(unstagedFiles, &QAbstractItemView::doubleClicked,
-          [repoView](const QModelIndex &index) {
-            openExternalDiffTool(index, repoView, false);
-          });
 
   hBoxLayout = new QHBoxLayout();
   mUnstagedCommitedFiles = new QLabel(unstagedFilesText());
@@ -399,6 +391,17 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
   hBoxLayout->addWidget(mUnstagedCommitedFiles);
   hBoxLayout->addStretch();
   hBoxLayout->addWidget(fileFilter, 1);
+  auto filterTools = new QToolBar(this);
+  filterTools->setObjectName("FileFilterTools");
+  filterTools->setMovable(false);
+  filterTools->setContextMenuPolicy(Qt::PreventContextMenu);
+  filterTools->setIconSize(QSize(18, 18));
+  filterTools->setToolButtonStyle(Qt::ToolButtonIconOnly);
+  filterTools->setMinimumWidth(0);
+  filterTools->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  filterTools->setStyleSheet("QToolBar { border: 0; padding: 0; spacing: 1px; }");
+  filterTools->addActions(createFileFilterActions(this, false));
+  hBoxLayout->addWidget(filterTools);
   collapseButtonUnstagedFiles =
       new StatePushButton(collapseAllText(), expandAllText(), this);
   hBoxLayout->addWidget(collapseButtonUnstagedFiles);
@@ -552,25 +555,6 @@ QStringList DoubleTreeWidget::selectedFiles() const {
   }
   files.removeDuplicates();
   return files;
-}
-
-void DoubleTreeWidget::openExternalDiffTool(const QModelIndex &index,
-                                            RepoView *view, bool staged) {
-  const auto diff = view->diff();
-  if (!diff.isValid())
-    return;
-
-  const bool statusDiff = diff.isStatusDiff();
-  QStringList files;
-  auto node = index.data(Qt::UserRole).value<Node *>();
-  addNodeToMenu(view->repo().index(), files, node, staged, statusDiff);
-  if (files.isEmpty())
-    return;
-
-  FileContextMenu fileMenu(view, files, git::Index(), nullptr);
-  auto doubleClickAction = fileMenu.doubleClickAction();
-  if (doubleClickAction)
-    doubleClickAction->trigger();
 }
 
 QList<QModelIndex> DoubleTreeWidget::selectedIndices() const {
@@ -1078,14 +1062,14 @@ void DoubleTreeWidget::toggleCollapseUnstagedFiles() {
 }
 
 namespace {
-struct FileFilterOption { const char *key; const char *text; bool initial; int shortcut; };
+struct FileFilterOption { const char *key; const char *text; bool initial; int shortcut; const char *icon; };
 const FileFilterOption fileFilters[] = {
-  {"recursive", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Files from Subdirectories"), true, 0},
-  {"showUnchanged", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Unchanged Files"), false, 1},
-  {"showUnversioned", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Unversioned Files"), true, 2},
-  {"showIgnored", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Ignored Files"), false, 3},
-  {"showAssumed", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Assume-Unchanged Files"), false, 4},
-  {"showSkipped", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Skipped Files"), false, 5},
+  {"recursive", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Files from Subdirectories"), true, 0, "folder-tree"},
+  {"showUnchanged", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Unchanged Files"), false, 1, "file-check"},
+  {"showUnversioned", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Unversioned Files"), true, 2, "file-plus"},
+  {"showIgnored", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Ignored Files"), false, 3, "file-x"},
+  {"showAssumed", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Assume-Unchanged Files"), false, 4, "eye-off"},
+  {"showSkipped", QT_TRANSLATE_NOOP("DoubleTreeWidget", "Show Skipped Files"), false, 5, "file-minus"},
 };
 bool fileFilterValue(const FileFilterOption &option) {
   bool initial = option.initial;
@@ -1099,6 +1083,8 @@ QList<QAction *> DoubleTreeWidget::createFileFilterActions(QObject *parent, bool
   QList<QAction *> actions;
   for (auto option : fileFilters) {
     auto action = new QAction(tr(option.text), parent);
+    action->setIcon(Icons::get(option.icon));
+    action->setToolTip(tr(option.text));
     action->setObjectName("files." + QString(option.key));
     action->setProperty("fileFilterKey", option.key);
     action->setCheckable(true);

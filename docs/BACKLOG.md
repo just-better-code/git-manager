@@ -271,44 +271,44 @@
 
 - У feature видима primary дія Finish Feature або Integrate configured parent; на base — Start Feature. Загальний підпис Git Flow не пояснював дію, хоча context визначався.
 - Нові оригінали `.reference/Screenshot_20261023_194301.png`, `194351`, `194408`, `194428`, `194448`: компактні Start (name/base), Configure (Light/Full і лише потрібні поля), Integrate (Merge/Rebase/Fetch), Finish (merge/squash/rebase, message, delete local/fetch/delete remote). Advanced згорнутий, без загальної перевантаженої форми операцій.
-- Реальні fetch/integrate/finish/remote cleanup, а не візуальні checkbox. Fetch+Integrate має приносити нові remote parent commits у feature; конфлікт, Abort і cleanup retry чесно показують фактичний стан. Статус: код і цільові tests підготовлені; фінальна збірка ще попереду.
+- Реальні fetch/integrate/finish/remote cleanup, а не візуальні checkbox. Fetch+Integrate приносить нові remote parent commits у feature; конфлікт, Abort і cleanup retry показують фактичний стан. Статус: реалізовано й перевірено R11 — FlowToolbar 11 pass, backend 9, sequential recovery 6; після фінального compact layout/radio — Full/Light roundtrip 4 pass і перегляд восьми форм. Захищені fast-forward/remote lease, no unintended push; особисте схвалення користувача ще очікується.
 
 ### B037 — Discard на основній панелі
 
 - `.reference/Screenshot_20261023_194655.png`: окрема конфігурована кнопка Discard біля Stage/Unstage, не лише пункт у віддаленому меню. Підтвердження до втрати вибраних staged/Working changes; інші файли й staging зберігаються.
-- Статус: код і targeted Cancel/Accept/selection/persistence tests готові, ще не зібрані.
+- Статус: реалізовано й перевірено R11 — DiscardSelection 4 pass, без skips. Actual toolbar Cancel/Accept, literal selected path, незмінність стороннього staging/Working/untracked та HEAD, збереження custom toolbar після reopen.
 
 ### B038 — Меню кнопок та окремі команди
 
 - ПКМ кнопки з dropdown відкриває її список дій. Пункти dropdown мають іконки; окремі команди можна розмістити як самостійні toolbar-кнопки без dropdown. ПКМ порожнього toolbar лишає Compact Mode/Configure Toolbar.
-- Статус: у роботі; ephemeral stash не прив'язувати до нестабільного індексу.
+- Статус: реалізовано й перевірено R11 — ToolbarMenus 6 pass: actual ПКМ Fetch/Sync/Apply/Flow з іконками, standalone commands без dropdown, persistence та explicit-order Sync на bare remote. Flow menu визначається також через defaultAction; ephemeral stash прив'язаний до OID.
 
 ### B039 — About та Support Us
 
 - Виправити старий брендинг About: іконка git-fork, назва Git Manager, фактична версія/build, власний changelog; походження й ліцензії Gittyup/GitAhead зберігаються.
-- Support Us прибрати, включно з прихованим Donate в updater. Статус: код змінено, ще не зібрано.
+- Support Us прибрати, включно з прихованим Donate в updater. Статус: реалізовано; About і власний changelog переглянуті на screenshot, стару сторінку документації з Donate замінено.
 
 ### B040 — Чіткі Merge та Checkout glyphs
 
 - Merge не має виглядати як Create Branch: два входи сходяться в один напрямок зі стрілкою. Checkout має окрему стрілку переходу, включно з меню. Інші іконки не перегенеровувати.
-- Статус: SVG/mappings змінено, render QA ще попереду.
+- Статус: реалізовано; CommandIcons 4 pass, palette/DPR sheet і toolbar переглянуті.
 
 ### B041 — Видалити Plugins
 
 - Нова пряма вказівка скасовує попереднє рішення залишити Plugins. Видалити сторінки, discovery/framework, script assets/docs/install rules. Корисні whitespace/line-length checks перенести в базовий C++ Diff, без нового plugin framework; Lua тем/лексерів/конфігурації не належить цій вимозі.
-- Статус: код і focused native checks tests готові, ще не зібрані.
+- Статус: реалізовано й перевірено R11 — DiffChecks 5 pass. Added-only diagnostics, Unicode/CRLF byte ranges/fix, налаштування й відсутність Plugins UI. Приватні Scintilla headers не потрапляють у Options.
 
 ### B042 — Видалити External Diff та External Merge
 
 - Пряма вказівка користувача замінює всі попередні побажання щодо їхнього конфіга: прибрати налаштування, меню й виклики; лишити вбудовані diff та Conflict Solver. Звичайний external editor/file manager/terminal не є зовнішнім diff/merge.
-- Статус: у роботі.
+- Статус: реалізовано й перевірено R11: SettingsDialog 9 pass (із геометрією), tools rows прибрані, звичайні editor/file-manager/terminal збережені; builtin Conflict Solver перевірений у Workspace.
 
 ### B043 — Файлові фільтри в заголовку Files
 
 - Скріншоти користувача `у-нас.png` і `у-референсі.png`: Subdirectories/Unchanged/Unversioned/Ignored/Assume-Unchanged/Skipped мають бути inline кнопками біля text filter, з власними іконками, checked state та tooltip. Не ховати щоденне керування лише в меню.
-- Статус: у роботі; використовувати чинні createFileFilterActions і той самий persisted state, не дублювати логіку.
+- Статус: реалізовано й перевірено R11. Actual header buttons змінюють чинний persisted state, presentation не змінює staging; Main/History та вузька History переглянуті. Використано createFileFilterActions, без дублювання логіки.
 
 ### B044 — Стабільна геометрія загальних налаштувань програми
 
 - Уточнення користувача: це **конфіг програми**, Settings/Options. Вікно не повинно стрибати від сторінки чи її вмісту. Git Flow має власні надані скріншоти й окреме компактне компонування. Причина загального конфіга підтверджена: current-page-only sizeHint + currentChanged→adjustSize у SettingsDialog/ConfigDialog; повторний adjustSize на show.
-- Статус: діагностовано, виправлення в черзі цього етапу. Потрібен стабільний користувацький розмір, а не rigid fixed-size і не чергове підлаштування після кожного кліку.
+- Статус: реалізовано й перевірено R11. SettingsDialog зберігає вибраний розмір після перемикання сторінок і hide/show; сторінки в scroll area, вікно залишається resizable. Окремий Git Flow не підміняє цю правку.

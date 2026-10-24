@@ -72,9 +72,6 @@ void openCloneDialog(CloneDialog::Kind kind) {
 
 } // namespace
 
-const QString MenuBar::donationUrlLiberapay =
-    QStringLiteral("https://liberapay.com/Gittyup/donate");
-
 bool MenuBar::sDebugMenuVisible = false;
 
 static Hotkey newFileHotkey = HotkeyManager::registerHotkey(
@@ -795,7 +792,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
 
   branch->addSeparator();
 
-  mCheckoutCurrent = branch->addAction(tr("Checkout Current"));
+  mCheckoutCurrent = branch->addAction(Icons::get("arrow-right"), tr("Checkout Current"));
   checkoutCurrentHotkey.use(mCheckoutCurrent);
   connect(mCheckoutCurrent, &QAction::triggered, [this] {
     RepoView *view = this->view();
@@ -806,7 +803,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     view->checkout(ref, !ref.isLocalBranch());
   });
 
-  mCheckout = branch->addAction(tr("Checkout..."));
+  mCheckout = branch->addAction(Icons::get("arrow-right"), tr("Checkout..."));
   checkoutHotkey.use(mCheckout);
   connect(mCheckout, &QAction::triggered,
           [this] { view()->promptToCheckout(); });
@@ -888,6 +885,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   branch->addSeparator();
 
   mAbort = branch->addAction(tr("Abort Merge"));
+  mAbort->setObjectName("command.abortMerge");
   abortHotkey.use(mAbort);
   connect(mAbort, &QAction::triggered, [this] { view()->mergeAbort(); });
 
@@ -1062,6 +1060,21 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
                                 : win->windowState() & ~Qt::WindowFullScreen);
   });
   windowMenu->addAction(mToggleMaximize);
+  mHideView = windowMenu->addAction(tr("Hide View"));
+  mHideView->setObjectName("command.hideView");
+  connect(mHideView, &QAction::triggered, this, [this] {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->hideView();
+  });
+  mOutputWindow = windowMenu->addAction(tr("Show Output Window"));
+  mOutputWindow->setObjectName("command.outputWindow");
+  connect(mOutputWindow, &QAction::triggered, this, [this] {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->showOutputWindow();
+  });
+  mAttachOutput = windowMenu->addAction(tr("Attach Output"));
+  mAttachOutput->setObjectName("command.attachOutput");
+  connect(mAttachOutput, &QAction::triggered, this, [this] {
+    if (auto main = qobject_cast<MainWindow *>(window())) main->attachOutput();
+  });
   windowMenu->addSeparator();
   mFocusRepositories = windowMenu->addAction(tr("Repositories"));
   mFocusRepositories->setObjectName("command.focusRepositories");
@@ -1075,7 +1088,9 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     action->setObjectName("command.focus" + id);
     action->setShortcut(QKeySequence(QString("Ctrl+Shift+%1").arg(number)));
     connect(action, &QAction::triggered, this, [this, panel] {
-      if (view()) view()->focusPanel(panel);
+      if (panel == RepoView::OutputPanel) {
+        if (auto main = qobject_cast<MainWindow *>(window())) main->focusOutput();
+      } else if (view()) view()->focusPanel(panel);
     });
     mPanelActions << action;
   };
@@ -1139,16 +1154,6 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   update->setMenuRole(QAction::ApplicationSpecificRole);
   connect(update, &QAction::triggered, Updater::instance(), &Updater::update);
 #endif
-
-  QAction *plugin = help->addAction(tr("Plugin Documentation..."));
-  connect(plugin, &QAction::triggered, [] {
-    QString url = Settings::docDir().filePath("plugin.html");
-    QDesktopServices::openUrl(QUrl::fromLocalFile(url));
-  });
-
-  QAction *donation = help->addAction(tr("Support us via Liberapay"));
-  connect(donation, &QAction::triggered,
-          [] { QDesktopServices::openUrl(QUrl(donationUrlLiberapay)); });
 
   // Debug
   if (sDebugMenuVisible) {
@@ -1388,7 +1393,8 @@ void MenuBar::updateBranch() {
   mStepRebase->setEnabled(view && view->nativeInteractiveRebaseActive());
   const auto selected = view ? view->commits() : QList<git::Commit>();
   const bool editableHistory = view && head.isValid() && head.isLocalBranch() &&
-      !view->repo().isBare() && view->repo().state() == GIT_REPOSITORY_STATE_NONE;
+      !view->repo().isBare() && view->repo().state() == GIT_REPOSITORY_STATE_NONE &&
+      !view->hasSubtreeIntegrationPending();
   for (auto action : mHistoryActions)
     action->setEnabled(editableHistory &&
         (action->data().toString() == "squash" ? selected.size() >= 2 : selected.size() == 1));
@@ -1424,9 +1430,11 @@ void MenuBar::updateBranch() {
 
   git::Branch headBranch = head;
   const bool nativeRebase = view && view->nativeInteractiveRebaseActive();
+  const bool subtreePending = view && view->hasSubtreeIntegrationPending();
   if (nativeRebase) text = tr("Rebase");
+  else if (subtreePending) text = tr("Subtree Integration");
   mAbort->setText(tr("Abort %1").arg(text));
-  mAbort->setEnabled(nativeRebase || (headBranch.isValid() && merging));
+  mAbort->setEnabled(nativeRebase || subtreePending || (headBranch.isValid() && merging));
 }
 
 void MenuBar::updateSubmodules() {
@@ -1466,6 +1474,9 @@ void MenuBar::updateHistory() {
 
 void MenuBar::updateWindow() {
   MainWindow *win = qobject_cast<MainWindow *>(window());
+  mHideView->setEnabled(win && win->canHideView());
+  mOutputWindow->setEnabled(win && win->currentView());
+  mAttachOutput->setEnabled(win && win->isOutputDetached());
   mFocusRepositories->setEnabled(win);
   for (auto action : mPanelActions) action->setEnabled(win && win->currentView());
   mResetPerspective->setEnabled(win && win->currentView());

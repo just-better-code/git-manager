@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QSet>
+#include <QTimer>
 
 namespace git {
 GitFlow::GitFlow(const QString &workdir, QObject *parent)
@@ -19,7 +20,8 @@ GitFlow::GitFlow(const QString &workdir, QObject *parent)
   mProcess.setWorkingDirectory(workdir);
   mProcess.setProcessChannelMode(QProcess::MergedChannels);
   connect(&mProcess, &QProcess::readyReadStandardOutput, this, [this] {
-    emit output(QString::fromUtf8(mProcess.readAllStandardOutput()));
+    const auto text = QString::fromUtf8(mProcess.readAllStandardOutput());
+    mProcessOutput += text; emit output(text);
   });
   connect(&mProcess, &QProcess::errorOccurred, this,
           [this](QProcess::ProcessError error) {
@@ -30,14 +32,9 @@ GitFlow::GitFlow(const QString &workdir, QObject *parent)
   });
   connect(&mProcess, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
           this, [this](int code, QProcess::ExitStatus status) {
-    emit output(QString::fromUtf8(mProcess.readAllStandardOutput()));
-    bool success = status == QProcess::NormalExit && code == 0;
-    if (success && !mInitialRemote.isEmpty()) {
-      QString result = readGit({"config", "--local", "gitflow.origin", mInitialRemote}, &success);
-      if (!success) emit output(result + '\n');
-    }
-    mInitialRemote.clear();
-    complete(success);
+    const auto text = QString::fromUtf8(mProcess.readAllStandardOutput());
+    mProcessOutput += text; emit output(text);
+    processFinished(status == QProcess::NormalExit && code == 0);
   });
 }
 
@@ -138,6 +135,10 @@ QStringList GitFlow::operationArguments(const QString &topic,
     return {};
   if (name.trimmed().isEmpty())
     return {};
+  if (options.updateFetch < Options::Configured || options.updateFetch > Options::Disabled ||
+      options.finishFetch < Options::Configured || options.finishFetch > Options::Disabled ||
+      options.updateStrategy < Options::ConfiguredStrategy || options.updateStrategy > Options::RebaseStrategy)
+    return {};
   if (operation == "finish" && topic == "support") return {};
   if (operation == "abort") return {topic, "finish", "--abort", name};
   if (operation == "continueUpdate" || operation == "abortUpdate")
@@ -188,8 +189,17 @@ QStringList GitFlow::operationArguments(const QString &topic,
     text("--update-message", options.updateMessage);
     if (options.keepWorktree) args << "--keep-worktree";
     if (options.skipHooks) args << "--no-verify";
+    if (operation == "finish") {
+      if (options.finishFetch == Options::Enabled) args << "--git-manager-fetch";
+      if (options.deleteRemote) args << "--git-manager-delete-remote";
+    }
   }
-  if (operation == "update" && options.rebase) args << "--rebase";
+  if (operation == "update") {
+    if (options.updateFetch == Options::Enabled) args << "--git-manager-fetch";
+    if (options.updateStrategy == Options::RebaseStrategy ||
+        (options.updateStrategy == Options::ConfiguredStrategy && options.rebase)) args << "--rebase";
+    if (options.updateStrategy == Options::MergeStrategy) args << "--git-manager-update-merge";
+  }
   return args;
 }
 
@@ -336,7 +346,24 @@ GitFlow::Recovery GitFlow::recovery() const {
   auto path = gitPath("gitflow/state/merge.json");
   if (path.isEmpty()) return state;
   QFile file(path);
-  if (!file.exists()) return state;
+  if (!file.exists()) {
+    QFile saved(gitPath("git-manager/flow-recovery.json"));
+    if (saved.open(QIODevice::ReadOnly)) {
+      const auto object = QJsonDocument::fromJson(saved.readAll()).object();
+      if (object.value("cleanupPending").toBool()) {
+        state.action = "finish"; state.topic = object.value("topic").toString();
+        state.branch = object.value("branch").toString(); state.parent = object.value("parent").toString();
+        const auto prefix = topicPrefix(state.topic);
+        state.name = state.branch.mid(prefix.size()); state.currentStep = "remote_cleanup";
+        state.source = state.branch; state.target = state.parent;
+        state.active = !prefix.isEmpty() && state.branch.startsWith(prefix) && !state.name.isEmpty();
+        state.savedOptions = state.active; state.options.deleteRemote = true;
+        if (!state.parent.isEmpty()) state.completedBranches << state.parent;
+        if (!state.active) state.error = tr("The saved remote cleanup does not match the Git Flow configuration.");
+      }
+    }
+    return state;
+  }
   if (!file.open(QIODevice::ReadOnly)) {
     state.error = tr("Cannot read pending Git Flow operation: %1").arg(file.errorString());
     return state;
@@ -411,6 +438,7 @@ GitFlow::Recovery GitFlow::recovery() const {
       state.options.updateMessage = options.value("updateMessage").toString();
       state.options.keepWorktree = options.value("keepWorktree").toBool(false);
       state.options.skipHooks = options.value("skipHooks").toBool(false);
+      state.options.deleteRemote = options.value("deleteRemote").toBool(false);
       if (state.action == "finish") state.error = finishOptionsError(state.options);
       state.savedOptions = true;
     }
@@ -421,6 +449,8 @@ GitFlow::Recovery GitFlow::recovery() const {
 QStringList GitFlow::recoveryArguments(bool abort) const {
   auto state = recovery();
   if (!state.active || !state.error.isEmpty()) return {};
+  if (state.currentStep == "remote_cleanup")
+    return {state.topic, "finish", abort ? "--abort" : "--continue", state.name, "--git-manager-cleanup-remote"};
   QString operation = state.action == "update" ? (abort ? "abortUpdate" : "continueUpdate")
                                                : (abort ? "abort" : "continue");
   return operationArguments(state.topic, operation, state.name, state.options);
@@ -462,6 +492,12 @@ bool GitFlow::saveRecoveryOptions(const QStringList &args) {
       {"tagMessage", tagMessage}, {"squashMessage", squashMessage},
       {"mergeMessage", text("--merge-message")}, {"updateMessage", text("--update-message")},
       {"keepWorktree", args.contains("--keep-worktree")}, {"skipHooks", args.contains("--no-verify")}};
+  object.insert("deleteRemote", args.contains("--git-manager-delete-remote"));
+  return writeRecoveryOptions(object);
+}
+
+bool GitFlow::writeRecoveryOptions(const QJsonObject &object) {
+  const auto path = gitPath("git-manager/flow-recovery.json");
   QSaveFile file(path);
   auto data = QJsonDocument(object).toJson(QJsonDocument::Compact);
   if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
@@ -516,17 +552,190 @@ bool GitFlow::run(const QStringList &arguments, const QString &initialRemote) {
     mLock.reset();
     return false;
   }
+  mSavedOptions = {};
+  QFile saved(gitPath("git-manager/flow-recovery.json"));
+  if (saved.open(QIODevice::ReadOnly)) mSavedOptions = QJsonDocument::fromJson(saved.readAll()).object();
+  mDeleteRemote = mSavedOptions.value("deleteRemote").toBool();
+  mAborting = effective.contains("--abort");
+  mEngineArguments = effective;
+  const bool fetch = mEngineArguments.removeAll("--git-manager-fetch") > 0;
+  mEngineArguments.removeAll("--git-manager-delete-remote");
+  mEngineArguments.removeAll("--git-manager-cleanup-remote");
+  if (!state.active && (fetch || mDeleteRemote)) {
+    const auto remote = configuration().remote;
+    bool found = false;
+    const auto url = readGit({"remote", "get-url", "--push", remote}, &found);
+    if (!found || remote.isEmpty()) {
+      emit output(tr("Configure the Git Flow remote before fetching or removing a remote feature branch.\n"));
+      mLock.reset(); return false;
+    }
+    mSavedOptions.insert("remote", remote); mSavedOptions.insert("remoteUrl", url);
+    if (mDeleteRemote && !writeRecoveryOptions(mSavedOptions)) { mLock.reset(); return false; }
+  }
+  if (fetch && !state.active && !prepareParentFetch()) { mLock.reset(); return false; }
   QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
   env.insert("GIT_TERMINAL_PROMPT", "0");
   env.insert("GIT_EDITOR", "true");
   env.insert("GIT_MERGE_AUTOEDIT", "no");
+  if (mEngineArguments.removeAll("--git-manager-update-merge")) {
+    bool valid = false;
+    int count = env.value("GIT_CONFIG_COUNT", "0").toInt(&valid);
+    if (!valid || count < 0 || count > 1000) { mLock.reset(); return false; }
+    env.insert(QString("GIT_CONFIG_KEY_%1").arg(count), "gitflow.branch." + effective.first() + ".downstreamstrategy");
+    env.insert(QString("GIT_CONFIG_VALUE_%1").arg(count), "merge");
+    env.insert("GIT_CONFIG_COUNT", QString::number(count + 1));
+  }
   mProcess.setProcessEnvironment(env);
   mInitialRemote = arguments.first() == "init" ? initialRemote : QString();
-  emit output("$ git flow " + effective.join(' ') + '\n');
   mRunning = true;
-  mProcess.start(executable(), effective);
-  mProcess.closeWriteChannel();
+  if (state.currentStep == "remote_cleanup") {
+    QTimer::singleShot(0, this, [this] {
+      if (mAborting) {
+        mSavedOptions.insert("cleanupPending", false);
+        complete(writeRecoveryOptions(mSavedOptions));
+      } else startRemoteCleanup();
+    });
+  } else if (fetch && !state.active) {
+    mPhase = Fetch; startProcess("git", {"fetch", "--", mSavedOptions.value("remote").toString()});
+  } else if (mDeleteRemote && !state.active) startRemoteProbe();
+  else startEngine();
   return true;
+}
+
+void GitFlow::startProcess(const QString &program, const QStringList &arguments) {
+  mProcessOutput.clear();
+  emit output(QString("$ ") + (program == "git" ? "git " : "git flow ") + arguments.join(' ') + '\n');
+  mProcess.start(program, arguments); mProcess.closeWriteChannel();
+}
+
+void GitFlow::startEngine() {
+  mPhase = Engine; startProcess(executable(), mEngineArguments);
+}
+
+bool GitFlow::prepareParentFetch() {
+  auto fail = [this](const QString &reason) { emit output(reason + '\n'); return false; };
+  bool ok = false;
+  mFetchParent = readGit({"config", "--get", "gitflow.branch." + mEngineArguments.first() + ".parent"}, &ok);
+  if (!ok || mFetchParent.isEmpty()) return fail(tr("Cannot identify the Git Flow parent branch to update after fetching."));
+  const auto ref = "refs/heads/" + mFetchParent;
+  readGit({"symbolic-ref", "-q", ref}, &ok);
+  if (ok) return fail(tr("The configured parent is a symbolic reference. Select a real local parent branch."));
+  mFetchParentId = readGit({"rev-parse", "--verify", ref + "^{commit}"}, &ok);
+  if (!ok) return fail(tr("The Git Flow parent branch %1 is unavailable.").arg(mFetchParent));
+  mFetchHead = readGit({"rev-parse", "--verify", "HEAD"}, &ok) + '\n' + currentBranch();
+  if (!ok) return fail(tr("Cannot read the current feature branch before fetching."));
+  const auto remote = mSavedOptions.value("remote").toString();
+  const auto fetchUrl = readGit({"remote", "get-url", remote}, &ok);
+  if (!ok) return fail(tr("Cannot resolve the remote URL before fetching the parent branch."));
+  mSavedOptions.insert("parentFetchUrl", fetchUrl);
+  const auto configuredRemote = readGit({"config", "--get", "branch." + mFetchParent + ".remote"});
+  const auto configuredMerge = readGit({"config", "--get", "branch." + mFetchParent + ".merge"});
+  if (!configuredRemote.isEmpty() && configuredRemote != remote)
+    return fail(tr("Parent branch %1 tracks %2. Select that Git Flow remote before fetching and integrating.").arg(mFetchParent, configuredRemote));
+  if (!configuredMerge.isEmpty() && !configuredMerge.startsWith("refs/heads/"))
+    return fail(tr("The parent branch has an unsupported upstream. Configure a remote branch before integrating."));
+  mFetchSource = configuredRemote.isEmpty() ? "refs/remotes/" + remote + '/' + mFetchParent
+      : readGit({"for-each-ref", "--format=%(upstream)", ref});
+  if (!mFetchSource.startsWith("refs/remotes/" + remote + '/'))
+    return fail(tr("The parent branch has no compatible remote-tracking branch. Configure its upstream before integrating."));
+  mSavedOptions.insert("parentRemote", configuredRemote); mSavedOptions.insert("parentMerge", configuredMerge);
+  return true;
+}
+
+bool GitFlow::fastForwardFetchedParent() {
+  auto fail = [this](const QString &reason) { emit output(reason + '\n'); return false; };
+  const auto ref = "refs/heads/" + mFetchParent;
+  bool ok = false;
+  if (readGit({"rev-parse", "--verify", "HEAD"}, &ok) + '\n' + currentBranch() != mFetchHead || !ok ||
+      readGit({"rev-parse", "--verify", ref + "^{commit}"}) != mFetchParentId ||
+      readGit({"config", "--get", "gitflow.branch." + mEngineArguments.first() + ".parent"}) != mFetchParent ||
+      configuration().remote != mSavedOptions.value("remote").toString() ||
+      readGit({"remote", "get-url", mSavedOptions.value("remote").toString()}) != mSavedOptions.value("parentFetchUrl").toString() ||
+      readGit({"config", "--get", "branch." + mFetchParent + ".remote"}) != mSavedOptions.value("parentRemote").toString() ||
+      readGit({"config", "--get", "branch." + mFetchParent + ".merge"}) != mSavedOptions.value("parentMerge").toString())
+    return fail(tr("The current branch, parent, or upstream configuration changed during Fetch. Integrate was stopped; retry with the current state."));
+  readGit({"symbolic-ref", "-q", mFetchSource}, &ok);
+  if (ok) return fail(tr("The remote parent is a symbolic reference. Refusing to update the local parent."));
+  const auto incoming = readGit({"rev-parse", "--verify", mFetchSource + "^{commit}"}, &ok);
+  if (!ok) return fail(tr("Fetch did not provide %1. Check the parent's remote branch and fetch configuration.").arg(mFetchSource));
+  if (incoming == mFetchParentId) return true;
+  readGit({"merge-base", "--is-ancestor", incoming, mFetchParentId}, &ok);
+  if (ok) return true;
+  readGit({"merge-base", "--is-ancestor", mFetchParentId, incoming}, &ok);
+  if (!ok) return fail(tr("Local parent %1 and its remote have diverged. Integrate the parent separately before updating the feature.").arg(mFetchParent));
+  const auto worktrees = readGit({"worktree", "list", "--porcelain"}, &ok);
+  if (!ok || worktrees.split('\n').contains("branch " + ref))
+    return fail(tr("Parent branch %1 is checked out in a worktree. Update it there before integrating the feature.").arg(mFetchParent));
+  const auto dirty = readGit({"status", "--porcelain", "--untracked-files=no"}, &ok);
+  if (!ok || !dirty.isEmpty()) return fail(tr("The working tree or index changed during Fetch. Commit or stash those changes before integrating."));
+  readGit({"symbolic-ref", "-q", ref}, &ok);
+  if (ok) return fail(tr("The local parent became a symbolic reference during Fetch. Integrate was stopped."));
+  const auto result = readGit({"update-ref", "--no-deref", "-m", "Git Flow fetch parent fast-forward", ref, incoming, mFetchParentId}, &ok);
+  if (!ok) return fail(tr("The parent branch could not be fast-forwarded safely: %1").arg(result));
+  emit output(tr("Fast-forwarded parent %1 to its fetched remote commit.\n").arg(mFetchParent));
+  return true;
+}
+
+void GitFlow::startRemoteProbe() {
+  mPhase = RemoteProbe;
+  startProcess("git", {"ls-remote", "--refs", "--", mSavedOptions.value("remoteUrl").toString(),
+      "refs/heads/" + mSavedOptions.value("branch").toString()});
+}
+
+void GitFlow::startRemoteCleanup() {
+  const auto remote = mSavedOptions.value("remote").toString();
+  const auto url = mSavedOptions.value("remoteUrl").toString();
+  const auto oid = mSavedOptions.value("remoteOid").toString();
+  const auto ref = "refs/heads/" + mSavedOptions.value("branch").toString();
+  bool ok = false;
+  if (remote.isEmpty() || url.isEmpty() || readGit({"remote", "get-url", "--push", remote}, &ok) != url || !ok) {
+    emit output(tr("The finish completed locally, but the remote changed. Remote cleanup was stopped; restore the remote and Continue, or Abort to keep the remote branch.\n"));
+    complete(false); return;
+  }
+  if (oid.isEmpty()) {
+    mSavedOptions.insert("cleanupPending", false);
+    if (!writeRecoveryOptions(mSavedOptions)) { complete(false); return; }
+    complete(true); return;
+  }
+  mPhase = RemoteCleanup;
+  startProcess("git", {"push", "--no-follow-tags", "--recurse-submodules=no",
+      "--force-with-lease=" + ref + ":" + oid, "--", url, ":" + ref});
+}
+
+void GitFlow::processFinished(bool success) {
+  if (!success) { complete(false); return; }
+  if (mPhase == Fetch) {
+    if (!fastForwardFetchedParent()) { complete(false); return; }
+    if (mDeleteRemote) startRemoteProbe(); else startEngine();
+    return;
+  }
+  if (mPhase == RemoteProbe) {
+    const auto ref = "refs/heads/" + mSavedOptions.value("branch").toString();
+    QString oid;
+    for (const auto &line : mProcessOutput.split('\n')) {
+      const auto parts = line.trimmed().split('\t');
+      if (parts.size() == 2 && parts[1] == ref) oid = parts[0];
+    }
+    mSavedOptions.insert("remoteOid", oid);
+    if (!writeRecoveryOptions(mSavedOptions)) { complete(false); return; }
+    startEngine(); return;
+  }
+  if (mPhase == Engine) {
+    if (!mInitialRemote.isEmpty()) {
+      const auto result = readGit({"config", "--local", "gitflow.origin", mInitialRemote}, &success);
+      mInitialRemote.clear(); if (!success) { emit output(result + '\n'); complete(false); return; }
+    }
+    const auto state = recovery();
+    if (mDeleteRemote && !mAborting && !state.active && state.error.isEmpty()) {
+      mSavedOptions.insert("cleanupPending", true); mSavedOptions.insert("parent", currentBranch());
+      if (!writeRecoveryOptions(mSavedOptions)) { complete(false); return; }
+      startRemoteCleanup(); return;
+    }
+  } else if (mPhase == RemoteCleanup) {
+    mSavedOptions.insert("cleanupPending", false);
+    if (!writeRecoveryOptions(mSavedOptions)) { complete(false); return; }
+  }
+  complete(true);
 }
 
 void GitFlow::complete(bool success) {

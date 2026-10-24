@@ -12,6 +12,8 @@ class QLabel;
 class QPushButton;
 class QTabWidget;
 class QToolButton;
+class QFormLayout;
+class QRadioButton;
 
 class GitFlowDialog : public QDialog {
   Q_OBJECT
@@ -27,9 +29,14 @@ private:
   void updateNames();
   void execute();
   void launch(const QStringList &args);
+  void updatePresentation();
+  void updateConfiguration();
+  QString parentBranch() const;
   RepoView *mView;
   git::GitFlow mFlow;
   QWidget *mControls;
+  QFormLayout *mConfigForm, *mOperationForm;
+  QLabel *mHeading, *mSummary;
   QTabWidget *mPages;
   QComboBox *mPreset;
   QLineEdit *mMain;
@@ -49,6 +56,12 @@ private:
   QLabel *mTrackHint;
   QCheckBox *mKeep;
   QCheckBox *mRebase;
+  QRadioButton *mIntegrateMerge, *mIntegrateRebase;
+  QWidget *mIntegrateStrategy;
+  QRadioButton *mFinishMerge, *mFinishSquash, *mFinishRebase;
+  QWidget *mFinishStrategies;
+  QCheckBox *mFetch, *mDeleteRemote, *mDeleteLocal;
+  QPlainTextEdit *mCommitMessage;
   QLineEdit *mMessage;
   QComboBox *mFinishStrategy, *mFastForward, *mCreateTag, *mSignTag, *mPreserveMerges;
   QLineEdit *mTagName, *mSigningKey, *mSquashMessage, *mMergeMessage, *mUpdateMessage;
@@ -58,10 +71,13 @@ private:
   QPushButton *mRun;
   QLabel *mStatus;
   QPlainTextEdit *mOutput;
+  QToolButton *mShowOutput;
   QWidget *mRecoveryBox;
   QLabel *mRecoveryStatus;
   QPushButton *mContinue;
   QPushButton *mAbort;
   QString mPreviousTopic, mPreviousOperation;
+  QString mFixedName, mDefaultMessage;
+  bool mConfiguration = false;
 };
 #endif

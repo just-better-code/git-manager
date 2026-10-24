@@ -16,7 +16,6 @@
 #include "git/Diff.h"
 #include "git/Index.h"
 #include "host/Account.h"
-#include "plugins/Plugin.h"
 #include "app/Application.h"
 #include "app/Theme.h"
 #include <QMap>
@@ -89,7 +88,6 @@ public:
    */
   void updateFiles();
 
-  const QList<PluginRef> &plugins() const { return mPlugins; }
   const Account::CommitComments &comments() const { return mComments; }
 
   QList<TextEditor *> editors() override;
@@ -144,7 +142,6 @@ private:
   QList<FileWidget *> mFiles;
   QList<QMetaObject::Connection> mConnections;
 
-  QList<PluginRef> mPlugins;
   Account::CommitComments mComments;
 
   bool mEnabled{true};

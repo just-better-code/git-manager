@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QLockFile>
+#include <QJsonObject>
 #include <memory>
 
 namespace git {
@@ -40,6 +41,9 @@ public:
     FastForward fastForward = ConfiguredFastForward;
     Choice tag = Configured, sign = Configured, preserveMerges = Configured;
     Choice startFetch = Configured;
+    Choice updateFetch = Disabled, finishFetch = Disabled;
+    Strategy updateStrategy = ConfiguredStrategy;
+    bool deleteRemote = false;
     QString tagName, signingKey, tagMessage, squashMessage, mergeMessage, updateMessage;
     bool keepWorktree = false;
     bool skipHooks = false;
@@ -87,12 +91,26 @@ private:
   QString gitPath(const QString &path) const;
   QString topicPrefix(const QString &topic, bool *ok = nullptr) const;
   bool saveRecoveryOptions(const QStringList &arguments);
+  bool writeRecoveryOptions(const QJsonObject &object);
+  void startProcess(const QString &program, const QStringList &arguments);
+  void startEngine();
+  void startRemoteProbe();
+  void startRemoteCleanup();
+  void processFinished(bool success);
+  bool prepareParentFetch();
+  bool fastForwardFetchedParent();
   void complete(bool success);
   QString mWorkdir;
   QProcess mProcess;
   std::unique_ptr<QLockFile> mLock;
   bool mRunning = false;
   QString mInitialRemote;
+  enum Phase { Engine, Fetch, RemoteProbe, RemoteCleanup } mPhase = Engine;
+  QStringList mEngineArguments;
+  QString mProcessOutput;
+  QJsonObject mSavedOptions;
+  bool mDeleteRemote = false, mAborting = false;
+  QString mFetchParent, mFetchParentId, mFetchSource, mFetchHead;
 };
 } // namespace git
 #endif
