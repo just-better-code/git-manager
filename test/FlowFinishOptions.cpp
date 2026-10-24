@@ -12,6 +12,8 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
+#include <QPlainTextEdit>
+#include <QRadioButton>
 #include <QSignalSpy>
 #include <QToolButton>
 
@@ -191,7 +193,17 @@ private slots:
     QCOMPARE(git(dir.path(), {"show", "HEAD:file.txt"}), QByteArray("resolved"));
     QVERIFY(git(dir.path(), {"tag", "--list"}).isEmpty());
   }
-  void advancedUiValidatesThenRunsSquash() {
+  void finishUiValidatesAndUsesReviewedMessage_data() {
+    QTest::addColumn<bool>("squash");
+    QTest::addColumn<bool>("overrideMessage");
+    QTest::newRow("merge-main-message") << false << false;
+    QTest::newRow("merge-advanced-message") << false << true;
+    QTest::newRow("squash-main-message") << true << false;
+    QTest::newRow("squash-advanced-message") << true << true;
+  }
+  void finishUiValidatesAndUsesReviewedMessage() {
+    QFETCH(bool, squash);
+    QFETCH(bool, overrideMessage);
     QTemporaryDir dir;
     init(dir.path());
     git::GitFlow flow(dir.path());
@@ -210,14 +222,18 @@ private slots:
     auto tag = dialog->findChild<QComboBox *>("FlowCreateTag");
     QVERIFY(advanced && strategy && ff && tag);
     QVERIFY(!advanced->isChecked());
-    QCOMPARE(strategy->currentData().toInt(), int(Options::ConfiguredStrategy));
+    QCOMPARE(strategy->currentData().toInt(), int(Options::MergeStrategy));
     QCOMPARE(tag->currentData().toInt(), int(Options::Configured));
     QTest::qWait(40);
     screenshot(dialog, "flow-finish-compact.png");
     advanced->click();
     QTest::qWait(40);
     screenshot(dialog, "flow-finish-advanced.png");
-    strategy->setCurrentIndex(strategy->findData(Options::SquashStrategy));
+    auto squashRadio = dialog->findChild<QRadioButton *>("FlowFinishSquash");
+    auto mergeRadio = dialog->findChild<QRadioButton *>("FlowFinishMerge");
+    QVERIFY(squashRadio && mergeRadio);
+    QTest::mouseClick(squashRadio, Qt::LeftButton, Qt::NoModifier, QPoint(8, squashRadio->height() / 2));
+    QCOMPARE(strategy->currentData().toInt(), int(Options::SquashStrategy));
     ff->setCurrentIndex(ff->findData(Options::FastForwardOnly));
     auto engine = dialog->findChild<git::GitFlow *>();
     auto runButton = dialog->findChild<QPushButton *>("RunGitFlow");
@@ -227,7 +243,11 @@ private slots:
     QVERIFY(dialog->findChild<QLabel *>("FlowStatus")->text().contains("Fast-forward only"));
     ff->setCurrentIndex(ff->findData(Options::ConfiguredFastForward));
     tag->setCurrentIndex(tag->findData(Options::Disabled));
-    dialog->findChild<QLineEdit *>("FlowSquashMessage")->setText("UI squash message");
+    if (!squash) QTest::mouseClick(mergeRadio, Qt::LeftButton, Qt::NoModifier, QPoint(8, mergeRadio->height() / 2));
+    QCOMPARE(strategy->currentData().toInt(), int(squash ? Options::SquashStrategy : Options::MergeStrategy));
+    dialog->findChild<QPlainTextEdit *>("FlowCommitMessage")->setPlainText("Reviewed main message");
+    if (overrideMessage)
+      dialog->findChild<QLineEdit *>(squash ? "FlowSquashMessage" : "FlowMergeMessage")->setText("Reviewed advanced message");
     QSignalSpy finished(engine, &git::GitFlow::finished);
     QTimer answer;
     connect(&answer, &QTimer::timeout, this, [] {
@@ -240,7 +260,10 @@ private slots:
     answer.stop();
     QVERIFY(finished.wait(30000));
     QVERIFY(finished.first().first().toBool());
-    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "main"}), QByteArray("UI squash message"));
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "main"}),
+             QByteArray(overrideMessage ? "Reviewed advanced message" : "Reviewed main message"));
+    QCOMPARE(git(dir.path(), {"show", "main:feature.txt"}), QByteArray("feature"));
+    QCOMPARE(git(dir.path(), {"rev-list", "--parents", "-n", "1", "main"}).split(' ').size(), squash ? 2 : 3);
     QVERIFY(git(dir.path(), {"tag", "--list"}).isEmpty());
     dialog->reject();
     window->close();

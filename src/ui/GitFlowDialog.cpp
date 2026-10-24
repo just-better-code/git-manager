@@ -265,10 +265,11 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   mFastForward = new QComboBox(advanced);
   mFastForward->setObjectName("FlowFastForward");
   mFastForward->addItem(tr("Repository configuration"), git::GitFlow::Options::ConfiguredFastForward);
+  mFastForward->setItemText(0, tr("Strategy default"));
   mFastForward->addItem(tr("Allow fast-forward"), git::GitFlow::Options::AllowFastForward);
   mFastForward->addItem(tr("Always create a merge commit"), git::GitFlow::Options::MergeCommit);
   mFastForward->addItem(tr("Fast-forward only"), git::GitFlow::Options::FastForwardOnly);
-  mFastForward->setToolTip(tr("Fast-forward only refuses to finish if the parent contains commits not included in the topic."));
+  mFastForward->setToolTip(tr("Strategy default always creates a merge commit for Create merge commit; other strategies use repository configuration. Fast-forward only refuses to finish if the parent contains commits not included in the topic."));
   mPreserveMerges = choice("FlowPreserveMerges", tr("Preserve merges during rebase"), tr("Flatten merges during rebase"));
   mCreateTag = choice("FlowCreateTag", tr("Create a tag"), tr("Do not create a tag"));
   mTagName = new QLineEdit(advanced);
@@ -628,6 +629,9 @@ void GitFlowDialog::execute() {
   options.deleteRemote = mDeleteRemote->isChecked();
   options.strategy = static_cast<git::GitFlow::Options::Strategy>(mFinishStrategy->currentData().toInt());
   options.fastForward = static_cast<git::GitFlow::Options::FastForward>(mFastForward->currentData().toInt());
+  if (options.strategy == git::GitFlow::Options::MergeStrategy &&
+      options.fastForward == git::GitFlow::Options::ConfiguredFastForward)
+    options.fastForward = git::GitFlow::Options::MergeCommit;
   options.tag = static_cast<git::GitFlow::Options::Choice>(mCreateTag->currentData().toInt());
   options.sign = mSignTag->isEnabled()
       ? static_cast<git::GitFlow::Options::Choice>(mSignTag->currentData().toInt()) : git::GitFlow::Options::Configured;

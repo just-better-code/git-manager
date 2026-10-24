@@ -1,5 +1,11 @@
 # Хендоф — 2026-10-24
 
+## R12 — Finish: Create merge commit
+
+Після доставки R11 проведено вузький аудит чинного Git Flow. Припущення про ігнорування Advanced message відкинуто: поля вже синхронізовані. Фактично відтворено, що видиме Create merge commit із configured FF робить fast-forward, отже не створює коміту й не використовує введене повідомлення. UI Strategy default тепер передає `--no-ff` для Merge. Explicit Advanced FF choices та backend Configured semantics не змінені.
+
+FlowFinishOptions **13 pass**: реальні UI radio Merge/Squash × main/Advanced повідомлення, фактичні commit message/parents/tree, explicit FF choices та recovery. Full/Light toolbar primary **4 pass**. Логи `/tmp/git-manager-r12-{finish,primary}.log`, без skips; повний upstream CTest не повторювався. Нових функцій не додано. Пакет revision 12 готується; останній доставлений поки R11 нижче. Загальна ціль 0.3 не завершена, особисте схвалення ще потрібне.
+
 ## R11 — зауваження користувача перед наступним білдом
 
 Роботу відновлено за прямою вказівкою користувача. Пріоритет B036–B044, після них — Ubuntu `.deb`. Другорядних сценаріїв не починати. Повна ціль **0.3** активна й не схвалена користувачем. Попередня пауза більше не діє.

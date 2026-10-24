@@ -269,6 +269,12 @@
 
 Набір **B036–B044** реалізований у `67dcbe1c` та включений до перевіреної **revision 11**. Пакет пройшов реальний запуск і apt simulation 10→11; переданий для особистої перевірки. Схвалення користувачем і повна ціль 0.3 ще відкриті.
 
+### B045 — Create merge commit має створювати merge-коміт
+
+- Початкове припущення про ігнорування Advanced message не підтвердилось: поля синхронізовані. Temp-repo UI перевірка відтворила справжню причину: Create merge commit із Configured FF робить fast-forward і лишає старе повідомлення feature-коміту. Обидва Merge rows відмовили, обидва Squash rows пройшли (`/tmp/git-manager-finish-audit.log`).
+- Виправлення: Strategy default для видимої Merge-стратегії передає no-ff, explicit Advanced FF choices зберігаються. Backend Configured semantics без UI не змінені. Перевірити реальні повідомлення й кількість parents для Merge/Squash через видимі radio, потім оновити пакет.
+- Результат: FlowFinishOptions **13 pass**, включно з чотирма actual UI Merge/Squash × main/Advanced messages і exact parent count; Full/Light primary roundtrip **4 pass**, без skips. Логи `/tmp/git-manager-r12-{finish,primary}.log`. Виправлено; пакет revision 12 готується.
+
 ### B036 — Простий контекстний Git Flow
 
 - У feature видима primary дія Finish Feature або Integrate configured parent; на base — Start Feature. Загальний підпис Git Flow не пояснював дію, хоча context визначався.
