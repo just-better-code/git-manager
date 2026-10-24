@@ -1,4 +1,4 @@
 return {
-  name = "ga",
+  name = "gm",
   path = "/usr/local/bin"
 }

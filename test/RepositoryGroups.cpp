@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Git Manager contributors. MIT License.
+#include "Test.h"
+#include "conf/RepositoryGroups.h"
+#include "conf/RecentRepositories.h"
+#include "ui/MainWindow.h"
+#include "ui/RepoView.h"
+#include "ui/SideBar.h"
+#include "ui/TabWidget.h"
+#include <QAbstractItemModelTester>
+#include <QFile>
+#include <QLineEdit>
+#include <QMimeData>
+#include <QProcess>
+#include <QSettings>
+#include <QTreeView>
+
+class TestRepositoryGroups : public QObject {
+  Q_OBJECT
+  static QModelIndex named(QAbstractItemModel *model, const QString &name,
+                           const QModelIndex &parent = {}) {
+    for (int i = 0; i < model->rowCount(parent); ++i) {
+      const auto index = model->index(i, 0, parent);
+      if (index.data().toString() == name) return index;
+    }
+    return {};
+  }
+private slots:
+  void persistentGroupsDoNotChangeRepositories() {
+    QSettings().remove("repositories/groups");
+    QTemporaryDir dir;
+    const auto path = dir.filePath("not-yet-present");
+    RepositoryGroups groups;
+    const auto first = groups.create("Personal");
+    const auto second = groups.create("Work");
+    QVERIFY(!first.isEmpty() && !second.isEmpty());
+    QVERIFY(groups.create(" personal ").isEmpty());
+    QVERIFY(groups.create(" \t").isEmpty());
+    QVERIFY(groups.addRepository(first, path));
+    QVERIFY(!groups.addRepository(first, path + "/../not-yet-present"));
+    QVERIFY(groups.addRepository(second, path));
+    QVERIFY(groups.rename(first, "Projects"));
+    QVERIFY(!groups.rename(first, "work"));
+    RepositoryGroups restored;
+    QCOMPARE(restored.groups().size(), 2);
+    QCOMPARE(restored.groups().first().id, first);
+    QCOMPARE(restored.groups().first().name, QString("Projects"));
+    QCOMPARE(restored.groups().first().paths, QStringList{path});
+    QVERIFY(groups.remove(first));
+    QVERIFY(!QFileInfo::exists(path));
+    QCOMPARE(groups.groups().first().paths, QStringList{path});
+#ifdef Q_OS_UNIX
+    const auto target = dir.filePath("target");
+    QVERIFY(QDir().mkpath(target));
+    QVERIFY(QFile::link(target, path));
+    QVERIFY(!groups.addRepository(second, target));
+#endif
+    QVERIFY(groups.removeRepository(second, path));
+    QCOMPARE(groups.groups().first().paths.size(), 0);
+    QSettings().remove("repositories/groups");
+  }
+
+  void filteringGroupingSwitchingAndReopening() {
+    Test::ScratchRepository first, second;
+    QSettings().remove("repositories/groups");
+    QSettings().remove("repositories/collapsed");
+    auto groups = RepositoryGroups::instance();
+    const auto id = groups->create("Personal projects");
+    QVERIFY(groups->addRepository(id, first->dir(false).path()));
+    QPointer<MainWindow> window = new MainWindow(first);
+    window->resize(1600, 1000); window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto tabs = window->findChild<TabWidget *>();
+    window->addTab(second);
+    tabs->setTabText(1, "Other repository");
+    tabs->setCurrentIndex(1);
+    auto sidebar = window->findChild<SideBar *>();
+    auto filter = sidebar->findChild<QLineEdit *>("RepositoriesFilter");
+    auto tree = sidebar->findChild<QTreeView *>("RepositoriesTree");
+    auto model = tree->model();
+    QAbstractItemModelTester modelTester(model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    QTRY_VERIFY(named(model, "Personal projects").isValid());
+    QTRY_COMPARE(model->rowCount(named(model, "Open")), 2);
+    QTRY_COMPARE(tree->currentIndex().data(Qt::UserRole).toString(), RepositoryGroups::normalizedPath(second->dir(false).path()));
+    tabs->setCurrentIndex(0);
+    QTRY_COMPARE(tree->currentIndex().data(Qt::UserRole).toString(), RepositoryGroups::normalizedPath(first->dir(false).path()));
+    const auto group = named(model, "Personal projects");
+    QVERIFY(!group.data(Qt::DecorationRole).value<QIcon>().isNull());
+    tree->collapse(group);
+    filter->setText("personal");
+    QCOMPARE(model->rowCount(), 1);
+    QCOMPARE(model->rowCount(model->index(0, 0)), 1);
+    QVERIFY(tree->isExpanded(model->index(0, 0)));
+    filter->clear();
+    QVERIFY(!tree->isExpanded(named(model, "Personal projects")));
+
+    filter->setText(second->dir(false).path());
+    const auto opened = named(model, "Open");
+    QCOMPARE(model->rowCount(opened), 1);
+    const auto leaf = model->index(0, 0, opened);
+    QCOMPARE(leaf.data().toString(), QString("Other repository"));
+    const auto point = tree->visualRect(leaf).center();
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+    QTRY_COMPARE(tabs->currentIndex(), 1);
+    filter->clear();
+    QTRY_COMPARE(model->rowCount(named(model, "Open")), 2);
+
+    const auto source = model->index(1, 0, named(model, "Open"));
+    QScopedPointer<QMimeData> data(model->mimeData({source}));
+    const auto target = named(model, "Personal projects");
+    QVERIFY(model->dropMimeData(data.data(), Qt::CopyAction, -1, -1, target));
+    QTRY_COMPARE(model->rowCount(named(model, "Personal projects")), 2);
+    QVERIFY(groups->rename(id, "Renamed projects"));
+    QTRY_VERIFY(named(model, "Renamed projects").isValid());
+    for (auto layout : {RepoView::WorkingTreeLayout, RepoView::HistoryLayout}) {
+      window->currentView()->setWorkspaceLayout(layout);
+      QVERIFY(sidebar->isVisible());
+      QVERIFY(named(model, "Renamed projects").isValid());
+    }
+    const auto screenshot = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!screenshot.isEmpty()) {
+      QDir().mkpath(screenshot);
+      tree->expand(named(model, "Renamed projects"));
+      QVERIFY(window->grab().save(QDir(screenshot).filePath("repository-groups.png")));
+    }
+    window->close(); QTRY_VERIFY(window.isNull());
+    QPointer<MainWindow> reopened = new MainWindow(first);
+    reopened->show();
+    auto reopenedTree = reopened->findChild<QTreeView *>("RepositoriesTree");
+    QTRY_VERIFY(named(reopenedTree->model(), "Renamed projects").isValid());
+    QVERIFY(groups->remove(id));
+    QVERIFY(QFileInfo::exists(first->dir(false).path()));
+    QVERIFY(QFileInfo::exists(second->dir(false).path()));
+    reopened->close(); QTRY_VERIFY(reopened.isNull());
+  }
+};
+
+TEST_MAIN(TestRepositoryGroups)
+#include "RepositoryGroups.moc"

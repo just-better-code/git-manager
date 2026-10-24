@@ -88,6 +88,11 @@ void TestLineEndings::testLineEndings() {
 
   files->selectionModel()->select(files->model()->index(0, 0),
                                   QItemSelectionModel::Select);
+  // Hunk actions belong to Unified, which now loads only when selected.
+  auto unified = mRepoView->findChild<QAction *>("diff.mode.1");
+  QVERIFY(unified);
+  unified->trigger();
+  QTRY_VERIFY(mRepoView->findChild<QToolButton *>("DiscardButton"));
 
   int inputDelay = this->inputDelay;
   auto mRepoView = this->mRepoView;
@@ -104,6 +109,7 @@ void TestLineEndings::testLineEndings() {
   });
 
   QToolButton *button = mRepoView->findChild<QToolButton *>("DiscardButton");
+  QVERIFY(button);
   mouseClick(button, Qt::LeftButton, Qt::KeyboardModifiers(), QPoint(),
              inputDelay);
 

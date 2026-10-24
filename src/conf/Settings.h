@@ -23,6 +23,7 @@ public:
   QVariant value(Setting::Id id);
   QVariant value(Setting::Id id, const QVariant &defaultValue);
   void setValue(Setting::Id id, const QVariant &value);
+  QString normalizeBranchName(const QString &name);
 
   // Look up lexer name by file name.
   QString lexer(const QString &filename);
@@ -57,7 +58,6 @@ public:
   static QDir dictionariesDir();
   static QDir lexerDir();
   static QDir themesDir();
-  static QDir pluginsDir();
 
   static QDir userDir();
 

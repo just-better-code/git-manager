@@ -8,6 +8,7 @@
 //
 
 #include "TabWidget.h"
+#include "Icons.h"
 #include "MenuBar.h"
 #include "TabBar.h"
 #include "app/Application.h"
@@ -26,7 +27,7 @@
 namespace {
 
 const QString kLinkFmt = "<a href='%1'>%2</a>";
-const QString kSupportLink = "https://matrix.to/#/#Gittyup:matrix.org";
+const QString kSupportLink = "https://github.com/just-better-code/git-manager";
 const QString kVideoLink = "TODO";
 
 class DefaultWidget : public QFrame {
@@ -39,7 +40,7 @@ public:
     setBackgroundRole(QPalette::Base);
 
     QPushButton *clone =
-        addButton(QIcon(":/clone.png"), tr("Clone repository"));
+        addButton(Icons::get("cloud-download"), tr("Clone repository"));
     connect(clone, &QPushButton::clicked, [this] {
       CloneDialog *dialog = new CloneDialog(CloneDialog::Clone, this);
       connect(dialog, &CloneDialog::accepted, [dialog] {
@@ -51,7 +52,7 @@ public:
     });
 
     QPushButton *open =
-        addButton(QIcon(":/open.png"), tr("Open existing repository"));
+        addButton(Icons::get("folder-open"), tr("Open existing repository"));
     connect(open, &QPushButton::clicked, [this] {
       // FIXME: Filter out non-git dirs.
       QFileDialog *dialog =
@@ -65,7 +66,7 @@ public:
     });
 
     QPushButton *init =
-        addButton(QIcon(":/new.png"), tr("Initialize new repository"));
+        addButton(Icons::get("folder-git-2"), tr("Initialize new repository"));
     connect(init, &QPushButton::clicked, [this] {
       CloneDialog *dialog = new CloneDialog(CloneDialog::Init, this);
       connect(dialog, &CloneDialog::accepted, [dialog] {
@@ -100,7 +101,7 @@ public:
     // TODO: uncomment as soon as we have videos
     // layout->addWidget(addLink(tr("View getting started videos"),
     // kVideoLink));
-    layout->addWidget(addLink(tr("Contact us for support"), kSupportLink));
+    layout->addWidget(addLink(tr("Git Manager · based on Gittyup"), kSupportLink));
   }
 
 private:
@@ -143,6 +144,7 @@ TabWidget::TabWidget(QWidget *parent) : QTabWidget(parent) {
   bar->setMovable(true);
   bar->setTabsClosable(true);
   setTabBar(bar);
+  bar->hide();
 
   // Create default widget.
   mDefaultWidget = new DefaultWidget(this);
@@ -166,6 +168,7 @@ void TabWidget::resizeEvent(QResizeEvent *event) {
 
 void TabWidget::tabInserted(int index) {
   QTabWidget::tabInserted(index);
+  tabBar()->hide();
   MenuBar::instance(this)->updateWindow();
   emit tabInserted();
 
@@ -174,6 +177,7 @@ void TabWidget::tabInserted(int index) {
 
 void TabWidget::tabRemoved(int index) {
   QTabWidget::tabRemoved(index);
+  tabBar()->hide();
   MenuBar::instance(this)->updateWindow();
   emit tabRemoved();
 

@@ -8,5 +8,9 @@ return {
   },
   autoupdate = {
     enable = false
+  },
+  branchNames = {
+    replaceSpaces = false,
+    spaceReplacement = "-"
   }
 }

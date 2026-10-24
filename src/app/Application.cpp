@@ -12,6 +12,7 @@
 #include "git/Id.h"
 #include "git/Repository.h"
 #include "ui/MainWindow.h"
+#include "ui/Icons.h"
 #include "ui/MenuBar.h"
 #include "ui/RepoView.h"
 #include "ui/TabWidget.h"
@@ -126,7 +127,7 @@ Application::Application(int &argc, char **argv, bool haltOnParseError)
 
   // Parse command line arguments.
   QCommandLineParser parser;
-  parser.setApplicationDescription("Gittyup" BUILD_DESCRIPTION);
+  parser.setApplicationDescription("Git Manager — personal Gittyup-based client" BUILD_DESCRIPTION);
   parser.addHelpOption();
   parser.addVersionOption();
   parser.addPositionalArgument("repository",
@@ -159,8 +160,6 @@ Application::Application(int &argc, char **argv, bool haltOnParseError)
             .arg(Settings::dictionariesDir().absolutePath()));
   Debug(QString("lexer dir: %1").arg(Settings::lexerDir().absolutePath()));
   Debug(QString("themes dir: %1").arg(Settings::themesDir().absolutePath()));
-  Debug(
-      QString("pluginsDir dir: %1").arg(Settings::pluginsDir().absolutePath()));
 
   // Set pathspec filter.
   mPathspec = parser.value("filter");
@@ -204,12 +203,12 @@ Application::Application(int &argc, char **argv, bool haltOnParseError)
 
     const auto &language =
         Settings::instance()->value(Setting::Id::Language).toString();
-    if (language != Languages::system)
-      QLocale::setDefault(QLocale(language));
-
-    QLocale locale;
+    const auto selected = Languages::resolve(language.isEmpty() || language == Languages::system
+        ? QLocale::system().uiLanguages() : QStringList{language});
+    QLocale locale(selected);
+    if (language != Languages::system && !language.isEmpty()) QLocale::setDefault(locale);
     QDir l10n = Settings::l10nDir();
-    QString name = QString(GITTYUP_NAME).toLower();
+    QString name = "gittyup"; // Retain upstream translation file names.
     QTranslator *translator = new QTranslator(this);
     if (translator->load(locale, name, "_", l10n.absolutePath())) {
       installTranslator(translator);
@@ -255,12 +254,7 @@ Application::Application(int &argc, char **argv, bool haltOnParseError)
   defaultFilter = SetUnhandledExceptionFilter(&exceptionFilter);
 
 #elif defined(Q_OS_LINUX)
-  QIcon icon;
-  icon.addPixmap(QPixmap(":/Gittyup.iconset/icon_16x16.png"));
-  icon.addPixmap(QPixmap(":/Gittyup.iconset/icon_32x32.png"));
-  icon.addPixmap(QPixmap(":/Gittyup.iconset/icon_64x64.png"));
-  icon.addPixmap(QPixmap(":/Gittyup.iconset/icon_128x128.png"));
-  setWindowIcon(icon);
+  setWindowIcon(Icons::get("git-fork"));
 #endif
 
   // Set path to emoji description file.
@@ -278,6 +272,9 @@ Application::Application(int &argc, char **argv, bool haltOnParseError)
 }
 
 void Application::autoUpdate() {
+#ifndef ENABLE_UPDATE_OVER_GUI
+  return;
+#endif
   // Check for updates.
   if (Settings::instance()
           ->value(Setting::Id::CheckForUpdatesAutomatically)

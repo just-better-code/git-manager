@@ -11,6 +11,7 @@
 #define DIFFTREEMODEL
 
 #include "git/Diff.h"
+#include "git/WorkingTreeFiles.h"
 #include "git/Index.h"
 #include "git/Tree.h"
 #include "git/Repository.h"
@@ -39,7 +40,7 @@ public:
                 int indexFirstDifferent, bool listView);
   git::Index::StagedState stageState(const git::Index &idx,
                                      ParentStageState searchingState) const;
-  void childFiles(QStringList &files);
+  void childFiles(QStringList &files, bool actualOnly = true);
   /*!
    * \brief fileCount
    * Counts all files below this node if this node is
@@ -92,12 +93,19 @@ public:
     ModifiedRole,
     StatusRole,
     PatchIndexRole,
+    CategoryRole,
+    AssumeUnchangedRole,
+    SkipWorktreeRole,
   };
+
+  enum Category { Changed, Unversioned, Unchanged, Ignored, IndexFlagged };
 
   DiffTreeModel(const git::Repository &repo, QObject *parent = nullptr);
   virtual ~DiffTreeModel();
 
-  void setDiff(const git::Diff &diff = git::Diff());
+  void setDiff(const git::Diff &diff = git::Diff(), bool workingTree = false);
+  void setInventory(const QList<git::WorkingTreeFile> &files);
+  bool isWorkingTree() const { return mWorkingTree; }
   void refresh(const QStringList &paths);
   void setMultiColumn(bool);
 
@@ -169,6 +177,8 @@ private:
   Node *mRoot{nullptr};
   git::Repository mRepo;
 
+  QHash<QString, git::WorkingTreeFile> mInventory;
+  bool mWorkingTree = false;
   bool mListView = false;
   bool mMultiColumn{true};
 };

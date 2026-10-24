@@ -8,6 +8,7 @@
 //
 
 #include "ReferenceView.h"
+#include "Icons.h"
 #include "RepoView.h"
 #include "TabBar.h"
 #include "dialogs/DeleteBranchDialog.h"
@@ -28,6 +29,7 @@
 #include <QStyledItemDelegate>
 #include <QTreeView>
 #include <QVBoxLayout>
+#include <QTimer>
 
 #include "ReferenceModel.h"
 
@@ -46,7 +48,7 @@ public:
 
 protected:
   bool filterAcceptsRow(int row, const QModelIndex &parent) const override {
-    if (!parent.isValid())
+    if (!parent.isValid() && !isRecursiveFilteringEnabled())
       return true;
 
     return QSortFilterProxyModel::filterAcceptsRow(row, parent);
@@ -74,6 +76,7 @@ public:
 
     mTabs = new TabBar(this);
     connect(mTabs, &TabBar::currentChanged, [this, view](int tab) {
+      if (mUnified) return;
       QAbstractItemModel *model = view->model();
       QModelIndex index = model->index(tab, 0);
       view->setRootIndex(index);
@@ -112,6 +115,12 @@ public:
 
   QLineEdit *field() const { return mField; }
   QTabBar *tabs() const { return mTabs; }
+  void setUnified(bool enabled) {
+    mUnified = enabled;
+    mTabs->setVisible(!enabled);
+    if (enabled) mField->setPlaceholderText(tr("Filter branches, remotes, tags, stashes and subtrees"));
+    updateGeometry();
+  }
 
   QSize sizeHint() const override { return mWidget->sizeHint(); }
 
@@ -127,6 +136,7 @@ private:
   QLineEdit *mField;
   QTabBar *mTabs;
   QWidget *mWidget;
+  bool mUnified = false;
 };
 
 } // namespace
@@ -134,6 +144,8 @@ private:
 ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
                              bool popup, QWidget *parent)
     : QTreeView(parent), mPopup(popup) {
+  qRegisterMetaType<git::SubtreeWorkflow::Record>();
+  qRegisterMetaType<git::SubtreeWorkflow::Action>();
   // Constrain height.
   setMinimumHeight(kHeight);
   setMaximumHeight(kHeight);
@@ -155,17 +167,29 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
   // Set model.
   FilterProxyModel *model = new FilterProxyModel(this);
   mSource = new ReferenceModel(repo, kinds, this);
+  connect(static_cast<ReferenceModel *>(mSource), &ReferenceModel::subtreeRootsChanged,
+          this, &ReferenceView::subtreeRootsChanged);
   model->setSourceModel(mSource);
   setModel(model);
 
   connect(field, &QLineEdit::textChanged, [this, model](const QString &text) {
     model->setFilter(text);
+    if (mHierarchical) {
+      restoreExpansion();
+      QTimer::singleShot(0, this, [this] { restoreExpansion(); });
+    }
     QModelIndex root = rootIndex();
     if (!currentIndex().isValid() && model->rowCount(root) > 0)
       setCurrentIndex(model->index(0, 0, root));
   });
 
   connect(model, &QAbstractItemModel::modelReset, [this, tabs] {
+    if (mHierarchical) {
+      setRootIndex(QModelIndex());
+      setRootIsDecorated(true);
+      restoreExpansion();
+      return;
+    }
     // Reset tabs.
     while (tabs->count() > 0)
       tabs->removeTab(0);
@@ -173,6 +197,14 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
     QAbstractItemModel *model = this->model();
     for (int i = 0; i < model->rowCount(); ++i)
       tabs->addTab(model->index(i, 0).data().toString());
+  });
+  connect(this, &QTreeView::collapsed, this, [this](const QModelIndex &index) {
+    if (mHierarchical && !mRestoringExpansion && static_cast<Header *>(this->header())->field()->text().isEmpty())
+      mCollapsedPaths.insert(index.data(Qt::EditRole).toString());
+  });
+  connect(this, &QTreeView::expanded, this, [this](const QModelIndex &index) {
+    if (mHierarchical && !mRestoringExpansion && static_cast<Header *>(this->header())->field()->text().isEmpty())
+      mCollapsedPaths.remove(index.data(Qt::EditRole).toString());
   });
 
   if (!popup) {
@@ -184,7 +216,7 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
 
               git::Reference ref =
                   index.data(Qt::UserRole).value<git::Reference>();
-              if (ref.isValid() && !ref.isHead())
+              if (ref.isValid() && !ref.isHead() && !ref.isStash())
                 checkout(ref);
             });
   }
@@ -200,7 +232,37 @@ void ReferenceView::setCommit(const git::Commit &commit) {
   static_cast<ReferenceModel *>(mSource)->setCommit(commit);
 }
 
+void ReferenceView::setHierarchical(bool enabled) {
+  mHierarchical = enabled;
+  static_cast<Header *>(header())->setUnified(enabled);
+  auto proxy = static_cast<FilterProxyModel *>(model());
+  proxy->setRecursiveFilteringEnabled(enabled);
+  proxy->setFilterRole(enabled ? int(FilterTextRole) : int(Qt::DisplayRole));
+  setIndentation(enabled ? 14 : 20);
+  setRootIndex(QModelIndex());
+  setRootIsDecorated(enabled);
+  static_cast<ReferenceModel *>(mSource)->setHierarchical(enabled);
+}
+
+void ReferenceView::restoreExpansion() {
+  mRestoringExpansion = true;
+  expandAll();
+  if (static_cast<Header *>(header())->field()->text().isEmpty()) {
+    for (const auto &path : mCollapsedPaths) {
+      const auto indexes = model()->match(model()->index(0, 0), Qt::EditRole, path, 1,
+          Qt::MatchFixedString | Qt::MatchRecursive);
+      if (!indexes.isEmpty()) collapse(indexes.first());
+    }
+  }
+  mRestoringExpansion = false;
+}
+
 void ReferenceView::resetTabIndex() {
+  if (mHierarchical) {
+    if (rootIndex().isValid()) setRootIndex(QModelIndex());
+    restoreExpansion();
+    return;
+  }
   QModelIndex root = currentIndex();
   while (root.parent().isValid())
     root = root.parent();
@@ -274,20 +336,56 @@ void ReferenceView::showEvent(QShowEvent *event) {
   setFocus();
 
   QTreeView::showEvent(event);
+  if (mHierarchical) restoreExpansion();
 }
 
 void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
   QModelIndex index = indexAt(event->pos());
-  git::Reference ref = index.data(Qt::UserRole).value<git::Reference>();
-  if (!ref.isValid())
+  const auto stash = index.data(StashCommitRole).value<git::Commit>();
+  if (stash.isValid()) {
+    QMenu menu(this);
+    menu.setObjectName("StashContextMenu");
+    auto view = RepoView::parentView(this);
+    auto apply = menu.addAction(tr("Apply Stash"), [view, stash] {
+      view->runStashAction(stash, RepoView::ApplyStash);
+    });
+    auto pop = menu.addAction(tr("Pop Stash"), [view, stash] {
+      view->runStashAction(stash, RepoView::PopStash);
+    });
+    menu.addAction(tr("Rename Stash…"), [view, stash] { view->promptToRenameStash(stash); });
+    menu.addAction(tr("Drop Stash…"), [view, stash] { view->promptToDropStash(stash); });
+    apply->setEnabled(!view->repo().isBare());
+    pop->setEnabled(!view->repo().isBare());
+    menu.exec(event->globalPos());
     return;
+  }
+  const auto subtree = index.data(SubtreeRecordRole).value<git::SubtreeWorkflow::Record>();
+  const auto subtreeActions = [this, subtree](QMenu &menu) {
+    for (const auto &operation : QList<QPair<QString, git::SubtreeWorkflow::Action>>{
+        {tr("Pull Subtree…"), git::SubtreeWorkflow::Pull}, {tr("Split Subtree…"), git::SubtreeWorkflow::Split},
+        {tr("Push Subtree…"), git::SubtreeWorkflow::Push}}) {
+      auto action = menu.addAction(operation.first, this, [this, subtree, kind = operation.second] {
+        emit subtreeOperationRequested(kind, subtree);
+      });
+      action->setObjectName(operation.second == git::SubtreeWorkflow::Pull ? "subtree.pull" :
+          operation.second == git::SubtreeWorkflow::Split ? "subtree.split" : "subtree.push");
+    }
+  };
+  git::Reference ref = index.data(Qt::UserRole).value<git::Reference>();
+  if (!ref.isValid()) {
+    if (!subtree.prefix.isEmpty()) {
+      QMenu menu; menu.setObjectName("SubtreeContextMenu"); subtreeActions(menu); menu.exec(event->globalPos());
+    }
+    return;
+  }
 
   QMenu menu;
+  if (!subtree.prefix.isEmpty()) { menu.setObjectName("SubtreeContextMenu"); subtreeActions(menu); menu.addSeparator(); }
   QAction *checkout =
-      menu.addAction(tr("Checkout"), [this, &ref] { this->checkout(ref); });
+      menu.addAction(Icons::get("arrow-right"), tr("Checkout"), [this, &ref] { this->checkout(ref); });
 
   RepoView *view = RepoView::parentView(this);
-  checkout->setEnabled(!ref.isHead() && !view->repo().isBare());
+  checkout->setEnabled(!ref.isHead() && !ref.isStash() && !view->repo().isBare());
 
   menu.addSeparator();
 
@@ -368,10 +466,10 @@ void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
     dialog->open();
   });
 
-  bool stash = ref.isStash();
-  merge->setEnabled(!stash);
-  rebase->setEnabled(!stash);
-  squash->setEnabled(!stash);
+  bool isStash = ref.isStash();
+  merge->setEnabled(!isStash);
+  rebase->setEnabled(!isStash);
+  squash->setEnabled(!isStash);
 
   menu.exec(event->globalPos());
 }

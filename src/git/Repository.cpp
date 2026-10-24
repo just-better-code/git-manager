@@ -308,6 +308,14 @@ void Repository::setIndex(const Index &index) {
  * \param ignoreWhitespace
  * \return
  */
+Diff Repository::stagedDiff(const Index &index) const {
+  const auto ref = head();
+  const auto tree = ref.isValid() ? ref.target().tree() : Tree();
+  auto diff = diffTreeToIndex(tree, index);
+  if (diff.isValid()) diff.setIndex(index);
+  return diff;
+}
+
 Diff Repository::status(const Index &index, Diff::Callbacks *callbacks,
                         bool ignoreWhitespace) const {
   Tree tree;
@@ -328,15 +336,23 @@ Diff Repository::status(const Index &index, Diff::Callbacks *callbacks,
 }
 
 Diff Repository::diffTreeToIndex(const Tree &tree, const Index &index,
-                                 bool ignoreWhitespace) const {
+                                 bool ignoreWhitespace, const QStringList &paths) const {
   git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
   opts.flags |= GIT_DIFF_INCLUDE_TYPECHANGE;
 
-  if (!appConfig().value<bool>("untracked.hide", false))
-    opts.flags |= GIT_DIFF_INCLUDE_UNTRACKED | GIT_DIFF_RECURSE_UNTRACKED_DIRS;
+  opts.flags |= GIT_DIFF_INCLUDE_UNTRACKED | GIT_DIFF_RECURSE_UNTRACKED_DIRS;
 
   if (ignoreWhitespace)
     opts.flags |= GIT_DIFF_IGNORE_WHITESPACE;
+
+  QList<QByteArray> encoded;
+  QList<char *> pathspec;
+  for (const auto &path : paths) encoded << path.toUtf8();
+  for (auto &path : encoded) pathspec << path.data();
+  if (!pathspec.isEmpty()) {
+    opts.flags |= GIT_DIFF_DISABLE_PATHSPEC_MATCH;
+    opts.pathspec = {pathspec.data(), size_t(pathspec.size())};
+  }
 
   git_diff *diff = nullptr;
   git_diff_tree_to_index(&diff, d->repo, tree, index, &opts);
@@ -345,22 +361,38 @@ Diff Repository::diffTreeToIndex(const Tree &tree, const Index &index,
 
 Diff Repository::diffIndexToWorkdir(const Index &index,
                                     Diff::Callbacks *callbacks,
-                                    bool ignoreWhitespace) const {
+                                    bool ignoreWhitespace, const QStringList &paths) const {
   git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
   opts.flags |= GIT_DIFF_INCLUDE_TYPECHANGE;
 #ifndef USE_SYSTEM_LIBGIT2
   opts.flags |= GIT_DIFF_DISABLE_MMAP;
 #endif
 
-  if (!appConfig().value<bool>("untracked.hide", false))
-    opts.flags |= GIT_DIFF_INCLUDE_UNTRACKED | GIT_DIFF_RECURSE_UNTRACKED_DIRS;
+  opts.flags |= GIT_DIFF_INCLUDE_UNTRACKED | GIT_DIFF_RECURSE_UNTRACKED_DIRS;
 
   if (ignoreWhitespace)
     opts.flags |= GIT_DIFF_IGNORE_WHITESPACE;
 
+  QList<QByteArray> encoded;
+  QList<char *> pathspec;
+  for (const auto &path : paths) encoded << path.toUtf8();
+  for (auto &path : encoded) pathspec << path.data();
+  if (!pathspec.isEmpty()) {
+    opts.flags |= GIT_DIFF_DISABLE_PATHSPEC_MATCH;
+    opts.pathspec = {pathspec.data(), size_t(pathspec.size())};
+  }
+
+  struct Context { Index index; Diff::Callbacks *callbacks; } context{index.isValid() ? index : this->index(), callbacks};
+  opts.payload = &context;
+  opts.notify_cb = [](const git_diff *, const git_diff_delta *delta, const char *, void *payload) {
+    const auto context = static_cast<Context *>(payload);
+    const auto path = QString::fromUtf8(delta->new_file.path ? delta->new_file.path : delta->old_file.path);
+    return context->index.assumeUnchanged(path) || context->index.skipWorktree(path) ? 1 : 0;
+  };
   if (callbacks) {
-    opts.progress_cb = &Diff::Callbacks::progress;
-    opts.payload = callbacks;
+    opts.progress_cb = [](const git_diff *diff, const char *oldPath, const char *newPath, void *payload) {
+      return Diff::Callbacks::progress(diff, oldPath, newPath, static_cast<Context *>(payload)->callbacks);
+    };
   }
 
   git_diff *diff = nullptr;

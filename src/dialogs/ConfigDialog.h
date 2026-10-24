@@ -27,7 +27,6 @@ public:
     Branches,
     Submodules,
     Search,
-    Plugins,
     Lfs
   };
 

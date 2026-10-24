@@ -12,11 +12,15 @@
 
 #include "git/Repository.h"
 #include <QMainWindow>
+#include <QPointer>
 
 class RepoView;
 class TabWidget;
 class ToolBar;
 class MenuBar;
+class QStackedWidget;
+class QSplitter;
+class QLabel;
 
 namespace git {
 class Submodule;
@@ -28,11 +32,23 @@ class MainWindow : public QMainWindow {
 public:
   MainWindow(const git::Repository &repo, QWidget *parent = nullptr,
              Qt::WindowFlags flags = Qt::WindowFlags());
+  ~MainWindow() override;
 
   ToolBar *toolBar() const { return mToolBar; }
 
   bool isSideBarVisible() const;
   void setSideBarVisible(bool visible);
+  void focusRepositories();
+  void revealPanel(QWidget *panel);
+  bool canHideView() const;
+  void hideView();
+  void showOutputWindow();
+  void attachOutput();
+  void focusOutput();
+  bool isOutputDetached() const;
+  void setPanelMaximized(bool maximized);
+  bool isPanelMaximized() const { return !mMaximizedPanel.isNull(); }
+  void resetPerspective();
 
   TabWidget *tabWidget() const;
   RepoView *addTab(const QString &path);
@@ -58,6 +74,7 @@ public:
   static void setSaveWindowSettings(bool enabled);
 
 protected:
+  bool eventFilter(QObject *watched, QEvent *event) override;
   void showEvent(QShowEvent *event) override;
   void closeEvent(QCloseEvent *event) override;
   void dragEnterEvent(QDragEnterEvent *event) override;
@@ -66,7 +83,14 @@ protected:
 private:
   void updateTabNames();
   void updateInterface();
+  void updateBisectStatus();
   void updateWindowTitle(int ahead = -1, int behind = -1);
+  QWidget *focusedPanel() const;
+  void saveNavigationState(int layout) const;
+  void restoreNavigationState(int layout);
+  void restoreHiddenPanels(int layout);
+  void syncHiddenPanelContainers();
+  QString panelId(QWidget *panel) const;
 
   static void warnInvalidRepo(const QString &path);
 
@@ -75,6 +99,21 @@ private:
 
   ToolBar *mToolBar;
   MenuBar *mMenuBar;
+  QLabel *mBisectStatus;
+  QStackedWidget *mNavigationStack;
+  QPointer<RepoView> mNavigationOwner;
+  QPointer<QWidget> mLastFocusedPanel;
+  QPointer<QWidget> mMaximizedPanel;
+  QPointer<QWidget> mRestoreFocus;
+  QList<QPointer<QWidget>> mHiddenPanels;
+  QList<QPair<QPointer<QSplitter>, QByteArray>> mPanelSplitterStates;
+  struct OutputWindow {
+    QPointer<RepoView> owner;
+    QPointer<QWidget> window;
+    QPointer<QWidget> view;
+  };
+  QList<OutputWindow> mOutputWindows;
+  int mNavigationWidth = 260;
 
   bool mFullPath = false;
   bool mIsSideBarVisible = true;

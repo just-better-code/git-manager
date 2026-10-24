@@ -1,14 +1,14 @@
 # 3.19+: install(FILES $<TARGET_FILE:...>) in pack/CMakeLists.txt (libssh2.dll).
 cmake_minimum_required(VERSION 3.19)
-project(Gittyup)
+project(GitManager)
 
 # Set name and version.
-set(GITTYUP_NAME "Gittyup")
-set(GITTYUP_EXECUTABLE_NAME "gittyup")
-set(GITTYUP_IDENTIFIER "com.github.Murmele.Gittyup")
-set(GITTYUP_ORGANIZATION_DOMAIN "Murmele.github.com")
-set(GITTYUP_VERSION_MAJOR 2)
-set(GITTYUP_VERSION_MINOR 0)
+set(GITTYUP_NAME "Git Manager")
+set(GITTYUP_EXECUTABLE_NAME "git-manager")
+set(GITTYUP_IDENTIFIER "io.github.justbettercode.GitManager")
+set(GITTYUP_ORGANIZATION_DOMAIN "just-better-code.github.io")
+set(GITTYUP_VERSION_MAJOR 0)
+set(GITTYUP_VERSION_MINOR 9)
 set(GITTYUP_VERSION_PATCH 0)
 set(GITTYUP_VERSION
     "${GITTYUP_VERSION_MAJOR}.${GITTYUP_VERSION_MINOR}.${GITTYUP_VERSION_PATCH}"
@@ -22,6 +22,8 @@ configure_file(${CMAKE_SOURCE_DIR}/LICENSE.md.in ${CMAKE_SOURCE_DIR}/LICENSE.md
 # Write version to file so it can be used also from external, for example in the
 # github manifest
 file(WRITE "${CMAKE_BINARY_DIR}/Version.txt" ${GITTYUP_VERSION})
+string(REPLACE "-" "~" GITTYUP_DEBIAN_VERSION "${GITTYUP_VERSION}")
+file(WRITE "${CMAKE_BINARY_DIR}/DebianVersion.txt" ${GITTYUP_DEBIAN_VERSION})
 
 set(DEV_BUILD
     ""
@@ -54,7 +56,7 @@ set(BUILD_SHARED_LIBS OFF)
 
 option(FLATPAK "Building for flatpak" OFF)
 option(DEBUG_FLATPAK "Building but using flatpak urls for testing" OFF)
-option(ENABLE_UPDATE_OVER_GUI "Enable updating from the Gittyup gui" ON)
+option(ENABLE_UPDATE_OVER_GUI "Enable upstream Gittyup update integration" OFF)
 option(USE_SYSTEM_OPENSSL "Use the system-wide OpenSSL installation" ON)
 option(
   USE_SYSTEM_LIBGIT2
@@ -119,6 +121,7 @@ set(QT_MODULES
     Core5Compat
     Gui
     Network
+    Svg
     Widgets
     Test)
 
@@ -168,8 +171,10 @@ endif()
 
 include(GNUInstallDirs) # Defines some variables as BINDIR, LIBDIR, ...
 
-set(QT_TRANSLATIONS_DIR "${Qt6_DIR}/../../../translations")
-set(QT_TRANSLATIONS_DIR "/usr/share/qt/translations")
+get_target_property(QT_QMAKE_EXECUTABLE Qt6::qmake IMPORTED_LOCATION)
+execute_process(COMMAND "${QT_QMAKE_EXECUTABLE}" -query QT_INSTALL_TRANSLATIONS
+  OUTPUT_VARIABLE QT_TRANSLATIONS_DIR OUTPUT_STRIP_TRAILING_WHITESPACE)
+
 
 if(APPLE)
   foreach(QT_MODULE ${QT_MODULES})

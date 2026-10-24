@@ -8,6 +8,7 @@
 #include "conf/Settings.h"
 
 #include <QTextEdit>
+#include <QSettings>
 
 using namespace Test;
 using namespace QTest;
@@ -40,6 +41,13 @@ class TestTreeView : public QObject {
   Q_OBJECT
 
 private slots:
+  void init() {
+    // These scenarios exercise the two separate staging trees, not the default
+    // combined file list used by the SmartGit-style workspace.
+    Settings::instance()->setValue(Setting::Id::ShowChangedFilesInSingleView, false);
+    Settings::instance()->setValue(Setting::Id::ShowChangedFilesAsList, false);
+    QSettings().setValue("workspace/diffMode", 1);
+  }
   void restoreStagedFileAfterCommit();
   void discardFiles();
   void fileMergeCrash();
@@ -73,6 +81,7 @@ void TestTreeView::restoreStagedFileAfterCommit() {
     auto subfolder = unstagedModel->index(0, 0, folder);
     auto file_txt = unstagedModel->index(0, 0, subfolder);
     QCOMPARE(unstagedModel->data(file_txt).toString(), QString("file.txt"));
+    unstagedTree->scrollTo(file_txt);
     unstagedTree->selectionModel()->select(file_txt,
                                            QItemSelectionModel::Select);
 
@@ -104,7 +113,7 @@ void TestTreeView::restoreStagedFileAfterCommit() {
   QTextEdit *editor = view->findChild<QTextEdit *>("MessageEditor");
   QVERIFY(editor);
   editor->setText("conflicting commit b");
-  view->commit();
+  Test::commit(view);
 
   // The application should not crash!
 }
@@ -164,6 +173,7 @@ void TestTreeView::discardFiles() {
     auto folder1 = unstagedModel->index(3, 0);
     auto file_txt = unstagedModel->index(0, 0, folder1);
     QCOMPARE(unstagedModel->data(file_txt).toString(), QString("file.txt"));
+    unstagedTree->scrollTo(file_txt);
     unstagedTree->selectionModel()->select(file_txt,
                                            QItemSelectionModel::Select);
 
@@ -265,7 +275,7 @@ void TestTreeView::fileMergeCrash() {
   unstagedTree->selectionModel()->select(
       index, QItemSelectionModel::SelectionFlag::Select);
 
-  auto diffView = doubleTree->findChild<DiffView *>();
+  auto diffView = repoView->findChild<DiffView *>();
   QVERIFY(diffView);
 
   QToolButton *theirs = diffView->findChild<QToolButton *>("ConflictTheirs");

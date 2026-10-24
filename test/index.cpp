@@ -98,7 +98,7 @@ void TestIndex::stageAddition() {
   QVERIFY(editor);
 
   editor->setText("addition");
-  view->commit();
+  Test::commit(view);
   refresh(view, false);
 }
 
@@ -141,7 +141,7 @@ void TestIndex::stageDeletion() {
   QVERIFY(editor);
 
   editor->setText("deletion");
-  view->commit();
+  Test::commit(view);
   refresh(view, false);
 }
 

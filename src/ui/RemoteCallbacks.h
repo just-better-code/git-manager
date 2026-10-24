@@ -16,6 +16,8 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QSet>
+#include <QPointer>
+#include <atomic>
 
 class LogEntry;
 
@@ -30,6 +32,9 @@ public:
                   const git::Repository &repo = git::Repository());
 
   bool isCanceled() const { return mCanceled; }
+  bool wasRejected() const { return mRejected; }
+  QString rejectionDetails() const { return mRejections.join('\n'); }
+  QString diagnosticDetails() const { return (mDiagnosticOutput + '\n' + rejectionDetails()).trimmed(); }
   void setCanceled(bool canceled);
 
   void storeDeferredCredentials();
@@ -95,19 +100,22 @@ private:
   void deltaImpl(int total, int current);
 
   Kind mKind;
-  LogEntry *mLog;
+  QPointer<LogEntry> mLog;
   QString mName;
 
   QElapsedTimer mTimer;
   QString mSideband;
   size_t mBytesReceived = 0;
-  bool mCanceled = false;
+  std::atomic_bool mCanceled{false};
+  std::atomic_bool mRejected{false};
+  QString mDiagnosticOutput;
+  QStringList mRejections;
 
-  LogEntry *mSidebandItem = nullptr;
-  LogEntry *mTransferItem = nullptr;
-  LogEntry *mResolveItem = nullptr;
-  LogEntry *mAddItem = nullptr;
-  LogEntry *mDeltaItem = nullptr;
+  QPointer<LogEntry> mSidebandItem;
+  QPointer<LogEntry> mTransferItem;
+  QPointer<LogEntry> mResolveItem;
+  QPointer<LogEntry> mAddItem;
+  QPointer<LogEntry> mDeltaItem;
 
   QSet<QStringList> mQueriedCredentials;
 

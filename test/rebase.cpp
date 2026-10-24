@@ -168,8 +168,8 @@ void TestRebase::withoutConflicts() {
   auto *continueRebaseButton =
       detailview->findChild<QPushButton *>("ContinueRebase");
   QVERIFY(continueRebaseButton);
-  QCOMPARE(continueRebaseButton->isVisible(), false);
-  QCOMPARE(abortRebaseButton->isVisible(), false);
+  QCOMPARE(!continueRebaseButton->isHidden(), false);
+  QCOMPARE(!abortRebaseButton->isHidden(), false);
 }
 
 void TestRebase::conflictingRebase() {
@@ -182,8 +182,8 @@ void TestRebase::conflictingRebase() {
   auto *continueRebaseButton =
       detailview->findChild<QPushButton *>("ContinueRebase");
   QVERIFY(continueRebaseButton);
-  QCOMPARE(continueRebaseButton->isVisible(), false);
-  QCOMPARE(abortRebaseButton->isVisible(), false);
+  QCOMPARE(!continueRebaseButton->isHidden(), false);
+  QCOMPARE(!abortRebaseButton->isHidden(), false);
 
   int rebaseFinished = 0;
   int rebaseAboutToRebase = 0;
@@ -251,8 +251,8 @@ void TestRebase::conflictingRebase() {
 
   // Check that buttons are visible
   QTest::qWait(100);
-  QCOMPARE(continueRebaseButton->isVisible(), true);
-  QCOMPARE(abortRebaseButton->isVisible(), true);
+  QCOMPARE(!continueRebaseButton->isHidden(), true);
+  QCOMPARE(!abortRebaseButton->isHidden(), true);
 
   // Resolve conflicts
   diff = mRepo.status(mRepo.index(), nullptr, false);
@@ -299,8 +299,8 @@ void TestRebase::conflictingRebase() {
   QTest::qWait(100); // Wait until refresh finished
 
   // Check that buttons are visible
-  QCOMPARE(continueRebaseButton->isVisible(), false);
-  QCOMPARE(abortRebaseButton->isVisible(), false);
+  QCOMPARE(!continueRebaseButton->isHidden(), false);
+  QCOMPARE(!abortRebaseButton->isHidden(), false);
 
   // Check call counters
   QCOMPARE(rebaseFinished, 1);
@@ -319,8 +319,8 @@ void TestRebase::conflictingRebaseCustomMessage() {
   auto *continueRebaseButton =
       detailview->findChild<QPushButton *>("ContinueRebase");
   QVERIFY(continueRebaseButton);
-  QCOMPARE(continueRebaseButton->isVisible(), false);
-  QCOMPARE(abortRebaseButton->isVisible(), false);
+  QCOMPARE(!continueRebaseButton->isHidden(), false);
+  QCOMPARE(!abortRebaseButton->isHidden(), false);
 
   const QString rebaseBranchName = "refs/heads/singleCommitConflict";
 
@@ -388,8 +388,8 @@ void TestRebase::conflictingRebaseCustomMessage() {
   QTest::qWait(100); // Wait until refresh finished
 
   // Check that buttons are visible
-  QCOMPARE(continueRebaseButton->isVisible(), false);
-  QCOMPARE(abortRebaseButton->isVisible(), false);
+  QCOMPARE(!continueRebaseButton->isHidden(), false);
+  QCOMPARE(!abortRebaseButton->isHidden(), false);
 }
 
 void TestRebase::continueExternalStartedRebase() {
@@ -691,8 +691,8 @@ void TestRebase::abortMR() {
   auto *continueRebaseButton =
       detailview->findChild<QPushButton *>("ContinueRebase");
   QVERIFY(continueRebaseButton);
-  QCOMPARE(continueRebaseButton->isVisible(), false);
-  QCOMPARE(abortRebaseButton->isVisible(), false);
+  QCOMPARE(!continueRebaseButton->isHidden(), false);
+  QCOMPARE(!abortRebaseButton->isHidden(), false);
 
   int rebaseFinished = 0;
   int rebaseAboutToRebase = 0;
@@ -757,8 +757,8 @@ void TestRebase::abortMR() {
 
   // Check that buttons are visible
   QTest::qWait(100);
-  QCOMPARE(continueRebaseButton->isVisible(), true);
-  QCOMPARE(abortRebaseButton->isVisible(), true);
+  QCOMPARE(!continueRebaseButton->isHidden(), true);
+  QCOMPARE(!abortRebaseButton->isHidden(), true);
 
   refreshTriggered = 0;
   rebaseConflict = 0;
@@ -772,8 +772,8 @@ void TestRebase::abortMR() {
                       // status is finished
 
   // Check that buttons are visible
-  QCOMPARE(continueRebaseButton->isVisible(), false);
-  QCOMPARE(abortRebaseButton->isVisible(), false);
+  QCOMPARE(!continueRebaseButton->isHidden(), false);
+  QCOMPARE(!abortRebaseButton->isHidden(), false);
 
   // Check call counters
   QCOMPARE(rebaseFinished, 0);
@@ -799,8 +799,8 @@ void TestRebase::commitDuringRebase() {
   auto *continueRebaseButton =
       detailview->findChild<QPushButton *>("ContinueRebase");
   QVERIFY(continueRebaseButton);
-  QCOMPARE(continueRebaseButton->isVisible(), false);
-  QCOMPARE(abortRebaseButton->isVisible(), false);
+  QCOMPARE(!continueRebaseButton->isHidden(), false);
+  QCOMPARE(!abortRebaseButton->isHidden(), false);
 
   int rebaseFinished = 0;
   int rebaseAboutToRebase = 0;
@@ -865,8 +865,8 @@ void TestRebase::commitDuringRebase() {
 
   // Check that buttons are visible
   QTest::qWait(100);
-  QCOMPARE(continueRebaseButton->isVisible(), true);
-  QCOMPARE(abortRebaseButton->isVisible(), true);
+  QCOMPARE(!continueRebaseButton->isHidden(), true);
+  QCOMPARE(!abortRebaseButton->isHidden(), true);
 
   // Resolve conflicts
   diff = mRepo.status(mRepo.index(), nullptr, false);
@@ -893,7 +893,7 @@ void TestRebase::commitDuringRebase() {
   // Do commit before going on
   // So the user can commit between the rebase to split up the changes
   bool force = true;
-  repoView->commit(force);
+  Test::commit(repoView, force);
 
   refreshTriggered = 0;
   rebaseConflict = 0;
@@ -916,8 +916,8 @@ void TestRebase::commitDuringRebase() {
   QTest::qWait(10); // Wait until refresh is finished
 
   // Check that buttons are visible
-  QCOMPARE(continueRebaseButton->isVisible(), false);
-  QCOMPARE(abortRebaseButton->isVisible(), false);
+  QCOMPARE(!continueRebaseButton->isHidden(), false);
+  QCOMPARE(!abortRebaseButton->isHidden(), false);
 
   // Check call counters
   QCOMPARE(rebaseFinished, 1);

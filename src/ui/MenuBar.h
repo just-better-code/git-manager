@@ -50,8 +50,7 @@ public:
   bool isMaximized();
 
   void registerActions(QWidget *parent) const;
-
-  static const QString donationUrlLiberapay;
+  QList<QPair<QString, QAction *>> toolbarCommands() const;
 
 private:
   QWidget *window() const;
@@ -88,16 +87,23 @@ private:
   // View
   QAction *mRefresh;
   QAction *mToggleLog;
-  QAction *mToggleView;
+  QAction *mToggleNavigation;
   QAction *mToggleMenuBar;
-  StateAction *mToggleMaximize;
+  QAction *mToggleMaximize;
+  QAction *mHideView;
+  QAction *mOutputWindow;
+  QAction *mAttachOutput;
 
   // Repository
   QAction *mConfigureRepository;
   QAction *mStageAll;
   QAction *mUnstageAll;
+  QAction *mIndexEditor;
   QAction *mCommit;
   QAction *mAmendCommit;
+  QAction *mUndoLastCommit;
+  QAction *mRecoverIndex;
+  QAction *mReset;
   QAction *mLfsUnlock;
   QAction *mLfsInitialize;
 
@@ -106,10 +112,14 @@ private:
   QAction *mFetch;
   QAction *mFetchAll;
   QAction *mFetchFrom;
+  QAction *mFetchMore;
+  QAction *mSetDepth;
   QAction *mPull;
   QAction *mPullFrom;
   QAction *mPush;
   QAction *mPushTo;
+  QAction *mSynchronize;
+  QList<QAction *> mSubtreeActions;
 
   // Branch
   QAction *mConfigureBranches;
@@ -119,6 +129,11 @@ private:
   QAction *mRenameBranch;
   QAction *mMerge;
   QAction *mRebase;
+  QAction *mInteractiveRebase;
+  QAction *mBisect;
+  QAction *mContinueRebase;
+  QAction *mStepRebase;
+  QList<QAction *> mHistoryActions;
   QAction *mSquash;
   QAction *mAbort;
 
@@ -132,6 +147,9 @@ private:
   QAction *mShowStashes;
   QAction *mStash;
   QAction *mStashPop;
+  QAction *mStashApply;
+  QAction *mStashSelection;
+  QAction *mStashRename;
 
   // History
   QAction *mPrev;
@@ -140,6 +158,11 @@ private:
   // Window
   QAction *mPrevTab;
   QAction *mNextTab;
+  QAction *mResetPerspective;
+  QAction *mFullScreen;
+  QAction *mFocusRepositories;
+  QList<QAction *> mPanelActions;
+  QList<QAction *> mFileFilterActions;
 
   static bool sDebugMenuVisible;
 };

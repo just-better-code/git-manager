@@ -9,6 +9,7 @@
 #include "ui/ExpandButton.h"
 #include "ui/ReferenceList.h"
 #include "ui/RepoView.h"
+#include "ui/BranchNameInput.h"
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialogButtonBox>
@@ -25,6 +26,7 @@ RenameBranchDialog::RenameBranchDialog(const git::Repository &repo,
   setAttribute(Qt::WA_DeleteOnClose);
 
   mName = new QLineEdit(branch.name(), this);
+  mName->setObjectName("RenameBranchName");
   mName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   mName->setMinimumWidth(QFontMetrics(mName->font()).averageCharWidth() * 40);
 
@@ -36,6 +38,7 @@ RenameBranchDialog::RenameBranchDialog(const git::Repository &repo,
   buttons->addButton(QDialogButtonBox::Cancel);
   QPushButton *rename =
       buttons->addButton(tr("Rename Branch"), QDialogButtonBox::AcceptRole);
+  rename->setObjectName("RenameBranch");
   rename->setEnabled(false);
   connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -45,7 +48,9 @@ RenameBranchDialog::RenameBranchDialog(const git::Repository &repo,
   layout->addWidget(buttons);
 
   // Update button when name text changes.
-  connect(mName, &QLineEdit::textChanged, [repo, rename](const QString &text) {
+  connect(mName, &QLineEdit::textChanged, this, [this, repo, rename] {
+    BranchNameInput::normalize(mName);
+    const auto text = mName->text();
     rename->setEnabled(git::Branch::isNameValid(text) &&
                        !repo.lookupBranch(text, GIT_BRANCH_LOCAL).isValid());
   });

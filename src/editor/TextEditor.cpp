@@ -60,7 +60,6 @@ QColor FromScintillaColour(Scintilla::Colour colour) {
 // Expand '$(key)' references against the theme's flat property map. Entries
 // may reference other entries (e.g. style.constant = '$(style.keyword)'), so
 // repeat until nothing changes, bounded to avoid a cycle looping forever.
-// NOTE: This is AI generated code
 QString expandThemeMacro(QString value, const QVariantMap &props) {
   static const QRegularExpression macro(R"(\$\(([^)]+)\))");
   for (int i = 0; i < 16; ++i) {
@@ -75,7 +74,6 @@ QString expandThemeMacro(QString value, const QVariantMap &props) {
 
 // Apply a SciTE/Scintillua-style spec string, e.g. "fore:#0000FF,bold", to a
 // numbered style.
-// NOTE: This is AI generated code
 void applyThemeStyleSpec(ScintillaEdit *editor, int style,
                          const QString &spec) {
   foreach (QString token, spec.split(',', Qt::SkipEmptyParts)) {
@@ -342,7 +340,6 @@ void TextEditor::applySettings() {
   updateGeometry();
 }
 
-// NOTE: This is AI generated code
 void TextEditor::applyLexerStyles() {
   // Scintillua no longer has static style numbers or a built-in theme
   // loader: the lexer assigns style numbers dynamically (including the

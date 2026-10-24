@@ -8,134 +8,144 @@
 //
 
 #include "MergeDialog.h"
-#include "conf/Settings.h"
-#include "git/Branch.h"
-#include "ui/ReferenceList.h"
-#include <QCheckBox>
+#include "git/Commit.h"
+#include "ui/CommitGraphPicker.h"
 #include <QDialogButtonBox>
-#include <QFormLayout>
+#include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QPushButton>
+#include <QToolButton>
 #include <QVBoxLayout>
-
-namespace {
-
-const ReferenceView::Kinds kRefKinds =
-    ReferenceView::InvalidRef | ReferenceView::LocalBranches |
-    ReferenceView::RemoteBranches | ReferenceView::Tags |
-    ReferenceView::ExcludeHead;
-
-} // namespace
 
 MergeDialog::MergeDialog(RepoView::MergeFlags flags,
                          const git::Repository &repo, QWidget *parent)
-    : QDialog(parent), mRepo(repo) {
+    : QDialog(parent), mRepo(repo), mFlags(flags) {
   setAttribute(Qt::WA_DeleteOnClose);
+  setObjectName("MergeTargetDialog");
+  const bool rebase = flags & RepoView::Rebase;
+  setWindowTitle(rebase ? tr("Rebase") : tr("Merge"));
+  resize(900, 620);
 
-  mRefs = new ReferenceList(repo, kRefKinds, this);
-  connect(mRefs, &ReferenceList::referenceSelected, this, &MergeDialog::update);
+  const auto head = repo.head();
+  if (head.isValid()) {
+    mHeadName = head.qualifiedName();
+    mHeadId = head.target().id().toString();
+  }
+  const auto branchName = head.isValid() ? head.name(false) : tr("unborn branch");
+  auto description = new QLabel(rebase
+      ? tr("Select the commit or branch onto which '%1' should be rebased.").arg(branchName)
+      : tr("Select the commit or branch to merge into '%1'.").arg(branchName), this);
+  description->setWordWrap(true);
+  mPicker = new CommitGraphPicker(repo, this);
+  connect(mPicker, &CommitGraphPicker::targetChanged, this, &MergeDialog::update);
+  mSelection = new QLabel(this);
+  mSelection->setObjectName("MergeTargetSummary");
+  mSelection->setWordWrap(true);
+  mSelection->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
-  auto noff = RepoView::Merge | RepoView::NoFastForward;
-  auto ffonly = RepoView::Merge | RepoView::FastForward;
-
-  mAction = new QComboBox(this);
-  mAction->addItem(tr("Merge"), RepoView::Merge);
-  mAction->addItem(tr("Rebase"), RepoView::Rebase);
-  mAction->addItem(tr("Squash"), RepoView::Squash);
-  mAction->addItem(tr("Merge (No Fast-forward)"), noff);
-  mAction->addItem(tr("Merge (Fast-forward Only)"), ffonly);
-  mAction->setCurrentIndex(mAction->findData(static_cast<int>(flags)));
-
-  QLabel *label = new QLabel(labelText(), this);
-
-  QCheckBox *noCommit = new QCheckBox(tr("No commit"), this);
-  noCommit->setChecked(!Settings::instance()
-                            ->value(Setting::Id::CommitMergeImmediately)
-                            .toBool());
-  connect(noCommit, &QCheckBox::toggled, [](bool checked) {
-    Settings::instance()->setValue(Setting::Id::CommitMergeImmediately,
-                                   !checked);
-  });
-
-  noCommit->setVisible(flags & RepoView::Merge);
-
-  auto signal = QOverload<int>::of(&QComboBox::currentIndexChanged);
-  connect(mAction, signal, [this, label, noCommit]() {
-    RepoView::MergeFlags flags = this->flags();
-    bool merge = (flags & RepoView::Merge);
-    bool ffonly = (flags & RepoView::FastForward);
-
-    label->setText(labelText());
-    mAccept->setText(buttonText());
-    noCommit->setVisible(merge && !ffonly);
-  });
-
-  QFormLayout *form = new QFormLayout;
-  form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-  form->addRow(label);
-  form->addRow(tr("Reference:"), mRefs);
-  form->addRow(tr("Action:"), mAction);
-  form->addRow(QString(), noCommit);
-
-  QDialogButtonBox *buttons = new QDialogButtonBox(this);
-  buttons->addButton(QDialogButtonBox::Cancel);
-  mAccept = buttons->addButton(buttonText(), QDialogButtonBox::AcceptRole);
-  connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+  auto buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+  const auto add = [&](const QString &text, const char *name, RepoView::MergeFlags action,
+                       const QString &tip) {
+    auto button = buttons->addButton(text, QDialogButtonBox::ActionRole);
+    button->setObjectName(name);
+    button->setToolTip(tip);
+    button->setAutoDefault(false);
+    connect(button, &QPushButton::clicked, this, [this, action] { choose(action); });
+    mAcceptButtons << button;
+    return button;
+  };
 
-  QVBoxLayout *layout = new QVBoxLayout(this);
-  layout->addLayout(form);
-  layout->addWidget(buttons);
+  QHBoxLayout *footer = nullptr;
+  if (rebase) {
+    auto button = add(tr("Rebase"), "RebaseOntoTarget", RepoView::Rebase,
+                     tr("Replay the current branch's commits on the selected target."));
+    button->setDefault(true);
+  } else {
+    auto create = add(tr("Create Merge-Commit"), "CreateMergeCommit",
+                     RepoView::MergeFlags(RepoView::Merge) | RepoView::NoFastForward,
+                     tr("Merge the selected target and create a merge commit, even when fast-forward is possible."));
+    add(tr("Merge to Working Tree"), "MergeToWorkingTree",
+        RepoView::MergeFlags(RepoView::Merge) | RepoView::NoFastForward | RepoView::NoCommit,
+        tr("Merge into Index and Working Tree without creating a commit. The merge remains pending."));
+    auto squash = add(tr("Squash-Merge"), "SquashMergeTarget", RepoView::Squash,
+        tr("Combine the target's changes in Index and Working Tree without merge history; commit them separately."));
+    (flags & RepoView::Squash ? squash : create)->setDefault(true);
 
+    auto more = new QToolButton(this);
+    more->setText(tr("More"));
+    more->setObjectName("MergeMoreModes");
+    more->setPopupMode(QToolButton::InstantPopup);
+    auto menu = new QMenu(more);
+    const auto addMode = [&](const QString &text, RepoView::MergeFlags action) {
+      auto item = menu->addAction(text);
+      connect(item, &QAction::triggered, this, [this, action] { choose(action); });
+      mMoreActions << item;
+    };
+    addMode(tr("Merge (Allow Fast-forward)"), RepoView::Merge);
+    addMode(tr("Fast-forward Only"), RepoView::MergeFlags(RepoView::Merge) | RepoView::FastForward);
+    more->setMenu(menu);
+    footer = new QHBoxLayout;
+    footer->addWidget(more);
+    footer->addWidget(buttons);
+  }
+  auto layout = new QVBoxLayout(this);
+  layout->addWidget(description);
+  layout->addWidget(mPicker, 1);
+  layout->addWidget(mSelection);
+  if (footer) layout->addLayout(footer);
+  else layout->addWidget(buttons);
   update();
 }
 
-git::Commit MergeDialog::target() const { return mRefs->target(); }
-
-git::Reference MergeDialog::reference() const {
-  return mRefs->currentReference();
+MergeDialog::~MergeDialog() {
+  for (auto child : findChildren<QObject *>())
+    disconnect(child, nullptr, this, nullptr);
 }
 
-RepoView::MergeFlags MergeDialog::flags() const {
-  int action = mAction->itemData(mAction->currentIndex()).toInt();
-  RepoView::MergeFlags flags = static_cast<RepoView::MergeFlags>(action);
-  if (!Settings::instance()
-           ->value(Setting::Id::CommitMergeImmediately)
-           .toBool())
-    flags |= RepoView::NoCommit;
-  return flags;
-}
+git::Commit MergeDialog::target() const { return mPicker->target(); }
+git::Reference MergeDialog::reference() const { return mPicker->reference(); }
+RepoView::MergeFlags MergeDialog::flags() const { return mFlags; }
 
 void MergeDialog::setCommit(const git::Commit &commit) {
-  mRefs->setCommit(commit);
+  mPicker->setCommit(commit);
   update();
 }
 
 void MergeDialog::setReference(const git::Reference &ref) {
-  mRefs->select(ref);
+  mPicker->setReference(ref);
   update();
 }
 
-void MergeDialog::update() { mAccept->setEnabled(mRefs->target().isValid()); }
-
-QString MergeDialog::labelText() const {
-  QString fmt;
-  if (flags() & RepoView::Merge)
-    fmt = tr("Choose a reference to merge into '%1'.");
-  else if (flags() & RepoView::Rebase)
-    fmt = tr("Choose a reference to rebase '%1' on.");
+void MergeDialog::update() {
+  const auto selected = target();
+  const auto head = mRepo.head();
+  const bool pending = mRepo.state() != GIT_REPOSITORY_STATE_NONE;
+  const bool local = head.isValid() && head.isLocalBranch();
+  const bool changed = (head.isValid() ? head.qualifiedName() : QString()) != mHeadName ||
+      (head.isValid() ? head.target().id().toString() : QString()) != mHeadId;
+  const bool same = selected.isValid() && head.isValid() && selected.id() == head.target().id();
+  const bool enabled = selected.isValid() && local && !pending && !same && !changed;
+  for (auto button : mAcceptButtons) button->setEnabled(enabled);
+  for (auto action : mMoreActions) action->setEnabled(enabled);
+  if (changed)
+    mSelection->setText(tr("The current branch or HEAD changed. Reopen this dialog before continuing."));
+  else if (pending)
+    mSelection->setText(tr("Finish or abort the pending Git operation before starting another merge or rebase."));
+  else if (!local)
+    mSelection->setText(tr("Check out a local branch before merging or rebasing."));
+  else if (same)
+    mSelection->setText(tr("Select a target other than the current HEAD."));
+  else if (selected.isValid())
+    mSelection->setText(tr("Target: %1 — %2").arg(selected.shortId(), selected.summary()));
   else
-    fmt = tr("Choose a reference to squash into '%1'.");
-
-  git::Reference head = mRepo.head();
-  Q_ASSERT(head.isValid());
-
-  return fmt.arg(head.name(false));
+    mSelection->setText(tr("Select a commit in the graph."));
 }
 
-QString MergeDialog::buttonText() const {
-  if (flags() & RepoView::Merge)
-    return tr("Merge");
-
-  return (flags() & RepoView::Rebase) ? tr("Rebase") : tr("Squash");
+void MergeDialog::choose(RepoView::MergeFlags flags) {
+  update();
+  if (mAcceptButtons.isEmpty() || !mAcceptButtons.first()->isEnabled()) return;
+  mFlags = flags;
+  accept();
 }

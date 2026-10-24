@@ -8,7 +8,6 @@
 //
 
 #include "TreeView.h"
-#include "ColumnView.h"
 #include "ProgressIndicator.h"
 #include "ViewDelegate.h"
 #include "TreeModel.h"
@@ -127,6 +126,7 @@ void TreeView::discard(const QModelIndex &index, const bool force) {
   auto m = qobject_cast<DiffTreeModel *>(p->sourceModel());
   assert(m);
   auto sIndex = p->mapToSource(index);
+  if (m->patchIndices(sIndex).isEmpty()) return;
   int patchIndex = sIndex.data(DiffTreeModel::Role::PatchIndexRole).toInt();
   QString name = sIndex.data(Qt::DisplayRole).toString();
 

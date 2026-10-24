@@ -15,6 +15,12 @@
 #include "dialogs/SettingsDialog.h"
 #include "git/Diff.h"
 #include "git/Index.h"
+#include "git/WorkingTreeFiles.h"
+#include "git/WorkingFileOperations.h"
+#include "log/LogEntry.h"
+#include <QFutureWatcher>
+#include <QtConcurrent>
+#include <algorithm>
 #include "git/Tree.h"
 #include "host/Repository.h"
 #include "tools/EditTool.h"
@@ -27,9 +33,135 @@
 #include <QFileDialog>
 #include <QDesktopServices>
 #include <QFileInfo>
+#include <QInputDialog>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QLabel>
+#include <QListWidget>
+#include <QLineEdit>
+#include <QVBoxLayout>
 #include <qfileinfo.h>
 
 namespace {
+
+using WorkingSnapshot = git::WorkingFileSnapshot;
+using WorkingResult = git::WorkingFileResult;
+struct PreparedWorkingFiles { QList<WorkingSnapshot> snapshots; QString error; };
+
+void workingFileError(RepoView *view, const QString &title, const QString &error) {
+  view->addLogEntry(FileContextMenu::tr("Working files"), title)->addEntry(LogEntry::Error, error);
+  auto message = new QMessageBox(QMessageBox::Warning, title, error, QMessageBox::Ok, view);
+  message->setAttribute(Qt::WA_DeleteOnClose);
+  message->setTextFormat(Qt::PlainText);
+  message->open();
+}
+
+void inspectWorkingFiles(QPointer<RepoView> view, const QStringList &paths, const QString &title,
+                         const std::function<void(const QList<WorkingSnapshot> &)> &ready) {
+  if (!view) return;
+  const auto root = view->repo().workdir().path();
+  auto watcher = new QFutureWatcher<PreparedWorkingFiles>(view);
+  QObject::connect(watcher, &QFutureWatcher<PreparedWorkingFiles>::finished, view, [view, watcher, title, ready] {
+    const auto prepared = watcher->result(); watcher->deleteLater();
+    if (!view) return;
+    if (!prepared.error.isEmpty()) { workingFileError(view, title, prepared.error); return; }
+    ready(prepared.snapshots);
+  });
+  watcher->setFuture(QtConcurrent::run([root, paths] {
+    PreparedWorkingFiles result;
+    for (const auto &path : paths) {
+      const auto inspected = git::WorkingFileOperations::inspect(root, path);
+      if (!inspected.ok()) { result.error = path + ": " + inspected.error; return result; }
+      result.snapshots << inspected.snapshot;
+    }
+    return result;
+  }));
+}
+
+void applyWorkingOperation(QPointer<RepoView> view, const QString &title, bool indexChanged,
+                            const std::function<WorkingResult()> &operation) {
+  if (!view) return;
+  QPointer<LogEntry> entry = view->addLogEntry(FileContextMenu::tr("Working files"), title);
+  entry->setBusy(true);
+  auto watcher = new QFutureWatcher<WorkingResult>(view);
+  QObject::connect(watcher, &QFutureWatcher<WorkingResult>::finished, view, [view, watcher, entry, title, indexChanged] {
+    const auto result = watcher->result(); watcher->deleteLater();
+    if (entry) entry->setBusy(false);
+    if (!view) return;
+    if (!result.ok()) {
+      auto description = result.failedPath.isEmpty() ? result.error : result.failedPath + ": " + result.error;
+      if (!result.changedPaths.isEmpty()) description += '\n' + FileContextMenu::tr("Successfully changed paths:\n%1").arg(result.changedPaths.join('\n'));
+      if (!result.recoveryPath.isEmpty()) description += '\n' + FileContextMenu::tr("The moved file remains at '%1'; its original index entry was kept. Review both paths before staging.").arg(result.recoveryPath);
+      workingFileError(view, title, description);
+    } else if (entry) entry->addEntry(FileContextMenu::tr("Completed. %n path(s) changed.", nullptr, result.changedPaths.size()));
+    if (!result.changedPaths.isEmpty()) {
+      if (indexChanged) emit view->repo().notifier()->indexChanged(result.changedPaths, false);
+      emit view->repo().notifier()->workdirChanged();
+      view->refresh(true);
+    }
+  });
+  watcher->setFuture(QtConcurrent::run(operation));
+}
+
+void promptMove(QPointer<RepoView> view, const QString &path) {
+  const auto title = FileContextMenu::tr("Move or Rename");
+  inspectWorkingFiles(view, {path}, title, [view, title](const QList<WorkingSnapshot> &snapshots) {
+    if (!view || snapshots.isEmpty()) return;
+    const auto snapshot = snapshots.first();
+    auto dialog = new QInputDialog(view);
+    dialog->setObjectName("MoveRenameDialog");
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(title);
+    dialog->setLabelText(snapshot.tracked
+        ? FileContextMenu::tr("New path relative to this repository:\nThe working file and its staged version move separately. Other staging is kept; existing targets are never overwritten.")
+        : FileContextMenu::tr("New path relative to this repository:\nThis untracked file will move without staging. Existing targets are never overwritten."));
+    dialog->setTextValue(snapshot.path);
+    if (auto input = dialog->findChild<QLineEdit *>()) input->setObjectName("MoveRenameTarget");
+    dialog->setOkButtonText(FileContextMenu::tr("Move"));
+    QObject::connect(dialog, &QInputDialog::textValueSelected, view, [view, title, snapshot](const QString &target) {
+      applyWorkingOperation(view, title, snapshot.tracked, [snapshot, target] { return git::WorkingFileOperations::move(snapshot, target); });
+    });
+    dialog->open();
+  });
+}
+
+void promptLineEndings(QPointer<RepoView> view, const QStringList &paths) {
+  const auto title = FileContextMenu::tr("Fix Line-Endings");
+  inspectWorkingFiles(view, paths, title, [view, title](const QList<WorkingSnapshot> &snapshots) {
+    if (!view || snapshots.isEmpty()) return;
+    for (const auto &s : snapshots) {
+      QByteArray converted; QString error;
+      if (!git::WorkingFileOperations::convertedLineEndings(s, git::WorkingFileOperations::LF, converted, error)) {
+        workingFileError(view, title, error); return;
+      }
+    }
+    auto dialog = new QDialog(view);
+    dialog->setObjectName("FixLineEndingsDialog");
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(title);
+    auto layout = new QVBoxLayout(dialog);
+    auto explanation = new QLabel(FileContextMenu::tr("Only working-file line endings will change. BOM, encoding, other content and the final-newline state are preserved. The index stays unchanged; stage these changes separately."), dialog);
+    explanation->setWordWrap(true); layout->addWidget(explanation);
+    auto files = new QListWidget(dialog);
+    for (const auto &s : snapshots) files->addItem(s.path);
+    files->setSelectionMode(QAbstractItemView::NoSelection); layout->addWidget(files);
+    auto ending = new QComboBox(dialog);
+    ending->setObjectName("LineEndingMode");
+    ending->addItem(FileContextMenu::tr("LF (Unix)"), int(git::WorkingFileOperations::LF));
+    ending->addItem(FileContextMenu::tr("CRLF (Windows)"), int(git::WorkingFileOperations::CRLF));
+    layout->addWidget(ending);
+    auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(FileContextMenu::tr("Convert Working Files"));
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    QObject::connect(dialog, &QDialog::accepted, view, [view, title, snapshots, ending] {
+      const auto mode = static_cast<git::WorkingFileOperations::LineEnding>(ending->currentData().toInt());
+      applyWorkingOperation(view, title, false, [snapshots, mode] { return git::WorkingFileOperations::fixLineEndings(snapshots, mode); });
+    });
+    dialog->resize(560, 300); dialog->open();
+  });
+}
 
 void warnRevisionNotFound(QWidget *parent, const QString &fragment,
                           const QString &file) {
@@ -93,82 +225,53 @@ FileContextMenu::FileContextMenu(RepoView *view, const QStringList &files,
   git::Diff diff = view->diff();
   git::Repository repo = view->repo();
 
-  if (!diff.isValid())
-    return;
-
-  // Create external tools.
-  QList<ExternalTool *> showTools;
-  QList<ExternalTool *> editTools;
-  QList<ExternalTool *> diffTools;
-  QList<ExternalTool *> diffToLocalTools;
-  QList<ExternalTool *> mergeTools;
-  for (const QString &file : files) {
-    // Convert to absolute path.
-    QString path = repo.workdir().filePath(file);
-
-    // Add show tool.
-    showTools.append(new ShowTool(path, this));
-
-    // Add edit tool.
-    editTools.append(new EditTool(path, this));
-
-    ExternalTool *tool = nullptr;
-    // Add diff to local
-    if ((tool = ExternalTool::create(file, diff, repo, true, this))) {
-      Q_ASSERT(tool->kind() == ExternalTool::Diff);
-      diffToLocalTools.append(tool);
-      connect(tool, &ExternalTool::error, [this](ExternalTool::Error error) {
-        if (error != ExternalTool::BashNotFound)
-          return;
-
-        QString title = tr("Bash Not Found");
-        QString text = tr("Bash was not found on your PATH.");
-        QMessageBox msg(QMessageBox::Warning, title, text, QMessageBox::Ok,
-                        this);
-        msg.setInformativeText(
-            tr("Bash is required to execute external tools."));
-        msg.exec();
-      });
+  if (view->commits().isEmpty() && !repo.isBare() && !files.isEmpty()) {
+    QPointer<RepoView> owner(view);
+    if (files.size() == 1) {
+      auto move = addAction(tr("Move or Rename…"), this, [owner, path = files.first()] { promptMove(owner, path); });
+      move->setObjectName("file.moveRename");
     }
-
-    // Add diff or merge tool.
-    if ((tool = ExternalTool::create(file, diff, repo, false, this))) {
-      switch (tool->kind()) {
-        case ExternalTool::Diff:
-          diffTools.append(tool);
-          break;
-
-        case ExternalTool::Merge:
-          mergeTools.append(tool);
-          break;
-
-        case ExternalTool::Show: // fall through
-        case ExternalTool::Edit:
-          Q_ASSERT(false);
-          break;
-      }
-
-      connect(tool, &ExternalTool::error, [this](ExternalTool::Error error) {
-        if (error != ExternalTool::BashNotFound)
-          return;
-
-        QString title = tr("Bash Not Found");
-        QString text = tr("Bash was not found on your PATH.");
-        QMessageBox msg(QMessageBox::Warning, title, text, QMessageBox::Ok,
-                        this);
-        msg.setInformativeText(
-            tr("Bash is required to execute external tools."));
-        msg.exec();
-      });
-    }
+    auto endings = addAction(tr("Fix Line-Endings…"), this, [owner, files] { promptLineEndings(owner, files); });
+    endings->setObjectName("file.fixLineEndings");
   }
 
-  // Add external tool actions.
+  if (view->commits().isEmpty() && files.size() == 1 && !repo.isBare() &&
+      !QFileInfo(repo.workdir().filePath(files.first())).isDir()) {
+    auto editor = addAction(tr("Index Editor…"), this, [view, path = files.first()] {
+      view->openIndexEditor(path);
+    });
+    editor->setObjectName("file.indexEditor");
+  }
+
+  if (view->commits().isEmpty()) addIndexFlagsActions(files);
+  const bool supplemental = std::any_of(files.begin(), files.end(), [&diff](const auto &file) {
+    if (!diff.isValid()) return true;
+    if (diff.indexOf(file) >= 0) return false;
+    for (int i = 0; i < diff.count(); ++i)
+      if (diff.name(i).startsWith(file + "/")) return false;
+    return true;
+  });
+  if (supplemental) {
+    if (files.size() == 1) {
+      const QString path = repo.workdir().filePath(files.first());
+      auto open = addAction(tr("Open File"), this, [path] {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+      });
+      open->setEnabled(QFileInfo::exists(path));
+      addAction(tr("Copy Relative Path"), this, [files] { QApplication::clipboard()->setText(files.first()); });
+    }
+    return;
+  }
+  if (!diff.isValid()) return;
+
+  QList<ExternalTool *> showTools, editTools;
+  for (const QString &file : files) {
+    const auto path = repo.workdir().filePath(file);
+    showTools.append(new ShowTool(path, this));
+    editTools.append(new EditTool(path, this));
+  }
   addExternalToolsAction(showTools);
   addExternalToolsAction(editTools);
-  addExternalToolsAction(diffTools);
-  mDoubleClickAction = addExternalToolsAction(diffToLocalTools);
-  addExternalToolsAction(mergeTools);
 
   if (!isEmpty())
     addSeparator();
@@ -268,10 +371,12 @@ void FileContextMenu::handleUncommittedChanges(const git::Index &index,
     QAction *stage = addAction(tr("Stage"), [index, files] {
       git::Index(index).setStaged(files, true);
     });
+    stage->setObjectName("file.stage");
 
     QAction *unstage = addAction(tr("Unstage"), [index, files] {
       git::Index(index).setStaged(files, false);
     });
+    unstage->setObjectName("file.unstage");
 
     int staged = 0;
     int unstaged = 0;
@@ -374,6 +479,7 @@ void FileContextMenu::handleUncommittedChanges(const git::Index &index,
         dialog->open();
       });
   discard->setEnabled(!modified.isEmpty() || submodules.count());
+  discard->setObjectName("file.discard");
 
   QAction *remove = addAction(tr("Remove Untracked Files"),
                               [view, untracked] { view->clean(untracked); });
@@ -406,7 +512,6 @@ void FileContextMenu::handleCommits(const QList<git::Commit> &commits,
   // Checkout
   QAction *checkout = addAction(tr("Checkout"), [view, files] {
     view->checkout(view->commits().first(), files);
-    view->setViewMode(RepoView::DoubleTree);
   });
 
   // Checkout to ...
@@ -428,7 +533,6 @@ void FileContextMenu::handleCommits(const QList<git::Commit> &commits,
             if (!exportFile(view, folder, file))
               view->error(saveFile, "save file", file, tr("Invalid Blob"));
           }
-          view->setViewMode(RepoView::DoubleTree);
         }
         return true;
       });
@@ -546,13 +650,6 @@ FileContextMenu::addExternalToolsAction(const QList<ExternalTool *> &tools) {
           kind = tr("edit");
           break;
 
-        case ExternalTool::Diff:
-          kind = tr("diff");
-          break;
-
-        case ExternalTool::Merge:
-          kind = tr("merge");
-          break;
       }
 
       QString title = tr("External Tool Not Found");
@@ -570,4 +667,43 @@ FileContextMenu::addExternalToolsAction(const QList<ExternalTool *> &tools) {
     }
   }
   return action->isEnabled() ? action : nullptr;
+}
+
+void FileContextMenu::addIndexFlagsActions(const QStringList &files) {
+  auto repo = mView->repo();
+  bool tracked = !files.isEmpty(), assumed = true, skipped = true;
+  for (const auto &file : files) {
+    tracked &= repo.index().isTracked(file);
+    assumed &= repo.index().assumeUnchanged(file);
+    skipped &= repo.index().skipWorktree(file);
+  }
+  auto menu = addMenu(tr("Index Flags"));
+  menu->menuAction()->setObjectName("file.indexFlags");
+  const auto addFlag = [this, menu, files, tracked](const QString &text, const QString &id,
+                                                  git::WorkingTreeFiles::Flag flag, bool checked) {
+    auto action = menu->addAction(text);
+    action->setObjectName(id);
+    action->setCheckable(true);
+    action->setChecked(checked);
+    action->setEnabled(tracked);
+    auto view = mView;
+    connect(action, &QAction::triggered, view, [view, files, flag](bool enabled) {
+      const auto workdir = view->repo().workdir().path();
+      auto watcher = new QFutureWatcher<QString>(view);
+      connect(watcher, &QFutureWatcherBase::finished, view, [view, watcher] {
+        const auto error = watcher->result();
+        watcher->deleteLater();
+        view->refresh();
+        if (!error.isEmpty()) QMessageBox::warning(view, tr("Unable to Change Index Flags"), error);
+      });
+      watcher->setFuture(QtConcurrent::run([workdir, files, flag, enabled] {
+        return git::WorkingTreeFiles::setFlag(workdir, files, flag, enabled);
+      }));
+    });
+    return action;
+  };
+  addFlag(tr("Assume Unchanged"), "file.assumeUnchanged", git::WorkingTreeFiles::AssumeUnchanged, assumed)
+      ->setToolTip(tr("Tell Git to assume the tracked working file matches the index. Clear this flag to detect edits again."));
+  addFlag(tr("Skip Worktree"), "file.skipWorktree", git::WorkingTreeFiles::SkipWorktree, skipped)
+      ->setToolTip(tr("Set Git's skip-worktree index bit. The file may be absent from the working tree; this does not change its staged content."));
 }

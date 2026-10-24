@@ -2,6 +2,7 @@ add_library(
   git
   AnnotatedCommit.cpp
   Blame.cpp
+  BisectWorkflow.cpp
   Blob.cpp
   Branch.cpp
   Command.cpp
@@ -10,22 +11,34 @@ add_library(
   Diff.cpp
   Filter.cpp
   FilterList.cpp
+  GitFlow.cpp
+  GitFlowContext.cpp
   Hunk.cpp
   Id.cpp
   Index.cpp
+  IndexEditorState.cpp
+  InteractiveRebase.cpp
   Object.cpp
   Patch.cpp
   Rebase.cpp
+  ResetWorkflow.cpp
   Reference.cpp
   Remote.cpp
   Repository.cpp
   Result.cpp
   RevWalk.cpp
+  SelectiveStash.cpp
   Signature.cpp
   Submodule.cpp
+  SubtreeDiscovery.cpp
+  SubtreeWorkflow.cpp
   Tag.cpp
   TagRef.cpp
-  Tree.cpp)
+  Tree.cpp
+  UndoLastCommit.cpp
+  UndoIndexRecovery.cpp
+  WorkingFileOperations.cpp
+  WorkingTreeFiles.cpp)
 
 if(USE_SYSTEM_LIBGIT2)
   target_link_libraries(git ${LIBGIT2_LIBRARIES} gittyupUtil Qt6::Core
@@ -38,3 +51,4 @@ else()
 endif()
 
 set_target_properties(git PROPERTIES AUTOMOC ON)
+target_include_directories(git PRIVATE ${LIBSSH2_INCLUDE_DIRS})
