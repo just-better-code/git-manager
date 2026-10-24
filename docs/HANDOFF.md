@@ -4,7 +4,11 @@
 
 Після доставки R11 проведено вузький аудит чинного Git Flow. Припущення про ігнорування Advanced message відкинуто: поля вже синхронізовані. Фактично відтворено, що видиме Create merge commit із configured FF робить fast-forward, отже не створює коміту й не використовує введене повідомлення. UI Strategy default тепер передає `--no-ff` для Merge. Explicit Advanced FF choices та backend Configured semantics не змінені.
 
-FlowFinishOptions **13 pass**: реальні UI radio Merge/Squash × main/Advanced повідомлення, фактичні commit message/parents/tree, explicit FF choices та recovery. Full/Light toolbar primary **4 pass**. Логи `/tmp/git-manager-r12-{finish,primary}.log`, без skips; повний upstream CTest не повторювався. Нових функцій не додано. Пакет revision 12 готується; останній доставлений поки R11 нижче. Загальна ціль 0.3 не завершена, особисте схвалення ще потрібне.
+FlowFinishOptions **13 pass**: реальні UI radio Merge/Squash × main/Advanced повідомлення, фактичні commit message/parents/tree, explicit FF choices та recovery. Full/Light toolbar primary **4 pass**. Логи `/tmp/git-manager-r12-{finish,primary}.log`, без skips; повний upstream CTest не повторювався. Нових функцій не додано.
+
+Code commit **`ec554c9a`**, після configure з актуальним build hash зібрано й доставлено **`build/packages/git-manager_0.2.0~alpha.1-12_amd64.deb`**, Ubuntu 26.04 amd64. Верифікація: launcher/runtime/licenses, engine 2.1.0, реальний запуск 4 секунди, apt simulation **10→12** (на хості досі встановлено R10). SHA256 `d32c8e3101ba827251ba0d5f74478734d1ac4d767cf6bd28030414a8779dae84`; логи `/tmp/git-manager-r12-{configure,package,package-verified}.log`. Пакет надано одразу після перевірки; push не було. Для особистого огляду використовувати R12 замість R11.
+
+Запитано відгук користувача про поточний етап (Flow/Discard/toolbar/Files filters). Загальна ціль **0.3 active**, не завершена й не схвалена. Другорядних сценаріїв до огляду цього набору не починати.
 
 ## R11 — зауваження користувача перед наступним білдом
 

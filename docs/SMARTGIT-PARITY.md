@@ -33,6 +33,8 @@ Discover виключений за прямою вказівкою корист�
 
 Це перелік незавершеної роботи, а не заява про досягнення повного паритету.
 
+**Revision 12, B045**: Finish → Create merge commit за Strategy default завжди створює merge-коміт (`--no-ff`) та використовує переглянуте повідомлення; explicit Advanced FF choices збережені. Actual Merge/Squash UI messages/parents/tree та finish options — 13 pass, Full/Light primary — 4; code `ec554c9a`. `.deb` перевірений реальним запуском і apt simulation 10→12, доставлений для огляду.
+
 **Revision 11, пріоритет B036–B044**: видимі Start/Integrate/Finish на Git Flow, окремі компактні форми за новими референсами, explicit Fetch із захищеним fast-forward parent та remote cleanup після Finish; Discard на toolbar; ПКМ dropdown і standalone commands; inline Files filters; стабільний розмір загальних Options; власний About. Plugins та External Diff/Merge прибрані, whitespace/line-length checks вбудовані. Детальні результати та статус пакета — у [HANDOFF](HANDOFF.md). Повна ціль 0.3 та особисте схвалення залишаються відкритими.
 
 `67dcbe1c`, Ubuntu `0.2.0~alpha.1-11`: перевірено реальний запуск пакета, engine та apt simulation 10→11. Доставлено для огляду користувачем. Цільові перевірки — Flow UI 11 + заключний Full/Light 4, core 9, sequential recovery 6, Discard 4, ToolbarMenus 6, Settings 9, native checks 5, Workspace 6, icons 4; без skips, повний CTest не повторювався.

@@ -273,7 +273,7 @@
 
 - Початкове припущення про ігнорування Advanced message не підтвердилось: поля синхронізовані. Temp-repo UI перевірка відтворила справжню причину: Create merge commit із Configured FF робить fast-forward і лишає старе повідомлення feature-коміту. Обидва Merge rows відмовили, обидва Squash rows пройшли (`/tmp/git-manager-finish-audit.log`).
 - Виправлення: Strategy default для видимої Merge-стратегії передає no-ff, explicit Advanced FF choices зберігаються. Backend Configured semantics без UI не змінені. Перевірити реальні повідомлення й кількість parents для Merge/Squash через видимі radio, потім оновити пакет.
-- Результат: FlowFinishOptions **13 pass**, включно з чотирма actual UI Merge/Squash × main/Advanced messages і exact parent count; Full/Light primary roundtrip **4 pass**, без skips. Логи `/tmp/git-manager-r12-{finish,primary}.log`. Виправлено; пакет revision 12 готується.
+- Результат: FlowFinishOptions **13 pass**, включно з чотирма actual UI Merge/Squash × main/Advanced messages і exact parent count; Full/Light primary roundtrip **4 pass**, без skips. Логи `/tmp/git-manager-r12-{finish,primary}.log`. Виправлено в `ec554c9a`; перевірений запуском пакет **revision 12** передано користувачеві.
 
 ### B036 — Простий контекстний Git Flow
 
