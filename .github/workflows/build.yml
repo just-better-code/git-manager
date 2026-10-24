@@ -88,16 +88,15 @@ jobs:
           bash scripts/dev.sh package
           package="build/packages/git-manager_$(cat build/release/DebianVersion.txt)_$(dpkg --print-architecture).deb"
           bash scripts/dev.sh verify-package "$package"
-          sha256sum "$package" > "$package.sha256"
+          package_name=${package##*/}
+          (cd build/packages && sha256sum "$package_name" > "$package_name.sha256")
+          cp build/release/Version.txt build/packages/Version.txt
 
       - name: Upload verified Ubuntu package
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: git-manager-ubuntu-26.04-amd64-${{ github.sha }}
-          path: |
-            build/packages/*.deb
-            build/packages/*.deb.sha256
-            build/release/Version.txt
+          path: build/packages/
           if-no-files-found: error
           retention-days: 30
 
