@@ -4,9 +4,13 @@
 
 Користувач схвалив реалізацію й переніс залишок беклогу до наступних цілей. Остання умова до закриття — справний GitHub workflow. Фінальна версія **0.9.0**, попередня 0.3 відкликана. Нових функцій із беклогу не починати.
 
-Upstream workflow використовував master/Gittyup tags, старі binary names/artifacts, recursive submodules, сторонні Flatpak/Pages/release jobs і не готував наш engine. Замінено на Linux CI для push/PR/manual, read-only token, direct submodules, system dependencies, pinned git-flow-next, app+core tests, перевірений `.deb` artifact та reports/screenshots. Automatic publishing вилучено. Actionlint пройшов; справжній GitHub run і фінальний пакет ще очікуються.
+Upstream workflow використовував master/Gittyup tags, старі binary names/artifacts, recursive submodules, сторонні Flatpak/Pages/release jobs і не готував наш engine. Замінено на Linux CI для push/PR/manual, read-only token, direct submodules, system dependencies, pinned git-flow-next, app+core tests, перевірений `.deb` artifact та reports/screenshots. Automatic publishing вилучено. Actionlint пройшов. Фактичні GitHub checks і артефакт пакета доступні на [сторінці workflow](https://github.com/just-better-code/git-manager/actions/workflows/build.yml).
 
-GitHub CLI налаштований користувачем у keyring; перевірений vendor binary — `build/tools/ci-validation/gh_2.103.2_linux_amd64/bin/gh`. Доступ до private repo та SSH підтверджені. Старий run `40067657349` cancelled із Flatpak/Formatting failure; новий workflow перевіряється push поточної feature-гілки. Не зливати main й не створювати release/tag автоматично.
+GitHub CLI налаштований користувачем у keyring; перевірений vendor binary — `build/tools/ci-validation/gh_2.103.2_linux_amd64/bin/gh`. Доступ до private repo та SSH підтверджені. Нові checks використовують поточну feature-гілку й наявний [PR #1](https://github.com/just-better-code/git-manager/pull/1). Main не зливався, нові releases/tags не створювались.
+
+Локальна збірка 0.9.0 успішна. У CI selection дев'ять suites пройшли з першого прогону; GitFlowRemoteStart мав застаріле очікування відкритого Fetch і після actual Advanced click — **7 pass**. Git/state assertions збережені. Чотири Workspace slots — **6 pass**, нуль skips. Логи `/tmp/git-manager-final-ci-{build-retry,tests,workspace}.log` і `/tmp/git-manager-ci-start-test.log`. Пошкоджений після перерваної збірки generated crypt_openssl.c.o перевидалений і перебудований; source/dependency logic не змінена.
+
+За прямим дорученням користувача README переглянула Luna; застарілий Alpha/status/tab опис та повтори прибрані, походження/MIT/Codex/Lucide/Feather збережені. Видалено 21 старий локальний upstream tag; remote tag namespace був порожнім. OID-перелік збережено в ignored `build/verification/retired-upstream-tags.txt`.
 
 ## R12 — Finish: Create merge commit
 
