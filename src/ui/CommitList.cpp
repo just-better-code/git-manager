@@ -62,6 +62,8 @@ struct PublicationSnapshot {
   QSet<git::Id> localOnly;
   QSet<git::Id> upstreamOnly;
   QMap<QByteArray, git::Id> refs;
+  QByteArray activeBranch;
+  QByteArray upstreamBranch;
   QByteArray shallowKey;
   QString commonDir;
   bool valid = false;
@@ -93,50 +95,91 @@ PublicationSnapshot publicationSnapshot(const QString &gitDir,
   const auto lookup = activeReference.startsWith("refs/heads/")
       ? git_reference_lookup(&rawLocal, repo.get(), activeReference.toUtf8().constData())
       : git_repository_head(&rawLocal, repo.get());
-  if (lookup < 0) return result;
+  if (lookup < 0 && lookup != GIT_EUNBORNBRANCH && lookup != GIT_ENOTFOUND) return result;
   std::unique_ptr<git_reference, decltype(&git_reference_free)> local(rawLocal, git_reference_free);
-  if (!git_reference_is_branch(local.get()) || !git_reference_target(local.get())) return result;
   git_reference *rawUpstream = nullptr;
-  const auto upstreamStatus = git_branch_upstream(&rawUpstream, local.get());
+  const auto upstreamStatus = local && git_reference_is_branch(local.get())
+      ? git_branch_upstream(&rawUpstream, local.get()) : GIT_ENOTFOUND;
   std::unique_ptr<git_reference, decltype(&git_reference_free)> upstream(rawUpstream, git_reference_free);
-  result.refs.insert(git_reference_name(local.get()), git::Id(*git_reference_target(local.get())));
-  if (upstreamStatus == GIT_ENOTFOUND) {
-    result.valid = true; result.evaluated = true; return result;
+  if (upstreamStatus < 0 && upstreamStatus != GIT_ENOTFOUND) return result;
+  if (local && git_reference_target(local.get())) {
+    result.activeBranch = git_reference_name(local.get());
+    result.refs.insert("HEAD", git::Id(*git_reference_target(local.get())));
   }
-  if (upstreamStatus < 0 || !git_reference_target(upstream.get())) return result;
-  result.refs.insert(git_reference_name(upstream.get()), git::Id(*git_reference_target(upstream.get())));
-  if (previous.evaluated && previous.refs == result.refs && previous.shallowKey == result.shallowKey) return previous;
-  result.evaluated = true;
+  if (upstream) {
+    if (!git_reference_target(upstream.get())) return result;
+    result.upstreamBranch = git_reference_name(upstream.get());
+    result.refs.insert(result.upstreamBranch, git::Id(*git_reference_target(upstream.get())));
+  }
   QElapsedTimer elapsed;
   elapsed.start();
-  const auto difference = [&](git_reference *start, git_reference *hide, QSet<git::Id> &set) {
+  const auto stopped = [&] {
+    return (canceled && *canceled) || elapsed.elapsed() > 250;
+  };
+  git_reference_iterator *rawIterator = nullptr;
+  if (git_reference_iterator_new(&rawIterator, repo.get()) < 0) return result;
+  std::unique_ptr<git_reference_iterator, decltype(&git_reference_iterator_free)> iterator(rawIterator, git_reference_iterator_free);
+  QList<git_oid> locals, remotes;
+  git_reference *rawRef = nullptr;
+  int refStatus;
+  while ((refStatus = git_reference_next(&rawRef, iterator.get())) == 0) {
+    std::unique_ptr<git_reference, decltype(&git_reference_free)> ref(rawRef, git_reference_free);
+    if (stopped() || result.refs.size() >= 50000) return result;
+    if (!git_reference_is_branch(ref.get()) && !git_reference_is_remote(ref.get())) continue;
+    git_reference *rawResolved = nullptr;
+    if (git_reference_resolve(&rawResolved, ref.get()) < 0) return result;
+    std::unique_ptr<git_reference, decltype(&git_reference_free)> resolved(rawResolved, git_reference_free);
+    const auto target = git_reference_target(resolved.get());
+    if (!target) return result;
+    const git::Id id(*target);
+    result.refs.insert(git_reference_name(ref.get()), id);
+    (git_reference_is_branch(ref.get()) ? locals : remotes).append(*target);
+  }
+  if (refStatus != GIT_ITEROVER) return result;
+  if (previous.valid && previous.evaluated && previous.refs == result.refs && previous.activeBranch == result.activeBranch &&
+      previous.upstreamBranch == result.upstreamBranch && previous.shallowKey == result.shallowKey) return previous;
+  result.evaluated = true;
+  int visited = 0;
+  const auto difference = [&](const QList<git_oid> &starts, const QList<git_oid> &hides, QSet<git::Id> &set) {
+    if (starts.isEmpty()) return true;
     git_revwalk *rawWalk = nullptr;
     if (git_revwalk_new(&rawWalk, repo.get()) < 0) return false;
     std::unique_ptr<git_revwalk, decltype(&git_revwalk_free)> walk(rawWalk, git_revwalk_free);
-    if (git_revwalk_push(walk.get(), git_reference_target(start)) < 0 ||
-        git_revwalk_hide(walk.get(), git_reference_target(hide)) < 0) return false;
+    for (const auto &id : starts)
+      if (stopped() || git_revwalk_push(walk.get(), &id) < 0) return false;
+    for (const auto &id : hides)
+      if (stopped() || git_revwalk_hide(walk.get(), &id) < 0) return false;
     git_oid oid;
     int status;
     while ((status = git_revwalk_next(&oid, walk.get())) == 0) {
-      if ((canceled && *canceled) || result.localOnly.size() + result.upstreamOnly.size() >= 50000 || elapsed.elapsed() > 250)
+      if (stopped() || ++visited > 50000)
         return false;
       set.insert(git::Id(oid));
     }
     return status == GIT_ITEROVER;
   };
-  if (!difference(local.get(), upstream.get(), result.localOnly) ||
-      !difference(upstream.get(), local.get(), result.upstreamOnly)) {
+  const bool hasPair = local && upstream && git_reference_target(local.get());
+  const QList<git_oid> active = hasPair ? QList<git_oid>{*git_reference_target(local.get())} : QList<git_oid>{};
+  const QList<git_oid> tracked = hasPair ? QList<git_oid>{*git_reference_target(upstream.get())} : QList<git_oid>{};
+  // Global unpublished work also includes branches without an upstream. The
+  // active pair remains authoritative even when unrelated refs contain it.
+  if (!difference(locals, remotes, result.localOnly) ||
+      !difference(active, tracked, result.localOnly) ||
+      !difference(tracked, active, result.upstreamOnly)) {
     result.localOnly.clear(); result.upstreamOnly.clear(); return result;
   }
+  // A local upstream (remote=".") can also be globally unpublished. Keep
+  // active incoming distinguishable rather than coloring that overlap orange.
+  result.localOnly.subtract(result.upstreamOnly);
   result.valid = true;
   return result;
 }
 
 QString publicationDescription(const QVariant &localOnly, const QVariant &upstreamOnly) {
   if (!localOnly.isValid()) return QObject::tr("Publication state unavailable.");
-  if (localOnly.toBool()) return QObject::tr("Outgoing commit — reachable from the active local branch but not its cached upstream. Fetch updates remote information.");
-  if (upstreamOnly.toBool()) return QObject::tr("Incoming commit — reachable from the cached upstream but not the active local branch. Fetch updates remote information.");
-  return QObject::tr("Shared or outside the active branch/upstream difference. Remote information is based on the last fetch.");
+  if (localOnly.toBool()) return QObject::tr("Local/outgoing commit — reachable from a local branch but no cached remote branch, or from the active local branch but not its cached upstream. Branches without an upstream are included. Fetch updates remote information.");
+  if (upstreamOnly.toBool()) return QObject::tr("Incoming commit — reachable from the configured upstream but not the active local branch, even if another local branch contains it. Incoming takes precedence over local/unpublished coloring. Remote information is based on the last fetch.");
+  return QObject::tr("No local/outgoing or active incoming difference detected. This does not prove publication when no upstream is configured. Remote information is based on the last fetch.");
 }
 
 const QString kPathspecFmt = "pathspec:%1";

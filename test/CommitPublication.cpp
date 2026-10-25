@@ -51,6 +51,65 @@ class TestCommitPublication : public QObject {
     if (!directory.isEmpty()) widget->grab().save(QDir(directory).filePath(name));
   }
 private slots:
+  void unpublishedBranchesWithoutUpstreamAndOutsideActivePair() {
+    Test::ScratchRepository scratch;
+    const git::Repository repo = scratch;
+    QFile file(repo.workdir().filePath("sample.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly)); file.write("base\n"); file.close();
+    git(repo, {"add", "sample.txt"});
+    git(repo, {"-c", "commit.gpgsign=false", "commit", "-m", "Base"});
+    git(repo, {"branch", "-M", "main"});
+    const auto base = QString::fromUtf8(git(repo, {"rev-parse", "HEAD"}));
+    const auto tree = QString::fromUtf8(git(repo, {"rev-parse", "HEAD^{tree}"}));
+    const auto active = QString::fromUtf8(git(repo, {"commit-tree", tree, "-p", base, "-m", "Active unpublished"}));
+    const auto other = QString::fromUtf8(git(repo, {"commit-tree", tree, "-p", base, "-m", "Other unpublished"}));
+    git(repo, {"update-ref", "refs/heads/main", active});
+    git(repo, {"update-ref", "refs/heads/feature/other", other});
+    git(repo, {"remote", "add", "origin", repo.workdir().filePath("offline.git")});
+    git(repo, {"update-ref", "refs/remotes/origin/main", base});
+    // Neither local branch has an upstream. Cached remote reachability still
+    // distinguishes unpublished local commits from the shared base.
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1500, 900); window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    const auto close = qScopeGuard([&] { if (window) window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); });
+    auto view = window->currentView(); Test::refresh(view, false);
+    auto commits = view->findChild<CommitList *>(); QVERIFY(commits);
+    QTRY_VERIFY(!commits->isLoading()); drain(commits->model());
+    verifyPublication(find(commits->model(), active), true);
+    verifyPublication(find(commits->model(), other), true);
+    verifyPublication(find(commits->model(), base), false);
+    QCOMPARE(dot(find(commits->model(), other)), QColor(226, 137, 55));
+    screenshot(window, "publication-without-upstream.png");
+    // Adding an active pair must retain unpublished work outside that pair.
+    git(repo, {"config", "branch.main.remote", "origin"});
+    git(repo, {"config", "branch.main.merge", "refs/heads/main"});
+    Test::refresh(view, false);
+    QTRY_VERIFY(!commits->isLoading()); drain(commits->model());
+    verifyPublication(find(commits->model(), other), true);
+    // A new unrelated cached remote tip invalidates the global classification.
+    git(repo, {"update-ref", "refs/remotes/origin/other", other});
+    Test::refresh(view, false);
+    QTRY_VERIFY(!commits->isLoading()); drain(commits->model());
+    verifyPublication(find(commits->model(), other), false);
+    verifyPublication(find(commits->model(), active), true);
+    git(repo, {"update-ref", "-d", "refs/remotes/origin/other"});
+    Test::refresh(view, false);
+    QTRY_VERIFY(!commits->isLoading()); drain(commits->model());
+    verifyPublication(find(commits->model(), other), true);
+    // Reconfigure the upstream without moving any refs. Incoming remains green
+    // even for a local upstream also eligible for unpublished orange.
+    git(repo, {"config", "branch.main.remote", "."});
+    git(repo, {"config", "branch.main.merge", "refs/heads/feature/other"});
+    Test::refresh(view, false);
+    QTRY_VERIFY(!commits->isLoading()); drain(commits->model());
+    const auto incoming = find(commits->model(), other);
+    verifyPublication(incoming, false);
+    QVERIFY(incoming.data(CommitList::UpstreamOnlyRole).toBool());
+    QCOMPARE(dot(incoming), QColor(57, 158, 92));
+    QCOMPARE(git(repo, {"rev-parse", "HEAD"}), active.toUtf8());
+    QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), QByteArray("base\n"));
+  }
   void deepeningWithoutRefMovesInvalidatesPublicationCache() {
     Test::ScratchRepository sourceScratch, targetScratch;
     const git::Repository source = sourceScratch;
