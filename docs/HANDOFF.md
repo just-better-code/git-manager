@@ -1,5 +1,9 @@
 # Хендоф — 2026-10-25
 
+## 0.9.3 — B069–B072
+
+Передано `build/packages/git-manager_0.9.3_amd64.deb`: без package revision, повернуто global unpublished orange разом з active outgoing/incoming, Force Compare для large diff зі збереженням renderer, Options без horizontal scroll і з vertical лише за потреби, новий оригінальний PNG app icon. CommitPublication **9 pass**, SettingsDialog **10**, цільовий Workspace **9**, SideBySideDiff **13**, без skips; screenshots переглянуті. Виявлений teardown crash Force Compare виправлено до доставки. Package verifier перевірив actual launch/engine/libs/launcher, точні bytes іконки та apt upgrade simulation зі встановленого 0.9.2. SHA-256 `8669fd8fbd4ea09ad3b2fd74c77e2a5d9892c7591ee9e6ddafdc71d1472b0c46`; логи `/tmp/git-manager-0.9.3-{reviewed-logic,reviewed-workspace,reviewed-side,verify}.log`. Пакет надано перед оновленням документації за прямим пріоритетом користувача. Особиста перевірка користувачем ще очікується.
+
 ## 0.9.2 — щоденні Git-сценарії та нові шаблони
 
 За прямим уточненням користувача поточна версія **0.9.2**. Пакет `build/packages/git-manager_0.9.2-1_amd64.deb` передано для особистої перевірки. Перевірено реальний запуск, launcher, runtime libraries, git-flow-next 2.1.0 та apt upgrade simulation зі встановленого 0.9.0. SHA-256: `263f7276466c5b0c408b854e4a35e2a849e5b5aba292d62cd896c2025dae0d16`; журнал `/tmp/git-manager-0.9.2-package-verify.log`.

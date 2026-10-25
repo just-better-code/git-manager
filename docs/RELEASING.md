@@ -8,8 +8,10 @@ immutable artifact ID in the same workflow run; it does not rebuild the package
 or download another run's latest artifact.
 
 `Version.txt` must match the checked-out CMake project version `X.Y.Z`. This app
-version defines the tag `vX.Y.Z`. The `.deb` can have the same version or a valid
-Debian revision, for example `0.9.0-2` for app version `0.9.0`. Its filename,
+version defines the tag `vX.Y.Z`. New `.deb` packages use that same version without
+a separate numeric Debian revision; increment the app's patch version for the
+next delivery. The helper still recognizes historical package revisions for
+retries of their original artifacts. The package's filename,
 Package, Version and Architecture metadata must agree. The artifact must contain
 exactly one amd64 `.deb`, its matching `.sha256` file and `Version.txt`.
 

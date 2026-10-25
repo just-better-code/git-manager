@@ -1,12 +1,31 @@
 # Вхідні репорти
 
+## B072 — Нова іконка застосунку
+
+- Користувач надав PNG «Yellow branch on app icon» та призначив його новою іконкою застосунку. Medium-виконавця запущено одразу для підключення оригінального PNG у Qt window/app icon та Linux launcher/package; command/toolbar icons не змінювати.
+- Це скасовує попередній Lucide git-fork лише для app icon. Не переносити Downloads path у код; зберегти наданий PNG як repository asset, desktop використовує масштабування іконки. Передана 0.9.2 не перебудовується; входить до 0.9.3.
+- Результат: оригінальний PNG у `rsrc/git-manager.png`, Qt app/window/About та desktop launcher; встановлюється в стандартний hicolor slot. Package verifier звірив bytes з оригінальним asset і desktop Icon. Доставлено у 0.9.3, command icons збережені.
+
+## B071 — Options: без горизонтального скролу, вертикальний за потреби
+
+- Репорт користувача 2026-10-25: на сторінках Options одночасно видно горизонтальний і вертикальний scrollbars. Горизонтального не має бути ніколи; вертикальний — лише коли вміст не вміщується по висоті.
+- Medium-виконавця запущено одразу. Перевірити outer scroll areas та вкладені елементи всіх сторінок; прибрати horizontal scrolling без обрізання доступних налаштувань, дозволити layout/labels адаптуватися до ширини. Не міняти scrollbar policy всього застосунку.
+- Результат: кожна сторінка має власний scroll area, horizontal AlwaysOff, vertical AsNeeded; довгі labels переносяться, hidden pages не визначають overflow поточної. SettingsDialog suite пройшов, включно з all-pages geometry та short/tall cases; screenshot переглянутий. Доставлено у 0.9.3.
+
+## B070 — Повернути кольорове розрізнення неопублікованих локальних комітів
+
+- Репорт користувача після 0.9.2: зникла кольорова диференціація локальних комітів. За прямою вказівкою виконавця запущено одразу, паралельно з B069; наступний пакет — 0.9.3 без окремої package revision.
+- Причина підтверджена в `CommitList::publicationSnapshot`: реалізація B050/B064 звузила orange до active HEAD/configured upstream. За відсутнього upstream GIT_ENOTFOUND одразу давав valid, але порожні набори; інші local branches не враховувалися. Таке звуження втратило попередню ознаку global unpublished.
+- Виправлення: orange — об'єднання global local-heads-minus-cached-remotes і active outgoing; green — active upstream-minus-local, із пріоритетом incoming при локальному upstream. Ref labels лишаються на actual tips. Cache враховує всі relevant refs/HEAD/upstream/shallow, невдалий розрахунок не кешується як успішний. Paint не обходить історію.
+- Результат: CommitPublication suite пройшов; no-upstream/other-local branch, remote-ref та config-only invalidation перевірені, новий screenshot показує orange поза active pair. Невдалий snapshot повторюється при refresh; GraphReaderLifetime збережений. Доставлено у 0.9.3.
+
 ## B069 — Великий файл: зберігати панель порівняння та Force Compare
 
 - Вимога користувача 2026-10-25, референс `.reference/Screenshot_20261025_141953.png`: якщо файл завеликий для автоматичного diff, **не прибирати й не ламати порівняння**. Зберегти панель змін, поточні сторони/режим і контекст HEAD/Index/Working; у області вмісту показати зрозуміле пояснення й інформацію про файл та явну кнопку **Force Compare**.
 - Текстовий опис референсу: `Changes of … — HEAD vs. Index`, дві області side-by-side, зверху Force Compare та перемикачі Unified/Side by Side/Compact/Ignore WS. Справа замість diff наведено причину binary detection (invalid character із позицією), File length і SHA hash. Зображення доводить цей вигляд для binary-файла; вимога застосувати такий підхід до великих файлів — пряма вказівка користувача, а не висновок про розмір файла зі screenshot.
 - Перевірка коду: `DoubleTreeWidget::loadEditorContent` при untracked >1 MiB автоматично переводить Side by Side в Unified; binary/image також переводяться в Unified. `FileWidget` має окреме повідомлення LargeDiffNotice та Load Diff для untracked >1 MiB або tracked diff >10 000 changed lines. Отже, чинний fallback/notice не відповідає вимозі зберегти вибране порівняння з Force Compare. Це перевірка коду, не runtime-відтворення нового репорту.
 - Force Compare має явно запускати порівняння вибраного файла попри автоматичний size/line limit, зі збереженням вибраних сторін та актуальності snapshot; не знімати backend-захист binary Stage/Unstage. Великі файли не читати й не хешувати синхронно в GUI до явної дії; пояснення має розрізняти size limit і binary detection.
-- Статус: записано для наступного етапу після перевірки переданої 0.9.2. Код застосунку й пакет за цим репортом не змінювалися.
+- Результат: requested Side by Side/Unified збережений, placeholder пояснює limit, явні async Force Compare/Cancel; generation/HEAD/index/Working guards відкидають stale result. Примусовий перегляд явно read-only, звичайні canonical block дії збережені. Цільовий Workspace **9 pass**, SideBySideDiff **13 pass**, без skips; Main/History screenshots переглянуті. Виявлений teardown crash усунуто QPointer та cancellation без UI у destructor. Доставлено у 0.9.3; 0.9.2 не перебудовували.
 
 Поточна збірка за уточненням користувача 2026-10-25 має версію **0.9.2**. Попередня підготовча назва 0.9.0-2 відкликана; історичні поставки 0.9.0 не перейменовуються.
 
