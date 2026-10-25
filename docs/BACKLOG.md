@@ -2,6 +2,8 @@
 
 Поточна збірка за уточненням користувача 2026-10-25 має версію **0.9.2**. Попередня підготовча назва 0.9.0-2 відкликана; історичні поставки 0.9.0 не перейменовуються.
 
+Пакет `build/packages/git-manager_0.9.2-1_amd64.deb` передано користувачеві 2026-10-25. Фактичні runtime/launcher/engine/dependencies та apt upgrade simulation 0.9.0 → 0.9.2-1 пройшли (`/tmp/git-manager-0.9.2-package-verify.log`), SHA-256 `263f7276466c5b0c408b854e4a35e2a849e5b5aba292d62cd896c2025dae0d16`. До нього включені реалізовані B046–B064, B066–B068 та Split GC recovery B032; попередні «пакет готується» нижче описують час запису. B065 реалізований, але очікує remote CI й доказу main publication. Subtree Reset відкладено; увесь напрям subtree має найнижчий пріоритет. Особисте схвалення пакета ще очікується.
+
 ## B068 — Готові приклади шаблонів commit message
 
 - Вимога користувача 2026-10-25: додати кілька нормальних стандартних commit templates, щоб було зрозуміло, як вони працюють; більше двох допустимо, якщо приклади корисні.
@@ -223,6 +225,7 @@
 
 ## B026 — Native interactive rebase
 
+- Чинний статус: native rebase реалізований; подальші Author/Split/quick actions завершені в B029/R10. Нижче збережений результат початкового етапу, його «відкриті» пункти більше не є окремою чергою.
 - Branch / контекст коміту → Rebase Interactively From: повний вибраний діапазон oldest→HEAD, Pick/Reword/Edit/Squash/Fixup/Drop і перестановка. Root підтримується явно; merges flatten лише з підтвердженням, відомі published commits — з окремим підтвердженням. Не обрізати план мовчки.
 - Native Git sequencer лишається джерелом стану. Reopen, Continue/Skip/Abort, staging конфліктів і Amend Paused Commit працюють через native Git, без автоматичного Push і без старого libgit2 rebase dispatcher. Користувацьке повідомлення — дані, а не виконуваний shell.
 - Захист ignored bytes і shallow ancestry обов'язковий. Окремий Author editor, Split commit та quick shortcuts залишаються наступною роботою.
@@ -238,6 +241,7 @@
 
 ## B028 — Subtree Add/Pull/Split/Push
 
+- Чинний статус: core operations та навігація/integration з B030 реалізовані. Subtree Reset явно відкладений користувачем; увесь напрям має найнижчий пріоритет. Історичні відкриті пункти нижче не відновлюють цю роботу.
 - Remote → Subtree: native Add/Pull у явну relative folder, optional new remote/local subtree branch, full/squash; Split із annotation/rejoin, fast-forward local branch; explicit no-force Push split commit до вибраної remote branch.
 - Зберігати working/index поза дозволеною операцією, перевіряти snapshot повторно після confirmation, залишати native merge conflict для звичайного resolution/Abort. Discovery existing native trailers виконується асинхронно.
 - Окрема subtree navigation category, root graph markers і точна SmartGit Reset semantics лишаються відкритими; не підміняти їх довільним destructive reset.
@@ -246,6 +250,7 @@
 
 ## B029 — Edit Author, Split Commit і швидкі дії історії
 
+- Чинний статус: Author/Split і reviewed Step реалізовані в R9/R10; старе обмеження Step початкового етапу усунено продовженням R10 нижче. Довготривалий Split після GC захищений B032.
 - Продовження B026 за [первинним описом SmartGit](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Branch/Rebase-Interactive): author вибраного історичного коміту; Modify із можливістю Step; Split із початковими змінами в Index, послідовними частинами й попередженням про відсутні частини перед фінальним Continue.
 - Швидкі Modify/Split/Edit Message/Edit Author/Squash Selected мають заповнювати той самий перевірюваний native plan, без запису Git до Rebase. Старий squash-merge позначити однозначно, не плутати з об'єднанням комітів історії.
 - Split має підтримати root без синтетичного зайвого коміту, reopen/Abort, збереження не пов'язаних bytes та явні Continue Anyway / Put Changes Into Index. Перевірки — тільки temp repositories.

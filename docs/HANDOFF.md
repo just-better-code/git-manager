@@ -1,4 +1,14 @@
-# Хендоф — 2026-10-24
+# Хендоф — 2026-10-25
+
+## 0.9.2 — щоденні Git-сценарії та нові шаблони
+
+За прямим уточненням користувача поточна версія **0.9.2**. Пакет `build/packages/git-manager_0.9.2-1_amd64.deb` передано для особистої перевірки. Перевірено реальний запуск, launcher, runtime libraries, git-flow-next 2.1.0 та apt upgrade simulation зі встановленого 0.9.0. SHA-256: `263f7276466c5b0c408b854e4a35e2a849e5b5aba292d62cd896c2025dae0d16`; журнал `/tmp/git-manager-0.9.2-package-verify.log`.
+
+Готові сценарії: selected-file Commit із відокремленим стороннім staging, standalone Amend, багатофайловий Discard, blocked Checkout із Commit/Stash/Cancel, окремий Conflict Solver за double-click, видимі Abort/Continue, terminal dialog close, fetched feature upstream перед Flow parent, описовий non-fast-forward, upstream deletion review, orange outgoing/green incoming, HEAD-bound workspace, widths/State словами й centered chevrons. Generate Message має reviewed diff, endpoint/model, Cancel/preview/explicit Apply та stale guards. Templates → Examples містить 9 явних прикладів без зміни власного default.
+
+Локальні цільові перевірки пройшли після інтеграційних виправлень: CommitWorkflow **19**, CommitPublication **8**, BranchTracking **11**, ClipboardActions **6**, DiscardSelection **18**, OperationErrors **14**, ConflictSolver **13**, FilePresentation **4**, commitMessageTemplate **9**, SplitCheckpointGc **10**, InteractiveRebase **32**; Flow та інші suites — у BACKLOG/DEVELOPMENT. Вісім Workspace сценаріїв перевірено з повтором двох screenshot slots після створення вихідної директорії; screenshots Main/History переглянуті. Повний upstream CTest не повторювався.
+
+Code head `ae6f2c5a` запушений у `feature/smart-actions`. [GitHub Actions 40191241756](https://github.com/just-better-code/git-manager/actions/runs/40191241756) запущений: release contract job пройшов, Ubuntu build/test/package ще виконується на момент запису. B065 release/tag workflow готовий, але реальна main publication ще не доведена. Main не зливався. Ціль активна до особистого схвалення пакета; Subtree Reset відкладено, весь напрям subtree має найнижчий пріоритет. Нижче — історія попередніх поставок.
 
 ## Фіналізація 0.9.0 — схвалення користувача та CI
 
