@@ -415,21 +415,21 @@
 - Перевірка коду: ПКМ Rename у `ReferenceView::contextMenuEvent()` відкриває `configureSettings(ConfigDialog::Branches)` і `editBranch(ref.name())`, а не спеціальний `RenameBranchDialog`. Для поточної гілки дія явно вимкнена через `rename->setEnabled(!ref.isHead())` — підтверджена причина недоступності Rename на current local branch.
 - Верхнє Branch → Rename Branch має інший шлях `RepoView::promptToRenameBranch()` → `RenameBranchDialog` → `git::Branch::rename()` → `git_branch_move`. У спеціальному діалозі результат rename і помилка backend ігноруються, тоді як accepted закриває діалог; можлива мовчазна відмова. Для непоточної гілки точний failure користувача ще не відтворено.
 - Очікування: робоче перейменування локальної гілки без переходу в загальні налаштування, включно з поточною гілкою там, де Git дозволяє; однакова поведінка ПКМ і меню Branch, видимі помилки без передчасного закриття, актуальне дерево й tracking після успіху. Перевірити на тимчасових fixtures current/noncurrent branch, duplicate/invalid name та гілку, зайняту іншим worktree.
-- Статус: відкрите завдання на виправлення; різні маршрути, заборону current branch і відсутність обробки помилки підтверджено по коду.
+- Результат реалізації 2026-10-25: ПКМ відкриває спеціальний RenameBranchDialog також для current branch; stale source й backend failure показуються inline без закриття, повторення після зняття lock працює. Таблиця дозволяє current rename і повертає failure замість удаваного успіху. BranchNaming **9 pass**, 0 failed/skipped (`/tmp/git-manager-backlog-rename.txt`), включно з actual ПКМ current branch, current rename зі збереженням HEAD/tree/upstream та locked-source retry. Пакет із виправленням ще готується.
 
 ### B061 — Контекстний Ctrl+C для гілок і комітів
 
 - Вимога користувача 2026-10-25: **Ctrl+C на гілці копіює ім'я гілки; Ctrl+C на коміті копіює ID коміту**.
 - Перевірка коду: глобальна команда Edit/Copy у `MenuBar` маршрутизується до текстових редакторів і LogView; `updateCutCopyPaste()` не враховує ReferenceView/CommitList. У цих views окремого Copy shortcut/clipboard handler не знайдено. Тому наявний Ctrl+C не покриває потрібні об'єкти.
 - Очікування: за фокусом у дереві гілок копіювати ім'я вибраної гілки, за фокусом у журналі — повний hash вибраного коміту. Не копіювати декоративні позначки, ahead/behind counters чи tooltip; Working Tree row без коміту не має повертати чужий ID. Зберегти стандартне копіювання виділеного тексту в редакторах. Узгодити Copy Commit ID з B060.
-- Статус: відкрите завдання на реалізацію; поточна маршрутизація Copy перевірена по коду.
+- Результат реалізації 2026-10-25: Edit/Copy підтримує ReferenceView і CommitList. Постійне дерево більше не перенаправляє focus у filter (popup refs зберігає focus proxy), щоб Ctrl+C після вибору branch копіював саме name. ClipboardActions **4 pass**, 0 failed/skipped (`/tmp/git-manager-backlog-clipboard.txt`): справжні Ctrl+C branch/commit і ПКМ message/full hash. Пакет ще готується.
 
 ### B060 — Копіювання commit message та commit ID з журналу
 
 - Вимога користувача 2026-10-25: у журналі додати можливість копіювати **повідомлення коміту** та **ID коміту**.
 - Перевірка коду: `CommitList::contextMenuEvent()` отримує конкретний commit під курсором, але меню не має Copy Message/Copy Commit ID і не звертається до clipboard. У `DetailView` окремо вже є Copy для ID; це не забезпечує потрібну дію безпосередньо в журналі.
 - Очікування: окремі пункти **Copy Commit Message** (повний текст, включно з body) та **Copy Commit ID** (повний hash) у ПКМ коміту в журналі; копіювати дані саме цільового коміту, незалежно від поточного HEAD. Доступність в обох перспективах; для Working Tree row без commit не показувати активні commit-copy дії.
-- Статус: відкрите завдання на реалізацію; відсутність команд у меню журналу підтверджена по коду.
+- Результат реалізації 2026-10-25: Copy Commit Message і Copy Commit ID у ПКМ журналу копіюють повний message/body та повний hash саме коміту під курсором. ClipboardActions **4 pass** разом із B061, без skips; Working Tree row лишається без commit-copy actions. Пакет ще готується.
 
 ### B059 — Не працює Discard
 

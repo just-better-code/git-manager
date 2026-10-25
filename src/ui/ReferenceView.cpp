@@ -222,7 +222,7 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
   }
 
   // Keep focus on the field.
-  setFocusProxy(field);
+  if (popup) setFocusProxy(field);
 
   // Update model last.
   static_cast<ReferenceModel *>(mSource)->update();
@@ -391,12 +391,9 @@ void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
 
   if (ref.isLocalBranch()) {
     QAction *rename = menu.addAction(tr("Rename"), [this, ref] {
-      RepoView *view = RepoView::parentView(this);
-      ConfigDialog *dialog = view->configureSettings(ConfigDialog::Branches);
-      dialog->editBranch(ref.name());
+      RepoView::parentView(this)->promptToRenameBranch(git::Branch(ref));
     });
-
-    rename->setEnabled(!ref.isHead());
+    rename->setObjectName("branch.rename");
   }
 
   if (ref.isTag() || ref.isLocalBranch()) {

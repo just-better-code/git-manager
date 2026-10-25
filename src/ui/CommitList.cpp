@@ -34,6 +34,7 @@
 #include "ui/HotkeyManager.h"
 #include <QAbstractListModel>
 #include <QApplication>
+#include <QClipboard>
 #include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
@@ -1934,6 +1935,15 @@ void CommitList::contextMenuEvent(QContextMenuEvent *event) {
 
   QMenu menu;
   menu.setToolTipsVisible(true);
+  auto copyId = menu.addAction(tr("Copy Commit ID"), this, [commit] {
+    QApplication::clipboard()->setText(commit.id().toString());
+  });
+  copyId->setObjectName("commit.copyId");
+  auto copyMessage = menu.addAction(tr("Copy Commit Message"), this, [commit] {
+    QApplication::clipboard()->setText(commit.message());
+  });
+  copyMessage->setObjectName("commit.copyMessage");
+  menu.addSeparator();
 
   // stash
   git::Reference ref = static_cast<CommitModel *>(mModel)->reference();
