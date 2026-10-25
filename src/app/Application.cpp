@@ -254,7 +254,8 @@ Application::Application(int &argc, char **argv, bool haltOnParseError)
   defaultFilter = SetUnhandledExceptionFilter(&exceptionFilter);
 
 #elif defined(Q_OS_LINUX)
-  setWindowIcon(QIcon(":/git-manager.png"));
+  setWindowIcon(QIcon::fromTheme(QStringLiteral(GITTYUP_IDENTIFIER ".app"),
+                                QIcon(":/git-manager.png")));
 #endif
 
   // Set path to emoji description file.

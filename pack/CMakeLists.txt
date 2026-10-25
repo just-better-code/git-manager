@@ -229,7 +229,7 @@ if(UNIX AND NOT APPLE)
     FILES ${RSRC_DIR}/git-manager.png
     DESTINATION share/icons/hicolor/512x512/apps
     COMPONENT ${GITTYUP_NAME}
-    RENAME ${GITTYUP_IDENTIFIER}.png)
+    RENAME ${GITTYUP_IDENTIFIER}.app.png)
 endif()
 
 # Sign bundle on macOS.

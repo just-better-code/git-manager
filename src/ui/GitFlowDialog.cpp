@@ -55,7 +55,6 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
     : QDialog(view), mView(view), mFlow(view->repo().workdir().path(), this) {
   setObjectName("GitFlowDialog");
   setWindowTitle(tr("Git Flow"));
-  setWindowIcon(Icons::flow("start"));
   setWindowModality(Qt::WindowModal);
   setAttribute(Qt::WA_DeleteOnClose);
   setMinimumWidth(520);
@@ -545,7 +544,6 @@ void GitFlowDialog::updatePresentation() {
     setWindowTitle(operation == "track" ? tr("Track %1").arg(label) : tr("Publish %1").arg(label));
     mHeading->setText(windowTitle()); mSummary->setText(branch); mRun->setText(operation == "track" ? tr("Track") : tr("Publish"));
   }
-  setWindowIcon(Icons::flow(operation));
   mInitialize->hide();
 }
 

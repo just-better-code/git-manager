@@ -34,7 +34,7 @@ def verify(package):
         application = root / "usr/bin/git-manager"
         engine = root / "usr/libexec/git-manager/git-flow"
         desktop = root / "usr/share/applications/io.github.justbettercode.GitManager.desktop"
-        icon = root / "usr/share/icons/hicolor/512x512/apps/io.github.justbettercode.GitManager.png"
+        icon = root / "usr/share/icons/hicolor/512x512/apps/io.github.justbettercode.GitManager.app.png"
         for path in (application, engine, desktop,
                      icon,
                      root / "usr/share/doc/git-manager/copyright",
@@ -44,7 +44,7 @@ def verify(package):
                 raise RuntimeError(f"Missing package file: {path.relative_to(root)}")
         if icon.read_bytes() != (project / "rsrc/git-manager.png").read_bytes():
             raise RuntimeError("Packaged application icon differs from the supplied original")
-        if not re.search(r"^Icon=io\.github\.justbettercode\.GitManager$", desktop.read_text(), re.MULTILINE):
+        if not re.search(r"^Icon=io\.github\.justbettercode\.GitManager\.app$", desktop.read_text(), re.MULTILINE):
             raise RuntimeError("Desktop launcher does not reference the application icon")
         manifests = list(root.rglob("supported-languages.txt"))
         if len(manifests) != 1:
