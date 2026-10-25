@@ -136,6 +136,7 @@ SubtreeDialog::SubtreeDialog(const git::Repository &repo, git::SubtreeWorkflow::
         error->setAttribute(Qt::WA_DeleteOnClose); error->open();
       }
       if (mIntegration) emit integrationFinished(result.ok(), result.pending);
+      if (result.ok() && !result.pending) { accept(); return; }
       updateControls(); return;
     }
     if (!result.ok()) { mStatus->setText(result.error); updateControls(); return; }

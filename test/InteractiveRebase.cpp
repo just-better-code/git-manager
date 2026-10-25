@@ -134,7 +134,13 @@ private slots:
     result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue, "First piece");
     QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.splitActive && result.state.splitMissing);
     QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD"}), QByteArray("First piece"));
-    QVERIFY(git(dir.path(), {"for-each-ref", "--format=%(refname)", "refs/git-manager/"}).isEmpty());
+    checkpoint = QJsonDocument::fromJson(read(gitdir, "git-manager/interactive-rebase/split")).object();
+    const auto anchor = checkpoint.value("anchor").toString();
+    QVERIFY(anchor.startsWith("refs/git-manager/rebase-split-trees/"));
+    QVERIFY(anchor.contains('/' + checkpoint.value("owner").toString() + '/'));
+    QVERIFY(anchor.endsWith('/' + checkpoint.value("source").toString()));
+    QCOMPARE(git(dir.path(), {"rev-parse", "--verify", anchor}), checkpoint.value("tree").toString().toLatin1());
+    QVERIFY(git(dir.path(), {"for-each-ref", "--format=%(refname)", "refs/git-manager/rebase-split-" + checkpoint.value("owner").toString()}).isEmpty());
     current = git::InteractiveRebase::status(dir.path());
     const auto firstPiece = git(dir.path(), {"rev-parse", "HEAD"});
     result = git::InteractiveRebase::resume(current.state, git::InteractiveRebase::Continue);
@@ -497,7 +503,7 @@ private slots:
     QVERIFY(!git::InteractiveRebase::isActive(dir.path()));
     QCOMPARE(git(dir.path(), {"log", "--reverse", "--format=%s"}), QByteArray("Root\nOne amended\nTwo"));
     QCOMPARE(read(dir.path(), "one"), QByteArray("one amended\n")); QCOMPARE(read(dir.path(), "two"), QByteArray("two\n"));
-    dialog->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QTRY_VERIFY(dialog.isNull());
   }
   void conflictResume_data() {
     QTest::addColumn<int>("operation");

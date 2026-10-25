@@ -23,6 +23,7 @@ class TreeView : public QTreeView {
 
 public:
   TreeView(QWidget *parent = nullptr, const QString &name = QString());
+  ~TreeView() override;
 
   void discard(const QModelIndex &index, const bool force = false);
   void discard(DiffTreeModel *model, const QModelIndex &index);
@@ -87,6 +88,12 @@ protected:
   void paintEvent(QPaintEvent *event) override;
 
 private:
+  void restoreFileColumns();
+  void saveFileColumns();
+  QString mHeaderKey;
+  bool mRestoringHeader = false;
+  bool mHeaderDirty = false;
+  QTimer mHeaderSaveTimer;
   /*!
    * \brief setCollapseCount
    * Used to set the collapse count and emit a signal with the new count.

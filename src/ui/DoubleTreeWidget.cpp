@@ -9,6 +9,7 @@
 
 #include "ContextMenuButton.h"
 #include "DoubleTreeWidget.h"
+#include "ConflictSolverDialog.h"
 #include "BlameEditor.h"
 #include "DiffTreeModel.h"
 #include "FileContextMenu.h"
@@ -458,6 +459,22 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
           &DoubleTreeWidget::filesSelected);
   connect(unstagedFiles, &TreeView::collapseCountChanged, this,
           &DoubleTreeWidget::collapseCountChanged);
+
+  for (auto tree : {stagedFiles, unstagedFiles}) {
+    connect(tree, &QTreeView::doubleClicked, this, [this, tree, repo](const QModelIndex &index) {
+      if (!mDiffTreeModel->isWorkingTree()) return;
+      auto proxy = static_cast<TreeProxy *>(tree->model());
+      auto source = proxy->mapToSource(index.siblingAtColumn(0));
+      auto node = static_cast<Node *>(source.internalPointer());
+      if (!node || node->patchIndex() < 0 || !mDiff.patch(node->patchIndex()).isConflicted()) return;
+      auto dialog = new ConflictSolverDialog(repo, node->path(true), window());
+      dialog->setAttribute(Qt::WA_DeleteOnClose);
+      connect(dialog, &ConflictSolverDialog::resolved, this, [this] {
+        if (auto view = RepoView::parentView(this)) view->refresh();
+      });
+      dialog->open();
+    });
+  }
 
   connect(collapseButtonStagedFiles, &StatePushButton::clicked, this,
           &DoubleTreeWidget::toggleCollapseStagedFiles);
@@ -965,7 +982,7 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
       auto repo = RepoView::parentView(this)->repo();
       if (patch.isConflicted()) {
         actualView = Diff;
-        notice = tr("Conflict resolution — Unified view");
+        notice = tr("Conflict — double-click the file to open Conflict Solver");
       } else if (repo.lookupSubmodule(name).isValid()) {
         actualView = Diff;
         notice = tr("Submodule changes — Unified view");

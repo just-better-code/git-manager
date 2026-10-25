@@ -350,6 +350,17 @@ GitFlow::Recovery GitFlow::recovery() const {
     QFile saved(gitPath("git-manager/flow-recovery.json"));
     if (saved.open(QIODevice::ReadOnly)) {
       const auto object = QJsonDocument::fromJson(saved.readAll()).object();
+      if (object.value("upstreamPending").toBool()) {
+        state.action = "update"; state.topic = object.value("topic").toString();
+        state.branch = object.value("branch").toString(); state.parent = object.value("parent").toString();
+        const auto prefix = topicPrefix(state.topic);
+        state.name = state.branch.mid(prefix.size()); state.currentStep = "upstream_merge";
+        state.source = object.value("upstream").toString(); state.target = state.branch; state.strategy = "merge";
+        state.active = !prefix.isEmpty() && state.branch.startsWith(prefix) && !state.name.isEmpty();
+        state.savedOptions = state.active;
+        if (!state.active) state.error = tr("The saved upstream integration does not match the Git Flow configuration.");
+        return state;
+      }
       if (object.value("cleanupPending").toBool()) {
         state.action = "finish"; state.topic = object.value("topic").toString();
         state.branch = object.value("branch").toString(); state.parent = object.value("parent").toString();
@@ -493,6 +504,9 @@ bool GitFlow::saveRecoveryOptions(const QStringList &args) {
       {"mergeMessage", text("--merge-message")}, {"updateMessage", text("--update-message")},
       {"keepWorktree", args.contains("--keep-worktree")}, {"skipHooks", args.contains("--no-verify")}};
   object.insert("deleteRemote", args.contains("--git-manager-delete-remote"));
+  QJsonArray operation;
+  for (const auto &arg : args) if (arg != "--git-manager-fetch") operation.append(arg);
+  object.insert("remainingArguments", operation);
   return writeRecoveryOptions(object);
 }
 
@@ -577,7 +591,7 @@ bool GitFlow::run(const QStringList &arguments, const QString &initialRemote) {
   env.insert("GIT_TERMINAL_PROMPT", "0");
   env.insert("GIT_EDITOR", "true");
   env.insert("GIT_MERGE_AUTOEDIT", "no");
-  if (mEngineArguments.removeAll("--git-manager-update-merge")) {
+  if (mEngineArguments.contains("--git-manager-update-merge")) {
     bool valid = false;
     int count = env.value("GIT_CONFIG_COUNT", "0").toInt(&valid);
     if (!valid || count < 0 || count > 1000) { mLock.reset(); return false; }
@@ -595,6 +609,32 @@ bool GitFlow::run(const QStringList &arguments, const QString &initialRemote) {
         complete(writeRecoveryOptions(mSavedOptions));
       } else startRemoteCleanup();
     });
+  } else if (state.currentStep == "upstream_merge") {
+    QTimer::singleShot(0, this, [this] {
+      const auto branch = mSavedOptions.value("branch").toString();
+      if (currentBranch() != branch) {
+        emit output(tr("Return to %1 before continuing or aborting this integration.\n").arg(branch)); complete(false); return;
+      }
+      const bool merging = QFile::exists(gitPath("MERGE_HEAD"));
+      if (merging) {
+        bool valid = false;
+        const auto mergeHead = readGit({"rev-parse", "--verify", "MERGE_HEAD"}, &valid);
+        if (!valid || mergeHead != mSavedOptions.value("upstreamOid").toString()) {
+          emit output(tr("The active merge does not match this integration's fetched upstream. No recovery action was performed.\n")); complete(false); return;
+        }
+      }
+      if (mAborting) {
+        if (merging) { mPhase = UpstreamMerge; startProcess("git", {"merge", "--abort"}); }
+        else { mSavedOptions.insert("upstreamPending", false); complete(writeRecoveryOptions(mSavedOptions)); }
+      } else if (merging) {
+        mPhase = UpstreamMerge; startProcess("git", {"-c", "core.editor=true", "commit", "--no-edit"});
+      } else {
+        bool ok = false;
+        readGit({"merge-base", "--is-ancestor", mSavedOptions.value("upstreamOid").toString(), "HEAD"}, &ok);
+        if (!ok) { emit output(tr("The fetched upstream is not included in HEAD. Restore or merge it before continuing.\n")); complete(false); return; }
+        finishUpstreamMerge();
+      }
+    });
   } else if (fetch && !state.active) {
     mPhase = Fetch; startProcess("git", {"fetch", "--", mSavedOptions.value("remote").toString()});
   } else if (mDeleteRemote && !state.active) startRemoteProbe();
@@ -609,6 +649,7 @@ void GitFlow::startProcess(const QString &program, const QStringList &arguments)
 }
 
 void GitFlow::startEngine() {
+  mEngineArguments.removeAll("--git-manager-update-merge");
   mPhase = Engine; startProcess(executable(), mEngineArguments);
 }
 
@@ -625,6 +666,17 @@ bool GitFlow::prepareParentFetch() {
   mFetchHead = readGit({"rev-parse", "--verify", "HEAD"}, &ok) + '\n' + currentBranch();
   if (!ok) return fail(tr("Cannot read the current feature branch before fetching."));
   const auto remote = mSavedOptions.value("remote").toString();
+  mFetchBranch = currentBranch();
+  mFetchUpstream.clear();
+  mFetchBranchRemote = readGit({"config", "--get", "branch." + mFetchBranch + ".remote"});
+  mFetchBranchMerge = readGit({"config", "--get", "branch." + mFetchBranch + ".merge"});
+  if (mEngineArguments.value(1) == "update" && !mFetchBranchRemote.isEmpty()) {
+    if (mFetchBranchRemote != remote)
+      return fail(tr("Current branch %1 tracks %2. Fetch and merge that upstream before integrating the Git Flow parent, or select the matching Git Flow remote.").arg(mFetchBranch, mFetchBranchRemote));
+    mFetchUpstream = readGit({"for-each-ref", "--format=%(upstream)", "refs/heads/" + mFetchBranch});
+    if (!mFetchUpstream.startsWith("refs/remotes/" + remote + '/'))
+      return fail(tr("The current branch has no compatible remote-tracking upstream. Configure its upstream before fetching and integrating."));
+  }
   const auto fetchUrl = readGit({"remote", "get-url", remote}, &ok);
   if (!ok) return fail(tr("Cannot resolve the remote URL before fetching the parent branch."));
   mSavedOptions.insert("parentFetchUrl", fetchUrl);
@@ -640,6 +692,67 @@ bool GitFlow::prepareParentFetch() {
     return fail(tr("The parent branch has no compatible remote-tracking branch. Configure its upstream before integrating."));
   mSavedOptions.insert("parentRemote", configuredRemote); mSavedOptions.insert("parentMerge", configuredMerge);
   return true;
+}
+
+bool GitFlow::reconcileFetchedUpstream() {
+  if (mFetchUpstream.isEmpty()) return false;
+  auto fail = [this](const QString &reason) { emit output(reason + '\n'); complete(false); return true; };
+  if (currentBranch() != mFetchBranch ||
+      readGit({"config", "--get", "branch." + mFetchBranch + ".remote"}) != mFetchBranchRemote ||
+      readGit({"config", "--get", "branch." + mFetchBranch + ".merge"}) != mFetchBranchMerge)
+    return fail(tr("The current branch or its upstream changed during Fetch. Integration stopped; retry with the current state."));
+  bool ok = false;
+  const auto incoming = readGit({"rev-parse", "--verify", mFetchUpstream + "^{commit}"}, &ok);
+  if (!ok) return fail(tr("Fetch did not provide %1. Check the feature's upstream and fetch configuration before integrating.").arg(mFetchUpstream));
+  readGit({"merge-base", "--is-ancestor", incoming, "HEAD"}, &ok);
+  if (ok) return false;
+  const auto dirty = readGit({"status", "--porcelain", "--untracked-files=no"}, &ok);
+  if (!ok || !dirty.isEmpty())
+    return fail(tr("Commit or stash working tree and index changes before merging the fetched feature upstream."));
+  mSavedOptions.insert("upstreamPending", true); mSavedOptions.insert("upstream", mFetchUpstream);
+  mSavedOptions.insert("upstreamOid", incoming); mSavedOptions.insert("parent", mFetchParent);
+  if (!writeRecoveryOptions(mSavedOptions)) { complete(false); return true; }
+  emit output(tr("Merging fetched upstream %1 before integrating the configured parent. Resolve and stage any conflicts, then Continue Integration to finish both steps.\n").arg(mFetchUpstream));
+  mPhase = UpstreamMerge;
+  startProcess("git", {"-c", "merge.autoStash=false", "merge", "--no-edit", "--no-autostash", incoming});
+  return true;
+}
+
+bool GitFlow::validateFetchedRebase() {
+  if (mFetchUpstream.isEmpty()) return true;
+  const bool rebase = mEngineArguments.contains("--rebase") ||
+      (!mEngineArguments.contains("--git-manager-update-merge") &&
+       readGit({"config", "--get", "gitflow.branch." + mEngineArguments.first() + ".downstreamstrategy"}) == "rebase");
+  if (!rebase) return true;
+  bool ok = false;
+  const auto upstream = readGit({"rev-parse", "--verify", mFetchUpstream + "^{commit}"}, &ok);
+  if (!ok) { emit output(tr("Fetch did not provide the current branch's upstream. Check its tracking configuration.\n")); return false; }
+  const auto parent = readGit({"rev-parse", "--verify", mFetchSource + "^{commit}"}, &ok);
+  if (!ok) { emit output(tr("Fetch did not provide the parent branch. Check its tracking configuration.\n")); return false; }
+  readGit({"merge-base", "--is-ancestor", upstream, parent}, &ok);
+  if (ok) return true;
+  emit output(tr("Rebase Integration stopped before changing local branches: %1 contains published commits outside the fetched parent. Rebasing could rewrite that shared history and make an ordinary Push fail. Select 'Merge the parent branch' and run Integrate again to preserve the fetched upstream ancestry.\n").arg(mFetchUpstream));
+  return false;
+}
+
+void GitFlow::finishUpstreamMerge() {
+  if (mAborting) {
+    mSavedOptions.insert("upstreamPending", false);
+    complete(writeRecoveryOptions(mSavedOptions)); return;
+  }
+  mEngineArguments.clear();
+  for (const auto &arg : mSavedOptions.value("remainingArguments").toArray()) mEngineArguments << arg.toString();
+  if (mEngineArguments.isEmpty()) { complete(false); return; }
+  if (mEngineArguments.contains("--git-manager-update-merge")) {
+    auto env = mProcess.processEnvironment();
+    bool valid = false;
+    const int count = env.value("GIT_CONFIG_COUNT", "0").toInt(&valid);
+    if (!valid || count < 0 || count > 1000) { complete(false); return; }
+    env.insert(QString("GIT_CONFIG_KEY_%1").arg(count), "gitflow.branch." + mEngineArguments.first() + ".downstreamstrategy");
+    env.insert(QString("GIT_CONFIG_VALUE_%1").arg(count), "merge");
+    env.insert("GIT_CONFIG_COUNT", QString::number(count + 1)); mProcess.setProcessEnvironment(env);
+  }
+  if (mDeleteRemote) startRemoteProbe(); else startEngine();
 }
 
 bool GitFlow::fastForwardFetchedParent() {
@@ -704,9 +817,19 @@ void GitFlow::startRemoteCleanup() {
 
 void GitFlow::processFinished(bool success) {
   if (!success) { complete(false); return; }
+  if (mPhase == Engine && mSavedOptions.value("upstreamPending").toBool()) {
+    mSavedOptions.insert("upstreamPending", false);
+    if (!writeRecoveryOptions(mSavedOptions)) { complete(false); return; }
+  }
   if (mPhase == Fetch) {
+    if (!validateFetchedRebase()) { complete(false); return; }
     if (!fastForwardFetchedParent()) { complete(false); return; }
+    if (reconcileFetchedUpstream()) return;
     if (mDeleteRemote) startRemoteProbe(); else startEngine();
+    return;
+  }
+  if (mPhase == UpstreamMerge) {
+    finishUpstreamMerge();
     return;
   }
   if (mPhase == RemoteProbe) {

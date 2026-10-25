@@ -4,6 +4,7 @@
 #include "BranchNameInput.h"
 #include "Icons.h"
 #include "git/Config.h"
+#include "git/Index.h"
 #include "git/GitFlowContext.h"
 #include <QCheckBox>
 #include <QComboBox>
@@ -381,6 +382,11 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
     mControls->setEnabled(true);
     mView->refresh();
     emit mView->repo().notifier()->stateChanged();
+    const auto pending = mFlow.recovery();
+    if (success && !pending.active && pending.error.isEmpty()) {
+      accept();
+      return;
+    }
     reload();
     if (!mFlow.recovery().active) {
       mStatus->setText(success ? tr("Git Flow completed. Repository refreshed.")
@@ -388,6 +394,9 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
       mStatus->show();
     }
     if (!success) mShowOutput->setChecked(true);
+  });
+  connect(mView->repo().notifier(), &git::RepositoryNotifier::referenceUpdated, this, [this] {
+    if (!mFlow.isRunning() && mFlow.recovery().active) reload();
   });
   reload();
   const auto context = git::GitFlowContext::read(mView->repo().workdir().path());
@@ -407,8 +416,11 @@ void GitFlowDialog::reload() {
   mControls->setVisible(!pending.active && pending.error.isEmpty());
   mPages->setCurrentIndex(mConfiguration || !config.initialized ? 0 : 1);
   mRecoveryBox->setVisible(pending.active || !pending.error.isEmpty());
-  mContinue->setEnabled(available && pending.active && pending.error.isEmpty());
-  mAbort->setEnabled(mContinue->isEnabled());
+  auto gitIndex = mView->repo().index();
+  const bool ready = gitIndex.reload() && !gitIndex.hasConflicts();
+  mContinue->setEnabled(available && pending.active && pending.error.isEmpty() && ready);
+  mContinue->setToolTip(ready ? tr("Continue the pending Git Flow operation") : tr("Resolve and stage all conflicts before continuing"));
+  mAbort->setEnabled(available && pending.active && pending.error.isEmpty());
   mContinue->setText(pending.currentStep == "remote_cleanup" ? tr("Retry Remote Deletion") : tr("Continue"));
   mAbort->setText(pending.currentStep == "remote_cleanup" ? tr("Keep Remote Branch") : tr("Abort"));
   if (!pending.error.isEmpty()) {
@@ -522,7 +534,7 @@ void GitFlowDialog::updatePresentation() {
     mSummary->setText(tr("Resulting branch: %1").arg(branch)); mRun->setText(tr("Start"));
   } else if (operation == "update") {
     setWindowTitle(tr("Integrate %1").arg(parent)); mHeading->setText(tr("Integrate commits from '%1'").arg(parent));
-    mSummary->setText(tr("Merge or rebase commits from %1 into %2.").arg(parent, branch)); mRun->setText(tr("Integrate"));
+    mSummary->setText(tr("Merge or rebase commits from %1 into %2. With Fetch enabled, first merge the current branch's fetched upstream to preserve remote commits. Continue Integration resumes both steps after resolving conflicts.").arg(parent, branch)); mRun->setText(tr("Integrate"));
     mIntegrateMerge->setText(tr("Merge from '%1'").arg(parent)); mIntegrateRebase->setText(tr("Rebase current %1 onto '%2'").arg(topic, parent));
   } else if (operation == "finish") {
     setWindowTitle(tr("Finish %1").arg(label)); mHeading->setText(tr("Finish current %1").arg(topic));

@@ -229,6 +229,8 @@ QString createCommit(const QString &root, const QJsonObject &entry, const QStrin
 }
 QString finishCheckpoints(const QString &root, git::InteractiveRebaseResult &result);
 QString cleanupPrivate(const QString &root, const QString &gitdir, const QString &owner);
+QString validateSplitAnchor(const QString &root, const QString &gitdir, const QString &owner,
+                            const QJsonObject &split, QByteArray *proof = nullptr);
 QString splitAction(const QString &root, const git::InteractiveRebaseState &state,
                     git::InteractiveRebase::Action action, const QString &message,
                     git::InteractiveRebaseResult &result);
@@ -371,6 +373,13 @@ git::InteractiveRebaseResult git::InteractiveRebase::status(const QString &root)
     }
     if (split.value("source").toString() != state.sourceId) split = {};
   }
+  QString anchorWarning;
+  if (!split.isEmpty()) {
+    QByteArray proof;
+    anchorWarning = validateSplitAnchor(root, state.gitdir, ownerNonce, split, &proof);
+    fingerprint += proof + anchorWarning.toUtf8();
+    if (!anchorWarning.isEmpty()) state.planWarning = anchorWarning;
+  }
   QByteArray headBytes; result.error = read(QDir(state.gitdir).filePath("HEAD"), headBytes); if (!result.ok()) return result;
   const bool unbornSplit = state.owned && !ownerNonce.isEmpty() && headBytes.trimmed() == "ref: refs/git-manager/rebase-split-" + ownerNonce.toLatin1();
   int headCode = -1;
@@ -391,24 +400,28 @@ git::InteractiveRebaseResult git::InteractiveRebase::status(const QString &root)
   if (!split.isEmpty()) {
     state.splitActive = true; state.editPaused = false; state.pauseKind = "split";
     state.message = split.value("message").toString();
-    QHash<QByteArray, QByteArray> current, target;
-    result.error = treeEntries(root, state.head, current);
-    if (result.ok()) result.error = treeEntries(root, split.value("tree").toString(), target);
-    if (!result.ok()) return result;
-    bool complete = true; const auto paths = splitPaths(split);
-    for (const auto &path : paths) if (current.value(path) != target.value(path)) complete = false;
-    int pieces = 0;
-    if (!state.head.isEmpty()) {
-      const auto base = split.value("base").toString();
-      if (!base.isEmpty()) {
-        int ancestor = -1; result.error = run(root, {"merge-base", "--is-ancestor", base, state.head}, out, &ancestor);
-        if (!result.ok() || ancestor) { state.planWarning = QObject::tr("Split HEAD no longer descends from its saved base. Inspect history or Abort."); }
+    if (!anchorWarning.isEmpty()) {
+      state.canEditMessage = false; state.splitMissing = true;
+    } else {
+      QHash<QByteArray, QByteArray> current, target;
+      result.error = treeEntries(root, state.head, current);
+      if (result.ok()) result.error = treeEntries(root, split.value("tree").toString(), target);
+      if (!result.ok()) return result;
+      bool complete = true; const auto paths = splitPaths(split);
+      for (const auto &path : paths) if (current.value(path) != target.value(path)) complete = false;
+      int pieces = 0;
+      if (!state.head.isEmpty()) {
+        const auto base = split.value("base").toString();
+        if (!base.isEmpty()) {
+          int ancestor = -1; result.error = run(root, {"merge-base", "--is-ancestor", base, state.head}, out, &ancestor);
+          if (!result.ok() || ancestor) { state.planWarning = QObject::tr("Split HEAD no longer descends from its saved base. Inspect history or Abort."); }
+        }
+        result.error = run(root, {"rev-list", "--count", base.isEmpty() ? state.head : base + ".." + state.head}, out); if (!result.ok()) return result;
+        pieces = out.trimmed().toInt();
       }
-      result.error = run(root, {"rev-list", "--count", base.isEmpty() ? state.head : base + ".." + state.head}, out); if (!result.ok()) return result;
-      pieces = out.trimmed().toInt();
+      state.canEditMessage = !state.conflicts && (stagedCode == 1 || (!pieces && paths.isEmpty()));
+      state.splitMissing = !state.canEditMessage && !complete;
     }
-    state.canEditMessage = !state.conflicts && (stagedCode == 1 || (!pieces && paths.isEmpty()));
-    state.splitMissing = !state.canEditMessage && !complete;
   }
   if (unbornSplit && split.isEmpty()) {
     state.splitActive = true; state.editPaused = false; state.canEditMessage = false;
@@ -556,7 +569,16 @@ git::InteractiveRebaseResult git::InteractiveRebase::start(const InteractiveReba
   result.error = protectFlags(plan.workdir, &flags); if (!result.ok()) return result;
   const auto dir = privateDir(plan.gitdir);
   if (QFileInfo(dir).isSymLink() || QFileInfo(QFileInfo(dir).dir().path()).isSymLink()) { result.error = QObject::tr("The private rebase directory must not be a symbolic link."); return result; }
-  if (QFileInfo::exists(dir) && !QDir(dir).removeRecursively()) { result.error = QObject::tr("Could not clear an old private rebase plan."); return result; }
+  if (QFileInfo::exists(dir)) {
+    const auto previous = stored(QDir(dir).filePath("manifest"));
+    if (previous.isEmpty() && !stored(QDir(dir).filePath("split")).value("anchor").toString().isEmpty()) {
+      result.error = QObject::tr("The previous Split recovery manifest is damaged. Its checkpoint and anchor were retained for inspection."); return result;
+    }
+    if (!previous.value("splitAnchors").toArray().isEmpty()) {
+      result.error = cleanupPrivate(plan.workdir, plan.gitdir, previous.value("owner").toString());
+      if (!result.ok()) return result;
+    } else if (!QDir(dir).removeRecursively()) { result.error = QObject::tr("Could not clear an old private rebase plan."); return result; }
+  }
   if (!QDir().mkpath(dir) || !QFile::setPermissions(dir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)) { result.error = QObject::tr("Could not create the private rebase directory."); return result; }
   const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
   QJsonObject manifest{{"head", plan.head}, {"branch", plan.branch}, {"owner", owner}, {"entries", storedEntries}};
@@ -711,7 +733,100 @@ QString saveSplit(const QString &gitdir, const QJsonObject &split) {
   return write(splitPath(gitdir), QJsonDocument(split).toJson(QJsonDocument::Compact));
 }
 QString rootRef(const QString &owner) { return "refs/git-manager/rebase-split-" + owner; }
+QString treeAnchorRef(const QString &gitdir, const QString &owner, const QString &source) {
+  const auto identity = QFileInfo(gitdir).canonicalFilePath();
+  const auto worktree = QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex();
+  return "refs/git-manager/rebase-split-trees/" + QString::fromLatin1(worktree) + '/' + owner + '/' + source;
+}
+bool validOwner(const QString &owner) {
+  return QRegularExpression("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z").match(owner).hasMatch();
+}
+QString anchorRecordError(const QString &gitdir, const QString &owner, const QJsonObject &record) {
+  if (!validOwner(owner) || record.value("owner").toString() != owner ||
+      !hexId(record.value("source").toString()) || !hexId(record.value("tree").toString()) ||
+      record.value("anchor").toString() != treeAnchorRef(gitdir, owner, record.value("source").toString()))
+    return QObject::tr("The Split tree anchor does not match this worktree and session. Recovery files were retained; Abort remains available.");
+  return {};
+}
+QString readAnchor(const QString &root, const QString &ref, QByteArray &id, bool &exists) {
+  QByteArray out; int code = -1;
+  auto error = run(root, {"symbolic-ref", "-q", ref}, out, &code);
+  if (!error.isEmpty()) return error;
+  if (!code) return QObject::tr("The private Split tree anchor became symbolic. It will not be changed.");
+  if (code != 1) return QObject::tr("Could not inspect the private Split tree anchor.");
+  error = run(root, {"rev-parse", "--verify", "--quiet", ref}, id, &code);
+  exists = code == 0;
+  return !error.isEmpty() ? error : code > 1 ? QObject::tr("Could not read the private Split tree anchor.") : QString();
+}
+QString validateSplitAnchor(const QString &root, const QString &gitdir, const QString &owner,
+                            const QJsonObject &split, QByteArray *proof) {
+  auto error = anchorRecordError(gitdir, owner, split); if (!error.isEmpty()) return error;
+  const auto manifest = stored(QDir(privateDir(gitdir)).filePath("manifest"));
+  if (manifest.value("owner").toString() != owner) return QObject::tr("The Split tree anchor belongs to another saved plan. Abort remains available.");
+  bool registered = false;
+  for (const auto &value : manifest.value("splitAnchors").toArray()) {
+    const auto record = value.toObject();
+    if (record.value("anchor") == split.value("anchor") && record.value("tree") == split.value("tree") &&
+        record.value("source") == split.value("source") && record.value("owner").toString() == owner) registered = true;
+  }
+  if (!registered) return QObject::tr("The Split tree anchor is missing its session ownership record. Abort remains available.");
+  QByteArray id; bool exists = false;
+  error = readAnchor(root, split.value("anchor").toString(), id, exists);
+  if (proof) *proof = split.value("anchor").toString().toUtf8() + '\0' + id;
+  if (!error.isEmpty()) return error;
+  if (!exists || id.trimmed() != split.value("tree").toString().toLatin1())
+    return QObject::tr("The Split tree anchor is missing or changed. Recovery files were retained; Abort remains available.");
+  QByteArray type;
+  error = run(root, {"cat-file", "-t", split.value("tree").toString()}, type);
+  if (!error.isEmpty() || type.trimmed() != "tree") return QObject::tr("The Split recovery tree is unavailable. Recovery files were retained; Abort remains available.");
+  return {};
+}
+QString ensureSplitAnchor(const QString &root, const QString &gitdir, QJsonObject &split) {
+  const auto owner = split.value("owner").toString();
+  split["anchor"] = treeAnchorRef(gitdir, owner, split.value("source").toString());
+  auto error = anchorRecordError(gitdir, owner, split); if (!error.isEmpty()) return error;
+  auto manifest = stored(QDir(privateDir(gitdir)).filePath("manifest"));
+  if (manifest.value("owner").toString() != owner) return QObject::tr("The Split session owner changed before anchoring its tree.");
+  auto anchors = manifest.value("splitAnchors").toArray();
+  const QJsonObject record{{"anchor", split.value("anchor")}, {"tree", split.value("tree")},
+      {"source", split.value("source")}, {"owner", owner}};
+  bool registered = false;
+  for (const auto &value : anchors) {
+    if (value.toObject().value("anchor") != split.value("anchor")) continue;
+    if (value.toObject() != record) return QObject::tr("A different Split tree is already registered for this session and source.");
+    registered = true;
+  }
+  if (!registered) {
+    anchors.append(record); manifest["splitAnchors"] = anchors;
+    error = write(QDir(privateDir(gitdir)).filePath("manifest"), QJsonDocument(manifest).toJson(QJsonDocument::Compact));
+    if (!error.isEmpty()) return error;
+  }
+  QByteArray id; bool exists = false;
+  error = readAnchor(root, split.value("anchor").toString(), id, exists); if (!error.isEmpty()) return error;
+  if (!exists) {
+    const auto tree = split.value("tree").toString();
+    error = run(root, {"update-ref", "--no-deref", split.value("anchor").toString(), tree, QString(tree.size(), QChar('0'))}, id);
+    if (!error.isEmpty()) return error;
+  }
+  return validateSplitAnchor(root, gitdir, owner, split);
+}
 QString cleanupPrivate(const QString &root, const QString &gitdir, const QString &owner) {
+  const auto manifest = stored(QDir(privateDir(gitdir)).filePath("manifest"));
+  if (QFileInfo::exists(QDir(privateDir(gitdir)).filePath("manifest")) && manifest.isEmpty())
+    return QObject::tr("The completed rebase's recovery manifest is damaged. Its refs and recovery files were retained.");
+  if (!manifest.isEmpty() && manifest.value("owner").toString() != owner)
+    return QObject::tr("The completed rebase's recovery directory belongs to another session. It was retained.");
+  QByteArray deletes;
+  for (const auto &value : manifest.value("splitAnchors").toArray()) {
+    const auto record = value.toObject();
+    auto error = anchorRecordError(gitdir, owner, record); if (!error.isEmpty()) return error;
+    QByteArray id; bool exists = false;
+    error = readAnchor(root, record.value("anchor").toString(), id, exists); if (!error.isEmpty()) return error;
+    if (!exists) continue;
+    if (id.trimmed() != record.value("tree").toString().toLatin1())
+      return QObject::tr("A Split tree anchor changed after this session created it. Its ref and recovery files were retained.");
+    deletes += "delete " + record.value("anchor").toString().toLatin1() + ' ' + id.trimmed() + '\n';
+  }
   if (QRegularExpression("\\A[0-9a-f-]{36}\\z").match(owner).hasMatch()) {
     const auto ref = rootRef(owner);
     QByteArray out; int code = -1;
@@ -722,6 +837,11 @@ QString cleanupPrivate(const QString &root, const QString &gitdir, const QString
       if (!code && QString::fromUtf8(out).trimmed() == ref) return QObject::tr("The private Split branch is still checked out. Its recovery ref was retained.");
       error = run(root, {"update-ref", "-d", ref, id}, out); if (!error.isEmpty()) return error;
     }
+  }
+  if (!deletes.isEmpty()) {
+    QByteArray out;
+    const auto error = run(root, {"update-ref", "--no-deref", "--stdin"}, out, nullptr, {}, deletes);
+    if (!error.isEmpty()) return error;
   }
   if (QFileInfo::exists(privateDir(gitdir)) && !QDir(privateDir(gitdir)).removeRecursively())
     return QObject::tr("The rebase finished, but its private recovery files could not be removed.");
@@ -774,11 +894,16 @@ QString prepareSplit(const QString &root, const git::InteractiveRebaseState &sta
     split["source"] = state.sourceId; split["owner"] = manifest.value("owner");
     split["replay"] = state.head; split["tree"] = tree; split["base"] = base;
     split["root"] = base.isEmpty(); split["phase"] = "preparing"; split["paths"] = paths;
+    // Register the durable ownership intent and anchor the tree before a soft
+    // reset can orphan the resolved replay commit. JSON alone is not a GC root.
+    error = ensureSplitAnchor(root, state.gitdir, split); if (!error.isEmpty()) return error;
     error = saveSplit(state.gitdir, split); if (!error.isEmpty()) return error;
     error = write(QDir(state.gitdir).filePath("rebase-merge/git-manager-split"), state.sourceId.toLatin1() + '\n');
     if (!error.isEmpty()) return error;
   }
   if (split.value("phase").toString() == "preparing") {
+    const auto anchorError = validateSplitAnchor(root, state.gitdir, manifest.value("owner").toString(), split);
+    if (!anchorError.isEmpty()) return anchorError;
     if (state.head == split.value("replay").toString()) {
       if (split.value("root").toBool()) {
         int exists = -1; const auto error = run(root, {"rev-parse", "--verify", "--quiet", rootRef(split.value("owner").toString())}, out, &exists);

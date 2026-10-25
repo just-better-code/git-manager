@@ -51,6 +51,135 @@ class TestCommitPublication : public QObject {
     if (!directory.isEmpty()) widget->grab().save(QDir(directory).filePath(name));
   }
 private slots:
+  void deepeningWithoutRefMovesInvalidatesPublicationCache() {
+    Test::ScratchRepository sourceScratch, targetScratch;
+    const git::Repository source = sourceScratch;
+    git::Repository repo = targetScratch;
+    QFile file(source.workdir().filePath("sample.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly)); file.write("base\n"); file.close();
+    git(source, {"add", "sample.txt"});
+    git(source, {"-c", "commit.gpgsign=false", "commit", "-m", "Base"});
+    git(source, {"branch", "-M", "main"});
+    const auto base = QString::fromUtf8(git(source, {"rev-parse", "HEAD"}));
+    const auto tree = QString::fromUtf8(git(source, {"rev-parse", "HEAD^{tree}"}));
+    const auto middle = QString::fromUtf8(git(source, {"commit-tree", tree, "-p", base, "-m", "Newly revealed outgoing"}));
+    const auto tip = QString::fromUtf8(git(source, {"commit-tree", tree, "-p", middle, "-m", "Shallow outgoing tip"}));
+    git(source, {"update-ref", "refs/heads/main", tip});
+    git(source, {"branch", "base", base});
+    git(repo, {"remote", "add", "origin", "file://" + source.workdir().path()});
+    git(repo, {"fetch", "--depth=1", "origin", "+refs/heads/main:refs/remotes/origin/main", "+refs/heads/base:refs/remotes/origin/base"});
+    git(repo, {"checkout", "-B", "main", "refs/remotes/origin/main"});
+    git(repo, {"config", "branch.main.remote", "origin"});
+    git(repo, {"config", "branch.main.merge", "refs/heads/base"});
+    // Open the completed shallow fixture as the application opens a clone.
+    // The ScratchRepository handle predates the native Fetch's shallow file.
+    repo = git::Repository::open(repo.workdir().path());
+    QVERIFY(repo.isValid());
+    const auto refs = git(repo, {"show-ref"});
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1500, 900); window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    const auto close = qScopeGuard([&] { if (window) window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); });
+    auto view = window->currentView(); Test::refresh(view, false);
+    auto commits = view->findChild<CommitList *>(); QVERIFY(commits);
+    QTRY_VERIFY(!commits->isLoading()); drain(commits->model());
+    verifyPublication(find(commits->model(), tip), true);
+    QVERIFY(!find(commits->model(), middle).isValid());
+    git(repo, {"fetch", "--deepen=2", "origin", "+refs/heads/main:refs/remotes/origin/main"});
+    QCOMPARE(git(repo, {"show-ref"}), refs);
+    Test::refresh(view, false);
+    QTRY_VERIFY(!commits->isLoading()); drain(commits->model());
+    verifyPublication(find(commits->model(), middle), true);
+    verifyPublication(find(commits->model(), base), false);
+    const auto retained = find(commits->model(), middle).data(CommitList::CommitRole).value<git::Commit>();
+    // A second boundary refresh replaces the reader while Details may still
+    // hold a Commit from the first reader, without having promoted repo().
+    QFile boundary(repo.dir().filePath("shallow"));
+    QVERIFY(boundary.open(QIODevice::WriteOnly));
+    QCOMPARE(boundary.write(base.toUtf8() + '\n'), qint64(base.size() + 1));
+    boundary.close();
+    Test::refresh(view, false);
+    QTRY_VERIFY(!commits->isLoading()); drain(commits->model());
+    QCOMPARE(retained.repo().lookupCommit(tip).id().toString(), tip);
+    QCOMPARE(retained.parents().first().id().toString(), base);
+  }
+  void activeUpstreamDifference_data() {
+    QTest::addColumn<int>("scenario");
+    QTest::newRow("same-tip") << 0;
+    QTest::newRow("outgoing") << 1;
+    QTest::newRow("incoming") << 2;
+    QTest::newRow("diverged") << 3;
+  }
+  void activeUpstreamDifference() {
+    QFETCH(int, scenario);
+    Test::ScratchRepository scratch;
+    const git::Repository repo = scratch;
+    QFile file(repo.workdir().filePath("sample.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly)); file.write("base\n"); file.close();
+    git(repo, {"add", "sample.txt"});
+    git(repo, {"-c", "commit.gpgsign=false", "commit", "-m", "Shared base"});
+    git(repo, {"branch", "-M", "main"});
+    const auto base = QString::fromUtf8(git(repo, {"rev-parse", "HEAD"}));
+    const auto tree = QString::fromUtf8(git(repo, {"rev-parse", "HEAD^{tree}"}));
+    const auto outgoing = QString::fromUtf8(git(repo, {"commit-tree", tree, "-p", base, "-m", "Outgoing"}));
+    const auto incoming = QString::fromUtf8(git(repo, {"commit-tree", tree, "-p", base, "-m", "Incoming"}));
+    const auto localTip = scenario == 1 || scenario == 3 ? outgoing : base;
+    const auto remoteTip = scenario == 2 || scenario == 3 ? incoming : base;
+    git(repo, {"update-ref", "refs/heads/main", localTip});
+    git(repo, {"remote", "add", "origin", repo.workdir().filePath("offline.git")});
+    git(repo, {"config", "branch.main.remote", "origin"});
+    git(repo, {"config", "branch.main.merge", "refs/heads/main"});
+    git(repo, {"update-ref", "refs/remotes/origin/main", remoteTip});
+    // This unrelated remote already contains outgoing work. It cannot override
+    // the active branch's configured upstream classification.
+    git(repo, {"update-ref", "refs/remotes/origin/backup", outgoing});
+    git(repo, {"update-ref", "refs/heads/other", incoming});
+    git(repo, {"update-ref", "refs/heads/reviewed", localTip});
+    git(repo, {"tag", "base-tag", base});
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1500, 900); window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    const auto close = qScopeGuard([&] { if (window) window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); });
+    auto view = window->currentView();
+    Test::refresh(view, false);
+    auto commits = view->findChild<CommitList *>(); QVERIFY(commits);
+    QTRY_VERIFY(!commits->isLoading()); drain(commits->model());
+    for (const auto perspective : {RepoView::WorkingTreeLayout, RepoView::HistoryLayout}) {
+      view->setWorkspaceLayout(perspective);
+      const auto local = find(commits->model(), localTip);
+      const auto remote = find(commits->model(), remoteTip);
+      QVERIFY(local.isValid() && remote.isValid());
+      QCOMPARE(local.data(CommitList::LocalOnlyRole).toBool(), scenario == 1 || scenario == 3);
+      QCOMPARE(remote.data(CommitList::UpstreamOnlyRole).toBool(), scenario == 2 || scenario == 3);
+      QVERIFY(local.data(CommitList::ReferenceLabelsRole).toStringList().contains("refs/heads/main"));
+      QVERIFY(remote.data(CommitList::ReferenceLabelsRole).toStringList().contains("refs/remotes/origin/main"));
+      const auto shared = find(commits->model(), base); QVERIFY(shared.isValid());
+      QVERIFY(!shared.data(CommitList::LocalOnlyRole).toBool());
+      QVERIFY(!shared.data(CommitList::UpstreamOnlyRole).toBool());
+      QVERIFY(shared.data(CommitList::ReferenceLabelsRole).toStringList().contains("refs/tags/base-tag"));
+      if (scenario == 1 || scenario == 3) QCOMPARE(dot(local), QColor(226, 137, 55));
+      if (scenario == 2 || scenario == 3) QCOMPARE(dot(remote), QColor(57, 158, 92));
+    }
+    commits->setReference(repo.lookupRef("refs/heads/reviewed"));
+    QTRY_VERIFY(!commits->isLoading()); drain(commits->model());
+    QCOMPARE(find(commits->model(), localTip).data(CommitList::LocalOnlyRole).toBool(), scenario == 1 || scenario == 3);
+    commits->setReference(repo.head());
+    QTRY_VERIFY(!commits->isLoading()); drain(commits->model());
+    // A fetch-like ref update converges the two active tips and invalidates
+    // the cached graph classification without moving the local branch.
+    git(repo, {"update-ref", "refs/remotes/origin/main", localTip});
+    Test::refresh(view, false);
+    QTRY_VERIFY(!commits->isLoading()); drain(commits->model());
+    const auto converged = find(commits->model(), localTip);
+    QVERIFY(converged.isValid());
+    QVERIFY(!converged.data(CommitList::LocalOnlyRole).toBool());
+    QVERIFY(!converged.data(CommitList::UpstreamOnlyRole).toBool());
+    const auto labels = converged.data(CommitList::ReferenceLabelsRole).toStringList();
+    QVERIFY(labels.contains("refs/heads/main"));
+    QVERIFY(labels.contains("refs/remotes/origin/main"));
+    QCOMPARE(git(repo, {"rev-parse", "HEAD"}), localTip.toUtf8());
+    QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), QByteArray("base\n"));
+  }
   void cachedRemoteReachabilitySurvivesPagesFiltersAndPerspectives() {
     Test::ScratchRepository scratch;
     const git::Repository repo = scratch;
@@ -71,6 +200,8 @@ private slots:
     git(repo, {"update-ref", "refs/heads/main", parent});
     git(repo, {"remote", "add", "origin", repo.workdir().filePath("offline.git")});
     git(repo, {"update-ref", "refs/remotes/origin/main", base});
+    git(repo, {"config", "branch.main.remote", "origin"});
+    git(repo, {"config", "branch.main.merge", "refs/heads/main"});
     const auto remoteOnly = QString::fromUtf8(git(repo, {"commit-tree", tree, "-p", base, "-m", "Remote only"}));
     git(repo, {"update-ref", "refs/remotes/origin/other", remoteOnly});
     const auto tagOnly = QString::fromUtf8(git(repo, {"commit-tree", tree, "-m", "Tag-only root"}));
@@ -103,7 +234,7 @@ private slots:
     QVERIFY(dot(newest).isValid());
     QCOMPARE(dot(newest), dot(oldest));
     QVERIFY(dot(newest) != dot(shared));
-    QVERIFY(newest.data(Qt::ToolTipRole).toString().contains("known remote"));
+    QVERIFY(newest.data(Qt::ToolTipRole).toString().contains("active local branch"));
     view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
     screenshot(window, "publication-main.png");
     view->setWorkspaceLayout(RepoView::HistoryLayout);
@@ -131,16 +262,16 @@ private slots:
     QVERIFY(graph->model()->index(0, 0).data(CommitList::LocalOnlyRole).toBool());
     screenshot(&picker, "publication-picker.png");
 
-    // A different cached remote also makes shared ancestors published.
+    // An unrelated remote ref must not hide outgoing commits of main/origin/main.
     git(repo, {"update-ref", "refs/remotes/origin/backup", local[79]});
     Test::refresh(view, false);
     QTRY_VERIFY(!commits->isLoading());
     drain(commits->model());
-    verifyPublication(find(commits->model(), local[41]), false);
+    verifyPublication(find(commits->model(), local[41]), true);
     QVERIFY(find(commits->model(), local.last()).data(CommitList::LocalOnlyRole).toBool());
     picker.setRoots({"refs/heads/main"});
     QTRY_VERIFY_WITH_TIMEOUT(!picker.isLoading() && graph->model()->rowCount() == 1, 10000);
-    verifyPublication(graph->model()->index(0, 0), false);
+    verifyPublication(graph->model()->index(0, 0), true);
     QCOMPARE(git(repo, {"rev-parse", "HEAD"}), headBefore);
     QCOMPARE(git(repo, {"config", "--local", "--list", "-z"}), configBefore);
     QVERIFY(indexFile.open(QIODevice::ReadOnly));

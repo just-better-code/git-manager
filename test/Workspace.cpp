@@ -1578,6 +1578,7 @@ private slots:
     auto repositories = window->findChild<QTreeView *>("RepositoriesTree");
     QVERIFY(repositories && repositories->isVisible());
     QVERIFY(!window->findChild<TabWidget *>()->tabBar()->isVisible());
+    for (auto tree : view->findChild<DoubleTreeWidget *>()->findChildren<TreeView *>()) tree->clearSelection();
     view->commit();
     auto dialog = view->findChild<QDialog *>("WorkspaceCommitDialog");
     QTRY_VERIFY(dialog && dialog->isVisible());
@@ -1590,6 +1591,7 @@ private slots:
     QVERIFY(!dialog->isVisible());
     QCOMPARE(repo->head().target().id(), headBefore);
     QCOMPARE(repo->index().isStaged("sample.cpp"), git::Index::PartiallyStaged);
+    for (auto tree : view->findChild<DoubleTreeWidget *>()->findChildren<TreeView *>()) tree->clearSelection();
     view->commit();
     QTRY_VERIFY(dialog->isVisible());
     QCOMPARE(message->toPlainText(), QString("Commit staged content from dialog"));
@@ -1941,21 +1943,33 @@ private slots:
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     QVERIFY(dialog->findChild<QWidget *>("FlowRecovery")->isVisible());
+    auto recoveryBar = view->findChild<QWidget *>("WorkspaceRecovery");
+    auto workspaceContinue = view->findChild<QPushButton *>("WorkspaceContinue");
+    auto workspaceAbort = view->findChild<QPushButton *>("WorkspaceAbort");
+    QVERIFY(recoveryBar && workspaceContinue && workspaceAbort);
+    QVERIFY(recoveryBar->isVisible()); QVERIFY(!workspaceContinue->isEnabled()); QVERIFY(workspaceAbort->isEnabled());
+    view->setWorkspaceLayout(RepoView::HistoryLayout);
+    QVERIFY(recoveryBar->isVisible());
+    view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
     QVERIFY(!dialog->findChild<QWidget *>("FlowControls")->isVisible());
     QVERIFY(dialog->findChild<QLabel *>("FlowRecoveryStatus")->text().contains("topics/ui/recovery"));
     QVERIFY(dialog->findChild<QLabel *>("FlowRecoveryStatus")->text().contains("develop → topics/ui/recovery"));
-    QVERIFY(dialog->findChild<QLabel *>("FlowStatus")->text().contains("detached HEAD"));
+    QVERIFY(!view->repo().head().isLocalBranch());
+    QVERIFY(dialog->findChild<QLabel *>("FlowRecoveryStatus")->text().contains("rebase"));
     dialog->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     dialog = new GitFlowDialog(view);
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     auto button = dialog->findChild<QPushButton *>("ContinueGitFlow");
-    QVERIFY(button->isEnabled());
+    QVERIFY(!button->isEnabled());
     QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
     if (!shots.isEmpty()) QVERIFY(dialog->grab().save(QDir(shots).filePath("git-flow-recovery.png")));
     QVERIFY(file.open(QIODevice::WriteOnly)); file.write("resolved\n"); file.close();
     QCOMPARE(command({"add", "sample.cpp"}), 0);
+    view->refresh();
+    QTRY_VERIFY(button->isEnabled());
+    QTRY_VERIFY(workspaceContinue->isEnabled());
     auto engine = dialog->findChild<git::GitFlow *>();
     QVERIFY(engine);
     QSignalSpy finished(engine, &git::GitFlow::finished);
@@ -1964,8 +1978,8 @@ private slots:
     QVERIFY(finished.first().first().toBool());
     QCOMPARE(flow.currentBranch(), "topics/ui/recovery");
     QVERIFY(!flow.recovery().active);
-    QVERIFY(!dialog->findChild<QWidget *>("FlowRecovery")->isVisible());
-    dialog->close();
+    QTRY_VERIFY(dialog.isNull());
+    QTRY_VERIFY(!recoveryBar->isVisible());
     window->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }
@@ -2005,7 +2019,7 @@ private slots:
     QCOMPARE(flow.currentBranch(), "maintenance/1.x");
     auto expected = repo->lookupRef("refs/tags/old-release").target().id();
     QCOMPARE(repo->head().target().id(), expected);
-    dialog->close();
+    QTRY_VERIFY(dialog.isNull());
     window->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }

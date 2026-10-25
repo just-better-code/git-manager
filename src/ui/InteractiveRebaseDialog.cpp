@@ -132,6 +132,7 @@ void InteractiveRebaseDialog::complete() {
   mBusy = mWriting = false; mState = result.state;
   if (!result.output.isEmpty()) mOutput->appendPlainText(result.output);
   if (result.changed) emit repositoryChanged();
+  if (writing && result.ok() && !mState.active) { mQueued = false; accept(); return; }
   if (!result.ok()) mStatus->setText(result.error);
   else if (mState.active) {
     mStatus->setText(tr("%1 · %2 / %3 commands processed. %4 Close this dialog to stage files in the workspace, then reopen.")

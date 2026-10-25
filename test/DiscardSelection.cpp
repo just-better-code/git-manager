@@ -160,6 +160,106 @@ private slots:
     QCOMPARE(read(dir.filePath("selected[1].txt")), QByteArray("newer draft\n"));
     QCOMPARE(read(repo.dir().filePath("index")), index);
   }
+  void staleIndexAndHeadRefuseWithoutWrites_data() {
+    QTest::addColumn<QString>("change");
+    for (const auto &change : {"index", "head", "same-oid-branch"}) QTest::newRow(change) << QString(change);
+  }
+  void staleIndexAndHeadRefuseWithoutWrites() {
+    QFETCH(QString, change);
+    QTemporaryDir dir; auto repo = prepare(dir.path());
+    const auto snapshot = git::DiscardWorkflow::inspect(dir.path(), {"selected[1].txt", "untracked.bin"});
+    QVERIFY2(snapshot.error.isEmpty(), qPrintable(snapshot.error));
+    if (change == "index") {
+      write(dir.filePath("selected[1].txt"), "newer staging\n"); git(dir.path(), {"add", "--", "selected[1].txt"});
+      write(dir.filePath("selected[1].txt"), "selected working\r\n");
+    } else if (change == "head") {
+      git(dir.path(), {"-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", "New HEAD"});
+    } else {
+      git(dir.path(), {"branch", "same-target"}); git(dir.path(), {"symbolic-ref", "HEAD", "refs/heads/same-target"});
+    }
+    const auto index = read(repo.dir().filePath("index"));
+    const auto selected = read(dir.filePath("selected[1].txt")), untracked = read(dir.filePath("untracked.bin"));
+    const auto head = git(dir.path(), {"rev-parse", "HEAD"});
+    QVERIFY(!git::DiscardWorkflow::apply(snapshot).isEmpty());
+    QCOMPARE(read(repo.dir().filePath("index")), index);
+    QCOMPARE(read(dir.filePath("selected[1].txt")), selected); QCOMPARE(read(dir.filePath("untracked.bin")), untracked);
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), head);
+    QVERIFY(!QFile::exists(repo.dir().filePath("index.lock")));
+    QVERIFY(!QFile::exists(repo.dir().filePath("HEAD.lock")));
+  }
+  void lockedHeadKeepsReviewedIndexAndWorking() {
+    QTemporaryDir dir; auto repo = prepare(dir.path());
+    const auto snapshot = git::DiscardWorkflow::inspect(dir.path(), {"selected[1].txt", "untracked.bin"});
+    QVERIFY2(snapshot.error.isEmpty(), qPrintable(snapshot.error));
+    const auto index = read(repo.dir().filePath("index"));
+    const auto selected = read(dir.filePath("selected[1].txt")), untracked = read(dir.filePath("untracked.bin"));
+    write(repo.dir().filePath("HEAD.lock"), "another branch transaction\n");
+    QVERIFY(!git::DiscardWorkflow::apply(snapshot).isEmpty());
+    QCOMPARE(read(repo.dir().filePath("index")), index);
+    QCOMPARE(read(dir.filePath("selected[1].txt")), selected); QCOMPARE(read(dir.filePath("untracked.bin")), untracked);
+    QCOMPARE(read(repo.dir().filePath("HEAD.lock")), QByteArray("another branch transaction\n"));
+    QVERIFY(!QFile::exists(repo.dir().filePath("index.lock")));
+  }
+  void linkedWorktreePreservesBothOtherIndexes_data() {
+    QTest::addColumn<bool>("split"); QTest::newRow("normal") << false; QTest::newRow("split-index") << true;
+  }
+  void linkedWorktreePreservesBothOtherIndexes() {
+    QFETCH(bool, split);
+    QTemporaryDir original, holder; auto main = prepare(original.path());
+    const auto mainIndex = read(main.dir().filePath("index"));
+    const auto mainWorking = read(original.filePath("selected[1].txt"));
+    const auto root = holder.filePath("linked");
+    git(original.path(), {"worktree", "add", "-b", "discard-linked", root});
+    auto linked = git::Repository::open(root); QVERIFY(linked.isValid());
+    write(QDir(root).filePath("selected[1].txt"), "linked staged\n");
+    write(QDir(root).filePath("other.txt"), "linked other staged\n");
+    git(root, {"add", "."}); git(root, {"update-index", "--assume-unchanged", "other.txt"});
+    if (split) git(root, {"update-index", "--split-index"});
+    write(QDir(root).filePath("selected[1].txt"), "linked working\r\n");
+    write(QDir(root).filePath("other.txt"), "linked other working\r\n");
+    const auto otherEntry = git(root, {"ls-files", "--stage", "-v", "-z", "--", "other.txt"});
+    const auto head = git(root, {"rev-parse", "HEAD"});
+    const auto snapshot = git::DiscardWorkflow::inspect(root, {"selected[1].txt"});
+    QVERIFY2(snapshot.error.isEmpty(), qPrintable(snapshot.error));
+    const auto error = git::DiscardWorkflow::apply(snapshot); QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(read(QDir(root).filePath("selected[1].txt")), QByteArray("committed\n"));
+    QCOMPARE(git(root, {"show", ":selected[1].txt"}), QByteArray("committed\n"));
+    QCOMPARE(git(root, {"ls-files", "--stage", "-v", "-z", "--", "other.txt"}), otherEntry);
+    QCOMPARE(read(QDir(root).filePath("other.txt")), QByteArray("linked other working\r\n"));
+    QCOMPARE(read(main.dir().filePath("index")), mainIndex); QCOMPARE(read(original.filePath("selected[1].txt")), mainWorking);
+    QCOMPARE(git(root, {"rev-parse", "HEAD"}), head);
+    QVERIFY(!QFile::exists(linked.dir().filePath("index.lock")));
+    QVERIFY(!QFile::exists(linked.dir().filePath("HEAD.lock")));
+    QVERIFY(!QFile::exists(main.dir().filePath("refs/heads/discard-linked.lock")));
+  }
+  void restoreHoldsHeadGuardAndKeepsNewerUntrackedBytes() {
+    QTemporaryDir dir, tools; auto repo = prepare(dir.path());
+    const auto script = tools.filePath("smudge.sh");
+    write(script,
+        "#!/bin/sh\ncat\nprintf 'new during restore\\n' > injected.txt\n"
+        "if git update-ref HEAD HEAD > /dev/null 2> ref-guard-error.txt; then\n"
+        "  printf 'unguarded\\n' > ref-guard-result.txt\nelse\n"
+        "  printf 'locked\\n' > ref-guard-result.txt\nfi\n");
+    write(dir.filePath(".gitattributes"), "* filter=discard-test\n");
+    git(dir.path(), {"config", "filter.discard-test.smudge", "sh '" + script + "'"});
+    git(dir.path(), {"config", "filter.discard-test.required", "true"});
+    write(dir.filePath("injected.txt"), "reviewed old bytes\n");
+    const auto head = git(dir.path(), {"rev-parse", "HEAD"});
+    const auto other = git(dir.path(), {"ls-files", "--stage", "-z", "--", "other.txt"});
+    const auto snapshot = git::DiscardWorkflow::inspect(dir.path(), {"selected[1].txt", "injected.txt"});
+    QVERIFY2(snapshot.error.isEmpty(), qPrintable(snapshot.error));
+    const auto error = git::DiscardWorkflow::apply(snapshot);
+    QVERIFY(!error.isEmpty()); QVERIFY(error.contains("changed while"));
+    QCOMPARE(read(dir.filePath("injected.txt")), QByteArray("new during restore\n"));
+    QCOMPARE(read(dir.filePath("ref-guard-result.txt")), QByteArray("locked\n"));
+    QVERIFY(read(dir.filePath("ref-guard-error.txt")).contains(".lock"));
+    QCOMPARE(read(dir.filePath("selected[1].txt")), QByteArray("committed\n"));
+    QCOMPARE(git(dir.path(), {"show", ":selected[1].txt"}), QByteArray("committed\n"));
+    QCOMPARE(git(dir.path(), {"ls-files", "--stage", "-z", "--", "other.txt"}), other);
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), head);
+    QVERIFY(!QFile::exists(repo.dir().filePath("index.lock")));
+    QVERIFY(!QFile::exists(repo.dir().filePath("HEAD.lock")));
+  }
   void deletedDirectoryAndSelectedRename() {
     QTemporaryDir dir; auto repo = prepare(dir.path());
     git(dir.path(), {"reset", "--hard", "HEAD"});

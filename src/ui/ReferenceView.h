@@ -14,6 +14,7 @@
 #include <QSet>
 #include "git/Commit.h"
 #include "git/SubtreeDiscovery.h"
+#include "git/Repository.h"
 
 namespace git {
 class Reference;
@@ -43,6 +44,7 @@ public:
 
   ReferenceView(const git::Repository &repo, Kinds kinds = AllRefs,
                 bool popup = false, QWidget *parent = nullptr);
+  ~ReferenceView() override;
 
   bool isPopup() const { return mPopup; }
   void resetTabIndex();
@@ -58,6 +60,7 @@ public:
 
   void setCommit(const git::Commit &commit);
   void setHierarchical(bool enabled);
+  void offerMissingUpstreamCleanup(const QString &remote, const QStringList &advertised = {}, bool advertisementKnown = false);
 
 signals:
   void checkedOut();
@@ -77,6 +80,9 @@ private:
   bool mRestoringExpansion = false;
   QSet<QString> mCollapsedPaths;
   QAbstractItemModel *mSource;
+  git::Repository mRepo;
+  QString mRestoreSelectionRef, mRestoreSelectionStash, mRestoreSelectionSubtree;
+  QList<QMetaObject::Connection> mDerivedConnections;
 };
 
 Q_DECLARE_OPERATORS_FOR_FLAGS(ReferenceView::Kinds);

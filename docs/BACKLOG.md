@@ -1,10 +1,16 @@
 # Вхідні репорти
 
+## B068 — Готові приклади шаблонів commit message
+
+- Вимога користувача 2026-10-25: додати кілька нормальних стандартних commit templates, щоб було зрозуміло, як вони працюють; більше двох допустимо, якщо приклади корисні.
+- Додати до чинного вибору шаблонів зрозумілі готові приклади короткого message, Conventional Commits (`feat`/`fix`), refactor, tests і docs. Показати, що користувач замінює у subject/body, без автоматичного Commit чи заміни власних шаблонів.
+- Результат 2026-10-25: Commit → Templates → Examples має 9 готових прикладів: Blank, Short, feat/fix/refactor/test/docs/chore та Summary and changed files. `[текст]` замінюється користувачем, `%|` задає cursor, `${files:3}` вставляє staged filenames. Configure → Use an example заповнює редагований candidate, Add/OK зберігає як власний шаблон. Власні templates/default і preferences не перезаписуються прикладами. commitMessageTemplate **9 pass**, без skips (`/tmp/git-manager-template-final-tests.log`); новий пакет готується.
+
 ## B067 — Working Files і журнал прив'язані до активної гілки
 
 - Вимога користувача 2026-10-25: **Working Files і журнал завжди на активній (checkout) гілці**. Сам вибір іншої гілки в дереві не має переключати їхню базову гілку; фактичний Checkout змінює активну гілку й оновлює обидві панелі.
 - Перевірка коду: `RepoView` передає `ReferenceWidget::referenceChanged` безпосередньо в `mCommits->setReference(ref)`, а `referenceSelected` вибирає commit цільового ref. Отже, навігаційний вибір наразі змінює журнал незалежно від HEAD; потрібне розділення selection для команд над ref і робочого контексту HEAD. Не заблокувати явний перегляд історичного коміту, stash або спеціальний subtree перегляд; їхню поведінку звірити з цією вимогою окремо.
-- Статус: відкрите завдання; записано під час поточного етапу без його переривання.
+- Результат 2026-10-25: журнал початково прив'язаний до actual HEAD; branch selection не змінює Working Files чи journal root, Checkout оновлює їх лише після успіху. Явний historical selection збережений. OperationErrors **14 pass**, ClipboardActions **6 pass**, Workspace historical metadata й partial Commit перевірені після інтеграції. Новий пакет готується.
 
 Користувач схвалив реалізацію поточного етапу 2026-10-24 і визначив фінальну версію **0.9.0**. Етап закрито після успішного GitHub Actions; незавершені записи нижче залишаються для наступних цілей. Історичні згадки 0.3 та Alpha збережені як історія, а не чинний номер релізу.
 
@@ -13,7 +19,7 @@
 - Пряме побажання користувача після завершення 0.9.0: додати GitHub release flow та автотеги.
 - Після успішних перевірок релізного коміту в `main` створювати тег `vX.Y.Z` за версією проєкту та GitHub Release з `.deb`, SHA-256 і файлом версії. Пакет має відповідати саме позначеному коміту.
 - Повторний запуск не створює дублікатів, не переносить наявний тег і не запускає нескінченний цикл збірок. Конфлікт версії/тега чи помилка публікації мають бути видимими. PR-запуски не публікують релізи.
-- Статус: беклог наступної цілі; у поточному workflow є CI artifacts, автоматичний release/tag ще не реалізовані.
+- Статус 2026-10-25: workflow/helper реалізовані; **10 локальних contract tests**, actionlint та syntax check пройшли. Публікація використовує незмінний artifact успішної збірки main, перевіряє tag SHA й assets, підтримує retry без перезапису. Remote CI та перша main publication ще не підтверджені; B065 не закритий. Деталі — `docs/RELEASING.md`.
 
 ## B066 — Діалоги помилок локальних Git-операцій
 
@@ -247,6 +253,9 @@
 
 ## B030 — Subtree у навігації й графі
 
+- Пріоритет користувача 2026-10-25: **увесь напрям subtree — максимально непріоритетний**. Нових доробок цього напряму зараз не починати; пріоритет мають щоденні Commit/Discard/Checkout/Merge, конфлікти та Git Flow. Наявна реалізація залишається.
+- Уточнення користувача 2026-10-25: **Subtree Reset відкласти**. Ця команда виключена з поточної цілі «закрити беклог»; не підміняти її довільним reset. Решта реалізованої subtree-навігації та integration лишається в чинному сценарії.
+
 - Продовження B028: persistent Subtrees category з реальними local refs, folder icons для доведених remote subtree refs, наскрізний фільтр prefix/ref/remote і контекстні Pull/Split/Push із захопленим Record.
 - Discovery існуючих native imports — cancellable asynchronous worker/cache; GUI й paint не обходять історію. Root markers — справжні parentless roots, не shallow boundary. Popup refs не змінювати.
 - Folder-only subtree вибирає історію prefix; при поверненні до звичайної гілки відновити попередній path filter, зберігши ручні зміни фільтра користувачем. Не створювати фальшиві Git references.
@@ -265,7 +274,7 @@
 
 - Follow-up після поточного етапу: target tree після conflict resolution зберігається checkpoint JSON та звичайними native Git references/reflogs. Окремо перевірити forced reflog expire/prune під час довгої Split pause; Git GC не вважає довільний JSON коренем досяжності.
 - За підтвердженої втрати об'єктів додати private tree anchor ref із перевіреним owner nonce й terminal cleanup. Звичайні Split/reopen/Restore/Abort fixtures не є доказом recovery після ручного aggressive GC.
-- Статус: припущення для окремого native probe; не відтворена поточна помилка і не блокер звичайного сценарію цього етапу.
+- Результат 2026-10-25: втрата unreachable target tree після forced GC відтворена native probe. Додано private owner-qualified tree anchor до destructive reset; reopen перевіряє session/worktree/source/OID, cleanup видаляє лише власні matching refs. SplitCheckpointGc **10 pass**, InteractiveRebase **32 pass**, без skips: actual GC, Restore/Continue/Abort, main/linked worktrees, missing/changed anchor, retained failed recovery й дві linked sessions. Негативний контроль без anchor справді втрачає tree. Новий пакет готується.
 
 ## B033 — Primary Commit під час чистої native pause
 
@@ -357,34 +366,34 @@
 
 - Побажання користувача 2026-10-24: коли гілку видалено з `origin`, відповідна локальна гілка має отримати зрозумілу позначку про відсутність remote/upstream-гілки, а застосунок — запропонувати її локальне видалення.
 - Пропозиція має залишати користувачеві вибір; автоматично локальні гілки не видаляти. Перед видаленням враховувати поточну гілку та локальні незлиті коміти, щоб не втратити роботу.
-- Статус: записано в беклог; реалізацію та перевірки не розпочато за вказівкою користувача.
+- Результат 2026-10-25: ordinary Fetch перевіряє фактично advertised remote heads; без autoprune пропонує явний Prune and Review, не змінюючи preference. Missing upstream позначений локально, видалення лише вибраних merged/noncurrent/non-worktree гілок після повторної перевірки ref/OID, URL/mappings і locks. BranchTracking **11 pass**, без skips; absent upstream перевіряється в тій самій prepared transaction. Новий пакет готується.
 
 ### B048 — Зрозумілий запуск Conflict Solver і double-click конфліктного файла
 
 - Репорт користувача 2026-10-24: незрозуміло, як запустити вбудований Conflict Solver; подвійний клік на конфліктному файлі його не відкриває. Очікування — відкриття розв'язання конфлікту подвійним кліком.
 - Пряме уточнення користувача: потрібне **окреме вікно Conflict Solver**, яке відкривається **подвійним кліком на конфліктному файлі**. Перемикання на вбудований Unified diff не задовольняє цю вимогу.
 - Read-only перевірка коду: чинне розв'язання конфліктів вбудоване в Unified diff (Use Ours / Use Theirs, Save і staging після resolution); side-by-side для конфлікту перемикається на Unified. Це не окремий діалог resolver. Попереднє формулювання про реалізований Conflict Solver не пояснювало цього обмеження.
-- Статус: записано в беклог; поведінку встановленої збірки не відтворювали, код не змінювали.
+- Результат 2026-10-25: double-click конфліктного файла відкриває окремий Conflict Solver у Main/History. Base/Ours/Theirs, editable Result, Save and Mark Resolved, Cancel; stale HEAD/index/Working guards, збереження стороннього staging. ConflictSolver **13 pass**, без skips; обидва screenshots переглянуті. Новий пакет готується.
 
 ### B049 — Видимі Abort і Continue під час merge
 
 - Вимога користувача 2026-10-24; новий референс `.reference/Screenshot_20261024_102141.png` переглянуто. Угорі показано повідомлення про merging-state та кнопку Abort.
 - Під час конфліктів має бути видима кнопка **Abort** для скасування поточного merge. Коли всі конфлікти розв'язані й стан готовий до продовження, має бути кнопка **Continue** для завершення операції. Доступність має відповідати фактичному Git-стану.
 - Continue — пряма вимога користувача; на наданому зображенні ця кнопка не показана.
-- Статус: записано в беклог; реалізацію та перевірки не розпочато.
+- Результат 2026-10-25: pending operation має видимі Abort/Continue в обох перспективах; Continue перевіряє actual index без конфліктів і маршрутизується до власника операції. OperationErrors **14 pass**, FlowToolbar **11**, GitFlowSequentialRecovery **6**; Workspace recovery перевірено. Новий пакет готується.
 
 ### B050 — Зелене позначення комітів, наявних лише на remote
 
 - Вимога користувача 2026-10-24 до нижнього журналу; референс `.reference/Screenshot_20261024_102141.png` переглянуто.
 - Зелені коміти означають коміти, які вже є на remote, але ще відсутні в локальній гілці. Семантику кольору уточнив користувач; позначення має відображати різницю історій remote і локальної гілки.
-- Статус: записано в беклог; реалізацію та перевірки не розпочато.
+- Результат 2026-10-25: incoming зелений, outgoing помаранчевий відносно actual HEAD та configured upstream; сторонні refs не змінюють класифікацію. CommitPublication **8 pass**, без skips: equal/outgoing/incoming/diverged, Main/History/picker, pages/filter і unchanged-ref deepen. Shallow boundary bytes інвалідують cache та parsed graph reader. Новий пакет готується.
 
 ### B051 — Закривати діалог після успішного завершення операції
 
 - Репорт користувача 2026-10-24: після натискання **Continue Integration** операція успішно виконалася, але замість закриття застосунок показав діалог створення нової feature.
 - Очікування: після успішного завершення Continue Integration діалог закривається. Не перемикати його на наступну контекстну дію й не відкривати Start Feature без окремої команди користувача.
 - Пряма вимога «і так з усіма»: застосувати таку поведінку до всіх аналогічних діалогів операцій — успішне завершення закриває діалог, а не запускає чи пропонує в ньому іншу операцію. Помилка або незавершений recovery не є успішним завершенням.
-- Статус: записано в беклог; реалізацію та перевірки не розпочато.
+- Результат 2026-10-25: успішне завершення Flow, native rebase та subtree operation закриває діалог; pending/conflict/error залишає recovery відкритим. FlowFinishOptions **13 pass**, GitFlowRemoteStart **7**, InteractiveRebase **32**, SubtreeWorkflow **12**, без skips. Новий пакет готується.
 
 ### Діагностика репортів B046–B053 — 2026-10-24
 
@@ -404,7 +413,7 @@
 - Новий референс користувача `.reference/Screenshot_20261025_113612.png` (2026-10-25) переглянуто. Текстовий опис: мітка локальної `feature/ci-cd` стоїть на верхньому коміті; окрема мітка `origin` — на нижчому коміті. Два коміти вище origin та ребро між ними помаранчеві, історія нижче — сіра. Так прямо видно відстань між локальним tip і remote tip, а не лише лічильник біля гілки.
 - Вимога: позначати розрив origin і локальної гілки в журналі за цим референсом: окремі refs на їхніх фактичних комітах і зрозуміле забарвлення outgoing ділянки. Для протилежного напрямку врахувати B050 (зелені incoming коміти); screenshot підтверджує саме локальне випередження, а не поведінку diverged histories.
 - Перевірка коду: `CommitList` уже має orange local-only/gray other, але класифікує reachable від усіх local refs мінус усі remote refs; це не тотожне різниці поточної гілки та її origin upstream. `ReferenceModel::trackingText()` показує ahead/behind/diverged числа в дереві гілок — це інше місце й не заміна позначень у журналі. Потрібно звірити label placement і scope забарвлення з active branch/upstream, включно з однаковими tips і розходженням історій.
-- Статус: відкрите завдання на узгодження журналу з референсом; зображення та поточну класифікацію перевірено.
+- Результат 2026-10-25: окремі refs стоять на фактичних tips, outgoing ділянка помаранчева, incoming зелена, спільна нейтральна. Scope actual HEAD/configured upstream, а не всі local мінус усі remote. CommitPublication **8 pass**, без skips; screenshots Main/History переглядаються перед передачею пакета.
 
 ### B063 — Checkout links-resolving → ci-cd: непомітна відмова через staged changes
 
@@ -412,7 +421,7 @@
 - Причина конкретного випадку підтверджена: є 7 staged paths (3 Modified, 4 Added), зокрема `AGENTS.md`; цільова гілка також змінює цей файл. Native `git read-tree --dry-run -m -u HEAD refs/heads/feature/ci-cd` відмовив: `Entry 'AGENTS.md' would be overwritten by merge. Cannot merge.` Dry-run не перемикає HEAD, не переписує index/Working; його запуск потребував тимчасового index.lock. Merge/bisect session і pre-existing index.lock відсутні; ci-cd не зайнята іншим worktree.
 - UI-проблема: `RepoView::checkout()` записує помилку й список conflicts лише в LogEntry, а пропозицію stash — посиланням усередині Output. Видимого діалогу відмови немає. `ReferenceView::checkout()` безумовно emit checkedOut навіть після невдалого checkout, що також не відображає реальний результат.
 - Очікування: видиме пояснення, які локальні зміни блокують checkout, і явний безпечний вибір Commit / Stash та перемкнутися / Cancel. Не відкидати чи переносити незакомічені зміни мовчки; зберегти staging. `checkedOut`/selection відображають лише успіх. Робочі зміни користувача під час діагностики не чіпали.
-- Статус: відкрите завдання на виправлення повідомлення й сценарію blocked checkout; конкретний блокер підтверджений native dry-run.
+- Результат 2026-10-25: видимий діалог із причиною/files/details і Commit Changes… / Stash and Checkout / Cancel. Commit зберігає draft/partial staging; Stash перевіряє snapshot і target повторно та лишає saved stash доступним. Сигнал checkout лише за успіху. OperationErrors **14 pass**, без skips; перевірено зміну target під час stash та збережені bytes/index. Новий пакет готується.
 
 ### B062 — Rename локальної гілки не працює з дерева гілок
 
@@ -462,7 +471,7 @@
 - Вимога користувача 2026-10-24: у файловому списку **State має бути написаний словом, а не бейджиком**.
 - Причина поточного вигляду підтверджена по коду: `DiffTreeModel::StatusRole` повертає однолітерні Git status codes; `ViewDelegate::paint()` перетворює їх на `Badge::Label::Type::Status` через `Badge::paint()`. Тобто бейдж — явний renderer, а не випадкова тема Qt.
 - Очікування: текстові назви станів у колонці State, без однолітерних бейджів. Врахувати staging state (Staged / Unstaged / Partially Staged), конфлікти та Git-статус файла; не змішувати факт staging з Modified/Added/Deleted. Зміна presentation не повинна змінювати index чи selection; застосувати також до файлового списку Commit dialog.
-- Статус: відкрите завдання на виправлення відображення; чинний renderer перевірено по коду.
+- Результат 2026-10-25: State показує слова, включно з Modified, Staged та Partially staged, у колонці й tree mode. FilePresentation **4 pass**, без skips; Main/History screenshots переглянуті, Git-стан не змінюється. Новий пакет готується.
 
 ### B056 — Автоматично Stage виділені файли за командою Commit
 
@@ -470,7 +479,7 @@
 - Перевірка коду: toolbar Commit викликає `RepoView::commit()`, який лише робить `focusPanel(CommitPanel)`; на цьому вході немає staging виділених файлів. Commit dialog використовує наявний CommitEditor та окремі checkbox для зміни index, тому саме виділення зараз не виконує потрібну дію.
 - Пряме уточнення користувача: **лише виділені файли потрапляють у діалог коміту**, і вони **вже позначені як staged**. Це обмеження і списку в діалозі, і фактичного складу коміту; простого staging вибору з показом/комітом усього index недостатньо.
 - Очікування: команда Commit переносить актуальний вибір файлів у staging і відкриває діалог лише з цими файлами. Не stage сторонні невиділені Working changes; сторонні вже staged зміни зберегти в index і не включати до цього коміту. Помилка staging має бути видимою й не дозволяти мовчки закомітити неповний очікуваний набір. За відсутності вибору не stage всі файли неявно. Generate Message (B055) має аналізувати саме цей обмежений набір коміту.
-- Статус: відкрите завдання на реалізацію; відсутність staging на вході Commit підтверджена по коду.
+- Результат 2026-10-25: toolbar Commit stage-ить actual selection, показує лише його із Checked state та комітить isolated HEAD+selected-index tree; стороннє staging/Working лишається. Без selection використовується чинний index із partial staging. CommitWorkflow **19 pass**, без skips; actual toolbar у Main/History, selected/unborn/amend і точні blob exclusions перевірені. Cancel зберігає staging/draft; наступний Commit застосовує актуальне виділення. Новий пакет готується.
 
 ### B055 — Генерація commit message через LLM
 
@@ -479,14 +488,14 @@
 - Перевірка поточного коду: LLM/provider інтеграції в `src/` не знайдено. Окремий Commit dialog створюється в `DetailView.cpp` (objectName `WorkspaceCommitDialog`) і використовує `CommitEditor`; є `message()`/`setMessage()` та звичайна генерація тексту зі списку файлів, але не аналіз змін моделлю. Це нова можливість.
 - Місце інтеграції: явна кнопка генерації в наявному Commit dialog; аналізувати snapshot змін, які справді потраплять у коміт (зокрема partial staging), а не всі Working changes. Врахувати amend і вже введену чернетку; результат доступний для перегляду/редагування перед звичайним Commit. Не робити автоматичний Commit/Push.
 - Для реалізації визначити підтримувані provider/endpoint/model, спосіб зберігання credentials та налаштування prompt/мови. Конкретного провайдера користувач ще не обрав. Запит лише за явною дією; має бути зрозуміло, куди надсилається diff. Потрібні асинхронність, Cancel, зрозумілі помилки та захист чернетки від запізнілої відповіді чи зміненого staging.
-- Статус: відкрите завдання на реалізацію; наявний шлях Commit і відсутність LLM інтеграції перевірено по коду.
+- Результат 2026-10-25: Generate Message у Commit dialog, налаштовувані OpenAI-compatible endpoint/model/prompt/language, API key через env або лише поточний запит. Показано точний diff і destination; асинхронні Generate/Cancel/preview/Use Message, явна undoable заміна draft. Stale draft/index/HEAD/amend відхиляє відповідь; tokens не зберігаються. CommitWorkflow **19 pass**, без skips, включно з loopback HTTP request/cancel/late response і закриттям window під час запиту. Новий пакет готується.
 
 ### B054 — Не зберігається ширина колонок Files після restart
 
 - Репорт користувача 2026-10-24: змінений розмір колонок файлового списку не відновлюється після перезапуску.
 - Причина підтверджена по коду: stagedFiles/unstagedFiles у `DoubleTreeWidget` створюють TreeView, призначають model і порядок секцій через `moveSection`, але не зберігають/відновлюють `QHeaderView::saveState/restoreState` чи ширини секцій. `TreeView` також не має такого persistence. Наявний `saveState` у DoubleTreeWidget стосується splitter, а не header.
 - Очікування: ручні ширини колонок файлових списків зберігаються та відновлюються після restart/reopen. Врахувати обидві перспективи та staged/unstaged списки; автоматичний layout не має перезаписувати ручні ширини.
-- Статус: відкрите завдання на виправлення; відсутність persistence підтверджена.
+- Результат 2026-10-25: ручні ширини header зберігаються окремо для Main/History та файлових списків, відновлюються після model setup без зміни порядку секцій. CommitFiles має Interactive resize. FilePresentation **4 pass**, без skips, із restart/reopen. Новий пакет готується.
 
 ### B053 — Центрування екшнів diff та напрямні шеврони
 
@@ -508,4 +517,4 @@
 - Повідомлення має зрозуміло називати операцію, причину відмови/аварії та відомий фактичний результат, а не залишати користувачеві лише внутрішній числовий код і refs. Не стверджувати успіх чи незмінність remote без перевірки.
 - Підтверджений сценарій: чиста `feature/ci-cd` містила merge configured parent, але не містила чотирьох комітів remote feature. Після свіжого Fetch звичайний merge remote feature завершився без конфліктів; Push без force успішний. Причина розходження підтверджена: чинний Fetch+Integrate інтегрує parent, але не upstream самої feature.
 - Потрібне виправлення: враховувати розходження з upstream поточної feature у сценарії Fetch+Integrate, пропонувати безпечне узгодження історій і показувати зрозумілу причину та дію для non-fast-forward. Успішна інтеграція parent не має приховувати невирішене розходження з push destination.
-- Статус: відкрите завдання на виправлення застосунку; причина підтверджена, ручне узгодження та Push користувацької гілки виконано.
+- Результат 2026-10-25: Fetch+Integrate спочатку узгоджує fetched upstream feature, потім configured parent; конфлікт першого кроку має durable reopen/Continue/Abort. Небезпечний published Rebase відмовляє з пропозицією Merge. Push non-fast-forward пояснює причину й пропонує Fetch Remote for Review. GitFlow та GitFlowSequentialRecovery пройшли без skips; точні ancestry/content/remote та відмова без local ref changes перевірені. Новий пакет готується.

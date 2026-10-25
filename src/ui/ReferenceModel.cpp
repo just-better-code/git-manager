@@ -73,8 +73,10 @@ void ReferenceModel::subtreesFinished() {
   if (mRunningSubtreeGeneration != mSubtreeGeneration) { requestSubtrees(); return; }
   const auto result = mSubtreeWatcher.result();
   if (result.canceled || !mHierarchical) return;
+  const bool emptyPresentation = mSubtrees.records.isEmpty() && result.records.isEmpty() &&
+      mSubtrees.error.isEmpty() && result.error.isEmpty();
   mSubtrees = result; mSubtreeLoading = false;
-  beginResetModel(); buildHierarchy(); endResetModel();
+  if (!emptyPresentation) { beginResetModel(); buildHierarchy(); endResetModel(); }
   emit subtreeRootsChanged(mSubtrees.rootCommits);
 }
 
@@ -340,7 +342,7 @@ void ReferenceModel::buildHierarchy() {
       node->subtree = subtree;
     }
   }
-  if (!mSubtrees.records.isEmpty() || mSubtreeLoading || !mSubtrees.error.isEmpty()) {
+  if (!mSubtrees.records.isEmpty() || !mSubtrees.error.isEmpty()) {
     auto section = append(mRoot.data(), tr("Subtrees"), ":subtrees", "folder-open");
     section->tooltip = mSubtreeLoading ? tr("Reading native subtree history…") : mSubtrees.error;
     for (const auto &record : mSubtrees.records) {

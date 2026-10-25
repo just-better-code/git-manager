@@ -3,12 +3,16 @@
 #include "git/Config.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
+#include "ui/ReferenceWidget.h"
+#include "ui/ReferenceView.h"
+#include "ui/CommitList.h"
 #include <git2/sys/errors.h>
 #include <QFile>
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QTimer>
 
 class TestOperationErrors : public QObject {
   Q_OBJECT
@@ -96,6 +100,96 @@ private slots:
     QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("topic\n"));
     QVERIFY(!errorDialog(view));
   }
+  void blockedCheckoutCommitPreservesStagingAndDoesNotSwitch() {
+    Fixture f; write(QDir(f.root).filePath(f.file), "staged\n"); git(f.root, {"add", f.file});
+    write(QDir(f.root).filePath(f.file), "working draft\r\n");
+    auto view = f.open(true);
+    const auto index = read(f.repo->dir().filePath("index"));
+    QSignalSpy checked(view, &RepoView::checkoutSucceeded);
+    view->checkout(f.repo->lookupBranch("topic", GIT_BRANCH_LOCAL));
+    QTRY_VERIFY(errorDialog(view));
+    errorDialog(view)->findChild<QPushButton *>("CommitBeforeCheckout")->click();
+    QTRY_VERIFY(view->findChild<QDialog *>("WorkspaceCommitDialog")->isVisible());
+    QCOMPARE(git(f.root, {"branch", "--show-current"}), QByteArray("main")); QCOMPARE(checked.size(), 0);
+    QCOMPARE(read(f.repo->dir().filePath("index")), index);
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("working draft\r\n"));
+  }
+  void stashAndCheckoutRetainsExactIndexAndWorkingInStash_data() {
+    QTest::addColumn<bool>("changeTarget");
+    QTest::newRow("checkout") << false; QTest::newRow("target changed after save") << true;
+  }
+  void stashAndCheckoutRetainsExactIndexAndWorkingInStash() {
+    QFETCH(bool, changeTarget); Fixture f;
+    write(QDir(f.root).filePath(f.file), "staged\n"); git(f.root, {"add", f.file});
+    write(QDir(f.root).filePath(f.file), "working draft\r\n");
+    write(QDir(f.root).filePath("private.bin"), QByteArray("private\0bytes", 13));
+    auto view = f.open(true); const auto before = git(f.root, {"rev-parse", "HEAD"});
+    QSignalSpy checked(view, &RepoView::checkoutSucceeded);
+    view->checkout(f.repo->lookupBranch("topic", GIT_BRANCH_LOCAL)); QTRY_VERIFY(errorDialog(view));
+    if (changeTarget) connect(f.repo->notifier(), &git::RepositoryNotifier::referenceUpdated, view,
+        [root = f.root, before](const git::Reference &) {
+      QProcess probe; probe.start("git", {"-C", root, "rev-parse", "--verify", "refs/stash"}); probe.waitForFinished();
+      if (!probe.exitCode()) git(root, {"update-ref", "refs/heads/topic", QString::fromLatin1(before)});
+    });
+    auto stash = errorDialog(view)->findChild<QPushButton *>("StashBeforeCheckout"); QVERIFY(stash && stash->isEnabled()); stash->click();
+    if (changeTarget) { QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("StashCheckoutError"), 15000); QCOMPARE(checked.size(), 0); }
+    else QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 15000);
+    QCOMPARE(git(f.root, {"branch", "--show-current"}), changeTarget ? QByteArray("main") : QByteArray("topic"));
+    const auto saved = git(f.root, {"rev-parse", "refs/stash"}); QVERIFY(!saved.isEmpty());
+    QCOMPARE(git(f.root, {"show", "refs/stash^2:" + f.file}), QByteArray("staged"));
+    QCOMPARE(git(f.root, {"show", "refs/stash:" + f.file}), QByteArray("working draft"));
+    QTemporaryDir restored;
+    git(f.root, {"worktree", "add", "--detach", restored.path(), QString::fromLatin1(before)});
+    git(restored.path(), {"stash", "apply", "--index", QString::fromLatin1(saved)});
+    QCOMPARE(read(QDir(restored.path()).filePath(f.file)), QByteArray("working draft\r\n"));
+    QCOMPARE(git(restored.path(), {"show", ":" + f.file}), QByteArray("staged"));
+    QCOMPARE(read(QDir(restored.path()).filePath("private.bin")), QByteArray("private\0bytes", 13));
+  }
+  void staleCheckoutReviewRefusesStashBeforeWrites() {
+    Fixture f; write(QDir(f.root).filePath(f.file), "private draft\n"); auto view = f.open(true);
+    view->checkout(f.repo->lookupBranch("topic", GIT_BRANCH_LOCAL)); QTRY_VERIFY(errorDialog(view));
+    const auto head = git(f.root, {"rev-parse", "HEAD"});
+    git(f.root, {"update-ref", "refs/heads/topic", QString::fromLatin1(head)});
+    errorDialog(view)->findChild<QPushButton *>("StashBeforeCheckout")->click();
+    QVERIFY(errorDialog(view)->informativeText().contains("changed"));
+    QCOMPARE(git(f.root, {"for-each-ref", "refs/stash"}), QByteArray());
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("private draft\n"));
+    QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head);
+  }
+  void selectingAnotherBranchKeepsWorkingFilesAndJournalOnHead() {
+    Fixture f; write(QDir(f.root).filePath("other.txt"), "working change\n");
+    auto view = f.open(true); auto graph = view->findChild<CommitList *>(); QVERIFY(graph);
+    auto ids = [graph] {
+      QStringList result;
+      for (int row = 0; row < graph->model()->rowCount(); ++row) {
+        const auto commit = graph->model()->index(row, 0).data(CommitList::CommitRole).value<git::Commit>();
+        if (commit.isValid()) result << commit.id().toString();
+      }
+      return result;
+    };
+    const auto before = ids(); const auto selected = graph->currentIndex();
+    QVERIFY(before.contains(QString::fromLatin1(git(f.root, {"rev-parse", "HEAD"}))));
+    view->selectReference(f.repo->lookupBranch("topic", GIT_BRANCH_LOCAL));
+    QCoreApplication::processEvents();
+    QCOMPARE(ids(), before); QCOMPARE(graph->currentIndex(), selected);
+    QVERIFY(view->commits().isEmpty());
+    QCOMPARE(read(QDir(f.root).filePath("other.txt")), QByteArray("working change\n"));
+    const auto historical = f.repo->head().target();
+    view->setWorkspaceLayout(RepoView::HistoryLayout);
+    view->selectCommit(historical, f.file);
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading() && !view->commits().isEmpty(), 15000);
+    QCOMPARE(view->commits().first().id(), historical.id());
+    auto metadata = view->findChild<QWidget *>("HistoricalCommitDetails"); QVERIFY(metadata);
+    QTRY_VERIFY(metadata->isVisible());
+    view->selectReference(f.repo->lookupBranch("main", GIT_BRANCH_LOCAL));
+    QCoreApplication::processEvents();
+    QCOMPARE(view->commits().first().id(), historical.id()); QVERIFY(metadata->isVisible());
+    write(QDir(f.root).filePath("other.txt"), "other base\n");
+    view->checkout(f.repo->lookupBranch("topic", GIT_BRANCH_LOCAL));
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
+    QVERIFY(ids().contains(QString::fromLatin1(git(f.root, {"rev-parse", "topic"}))));
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("topic\n"));
+  }
   void closingOwnerCancelsQueuedError() {
     Fixture f; auto view = f.open();
     git_error_clear();
@@ -108,6 +202,49 @@ private slots:
     QTest::addColumn<bool>("interactive");
     QTest::newRow("interactive") << true;
     QTest::newRow("background") << false;
+  }
+  void nonFastForwardPushExplainsDestinationAndOffersFetch() {
+    Fixture f; QTemporaryDir remote, peer;
+    git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(f.root, {"remote", "add", "origin", remote.path()});
+    git(f.root, {"push", "-u", "origin", "main"});
+    git(peer.path(), {"clone", remote.path(), "."});
+    write(QDir(peer.path()).filePath("incoming.txt"), "incoming\n"); git(peer.path(), {"add", "."});
+    git(peer.path(), {"-c", "user.name=Remote", "-c", "user.email=remote@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "Incoming"});
+    git(peer.path(), {"push"});
+    const auto remoteBefore = git(remote.path(), {"rev-parse", "main"});
+    auto view = f.open(); QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->push();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 15000); QVERIFY(!finished.first()[1].toBool());
+    auto dialog = view->findChild<QMessageBox *>("PushErrorDialog"); QVERIFY(dialog);
+    QVERIFY(dialog->text().contains("destination refs/heads/main"));
+    QVERIFY(dialog->text().contains("Fetch")); QVERIFY(dialog->text().contains("merge"));
+    QVERIFY(dialog->findChild<QPushButton *>("FetchRejectedPushRemote"));
+    QCOMPARE(git(remote.path(), {"rev-parse", "main"}), remoteBefore);
+    QVERIFY(!dialog->text().contains("-11"));
+  }
+  void ordinaryMergeRecoveryBarTracksStagedResolutionAndAbort() {
+    Fixture f;
+    write(QDir(f.root).filePath(f.file), "main conflict\n"); git(f.root, {"add", "."}); git(f.root, {"commit", "-m", "Main conflict"});
+    QCOMPARE(QProcess::execute("git", {"-C", f.root, "merge", "--no-edit", "topic"}), 1);
+    auto view = f.open(true);
+    auto bar = view->findChild<QWidget *>("WorkspaceRecovery");
+    auto next = view->findChild<QPushButton *>("WorkspaceContinue");
+    auto abort = view->findChild<QPushButton *>("WorkspaceAbort");
+    QVERIFY(bar && next && abort); QTRY_VERIFY(bar->isVisible());
+    QVERIFY(!next->isEnabled()); QVERIFY(abort->isEnabled());
+    write(QDir(f.root).filePath(f.file), "resolved\n"); git(f.root, {"add", f.file}); view->refresh();
+    QTRY_VERIFY(next->isEnabled());
+    next->click();
+    QTRY_VERIFY(view->findChild<QDialog *>("WorkspaceCommitDialog")->isVisible());
+    view->findChild<QDialog *>("WorkspaceCommitDialog")->reject();
+    QTimer::singleShot(0, view, [view] {
+      for (auto question : view->findChildren<QMessageBox *>())
+        if (auto yes = question->button(QMessageBox::Yes)) yes->click();
+    });
+    abort->click(); QTRY_VERIFY(!bar->isVisible());
+    QCOMPARE(git(f.root, {"status", "--porcelain"}), QByteArray());
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("main conflict\n"));
   }
   void fetchKeepsItsOwnDialogAndBackgroundPolicy() {
     QFETCH(bool, interactive);

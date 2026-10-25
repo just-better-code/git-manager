@@ -42,80 +42,101 @@
 #include <QStyledItemDelegate>
 #include <QTextLayout>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QtConcurrent>
 #include <atomic>
 #include <memory>
 #include <git2/repository.h>
 #include <git2/refs.h>
+#include <git2/branch.h>
 
 namespace {
 
 // FIXME: Factor out into theme?
 const QColor kTaintedColor = Qt::gray;
 const QColor kLocalCommitColor(226, 137, 55);
+const QColor kIncomingCommitColor(57, 158, 92);
 const QColor kSharedCommitColor(145, 151, 158);
 
 struct PublicationSnapshot {
   QSet<git::Id> localOnly;
+  QSet<git::Id> upstreamOnly;
   QMap<QByteArray, git::Id> refs;
+  QByteArray shallowKey;
+  QString commonDir;
   bool valid = false;
   bool evaluated = false;
 };
 
+class GraphReaderLifetime : public QObject {
+public:
+  explicit GraphReaderLifetime(QObject *parent) : QObject(parent) {}
+  QList<git::Repository> readers;
+};
+
 PublicationSnapshot publicationSnapshot(const QString &gitDir,
                                         const PublicationSnapshot &previous,
-                                        const std::shared_ptr<std::atomic_bool> &canceled = {}) {
+                                        const std::shared_ptr<std::atomic_bool> &canceled = {},
+                                        const QString &activeReference = {}) {
   PublicationSnapshot result;
   git_repository *rawRepo = nullptr;
   if (git_repository_open(&rawRepo, gitDir.toUtf8().constData()) < 0) return result;
   std::unique_ptr<git_repository, decltype(&git_repository_free)> repo(rawRepo, git_repository_free);
-  git_revwalk *rawWalk = nullptr;
-  if (git_revwalk_new(&rawWalk, repo.get()) < 0) return result;
-  std::unique_ptr<git_revwalk, decltype(&git_revwalk_free)> walk(rawWalk, git_revwalk_free);
-  git_reference_iterator *rawIterator = nullptr;
-  if (git_reference_iterator_new(&rawIterator, repo.get()) < 0) return result;
-  std::unique_ptr<git_reference_iterator, decltype(&git_reference_iterator_free)> refs(rawIterator, git_reference_iterator_free);
-  const char *name = nullptr;
-  int status;
-  while ((status = git_reference_next_name(&name, refs.get())) == 0) {
-    if (canceled && *canceled) return {};
-    const QByteArray ref(name);
-    if (!ref.startsWith("refs/heads/") && !ref.startsWith("refs/remotes/")) continue;
-    git_oid oid;
-    if (git_reference_name_to_id(&oid, repo.get(), name) < 0) return {};
-    result.refs.insert(ref, git::Id(oid));
-    if (ref.startsWith("refs/heads/")) {
-      if (git_revwalk_push_ref(walk.get(), name) < 0) return result;
-    } else if (ref.startsWith("refs/remotes/")) {
-      if (git_revwalk_hide_ref(walk.get(), name) < 0) return result;
-    }
+  result.commonDir = QString::fromUtf8(git_repository_commondir(repo.get()));
+  QFile shallow(QDir(result.commonDir).filePath("shallow"));
+  if (shallow.exists()) {
+    if (!shallow.open(QIODevice::ReadOnly)) return result;
+    result.shallowKey = QByteArray("present\0", 8) + shallow.readAll();
+    if (shallow.error() != QFileDevice::NoError) return result;
   }
-  if (status != GIT_ITEROVER) return result;
-  if (previous.evaluated && previous.refs == result.refs) return previous;
+  git_reference *rawLocal = nullptr;
+  const auto lookup = activeReference.startsWith("refs/heads/")
+      ? git_reference_lookup(&rawLocal, repo.get(), activeReference.toUtf8().constData())
+      : git_repository_head(&rawLocal, repo.get());
+  if (lookup < 0) return result;
+  std::unique_ptr<git_reference, decltype(&git_reference_free)> local(rawLocal, git_reference_free);
+  if (!git_reference_is_branch(local.get()) || !git_reference_target(local.get())) return result;
+  git_reference *rawUpstream = nullptr;
+  const auto upstreamStatus = git_branch_upstream(&rawUpstream, local.get());
+  std::unique_ptr<git_reference, decltype(&git_reference_free)> upstream(rawUpstream, git_reference_free);
+  result.refs.insert(git_reference_name(local.get()), git::Id(*git_reference_target(local.get())));
+  if (upstreamStatus == GIT_ENOTFOUND) {
+    result.valid = true; result.evaluated = true; return result;
+  }
+  if (upstreamStatus < 0 || !git_reference_target(upstream.get())) return result;
+  result.refs.insert(git_reference_name(upstream.get()), git::Id(*git_reference_target(upstream.get())));
+  if (previous.evaluated && previous.refs == result.refs && previous.shallowKey == result.shallowKey) return previous;
   result.evaluated = true;
   QElapsedTimer elapsed;
   elapsed.start();
-  git_oid oid;
-  while ((status = git_revwalk_next(&oid, walk.get())) == 0) {
-    if (canceled && *canceled) return {};
-    // Large offline histories remain neutral rather than delaying navigation
-    // or presenting a partial classification as complete.
-    if (result.localOnly.size() >= 50000 || elapsed.elapsed() > 250) {
-      result.localOnly.clear();
-      return result;
+  const auto difference = [&](git_reference *start, git_reference *hide, QSet<git::Id> &set) {
+    git_revwalk *rawWalk = nullptr;
+    if (git_revwalk_new(&rawWalk, repo.get()) < 0) return false;
+    std::unique_ptr<git_revwalk, decltype(&git_revwalk_free)> walk(rawWalk, git_revwalk_free);
+    if (git_revwalk_push(walk.get(), git_reference_target(start)) < 0 ||
+        git_revwalk_hide(walk.get(), git_reference_target(hide)) < 0) return false;
+    git_oid oid;
+    int status;
+    while ((status = git_revwalk_next(&oid, walk.get())) == 0) {
+      if ((canceled && *canceled) || result.localOnly.size() + result.upstreamOnly.size() >= 50000 || elapsed.elapsed() > 250)
+        return false;
+      set.insert(git::Id(oid));
     }
-    result.localOnly.insert(git::Id(oid));
+    return status == GIT_ITEROVER;
+  };
+  if (!difference(local.get(), upstream.get(), result.localOnly) ||
+      !difference(upstream.get(), local.get(), result.upstreamOnly)) {
+    result.localOnly.clear(); result.upstreamOnly.clear(); return result;
   }
-  if (status != GIT_ITEROVER) return {};
   result.valid = true;
   return result;
 }
 
-QString publicationDescription(const QVariant &localOnly) {
+QString publicationDescription(const QVariant &localOnly, const QVariant &upstreamOnly) {
   if (!localOnly.isValid()) return QObject::tr("Publication state unavailable.");
-  return localOnly.toBool()
-      ? QObject::tr("Local-only commit — not reachable from known remote branches. Fetch to update remote information.")
-      : QObject::tr("Not marked as local-only. Remote information is based on the last fetch.");
+  if (localOnly.toBool()) return QObject::tr("Outgoing commit — reachable from the active local branch but not its cached upstream. Fetch updates remote information.");
+  if (upstreamOnly.toBool()) return QObject::tr("Incoming commit — reachable from the cached upstream but not the active local branch. Fetch updates remote information.");
+  return QObject::tr("Shared or outside the active branch/upstream difference. Remote information is based on the last fetch.");
 }
 
 const QString kPathspecFmt = "pathspec:%1";
@@ -165,6 +186,7 @@ public:
   }
   CommitModel(const git::Repository &repo, QObject *parent = nullptr)
       : QAbstractListModel(parent), mRepo(repo) {
+    mReaderLifetime = new GraphReaderLifetime(repo.notifier());
     // Connect progress timer.
     connect(&mTimer, &QTimer::timeout, [this] {
       ++mProgress;
@@ -372,12 +394,19 @@ public:
 
       case CommitList::Role::LocalOnlyRole:
         return !status && mPublication.valid ? QVariant(row.localOnly) : QVariant();
+      case CommitList::UpstreamOnlyRole:
+        return !status && mPublication.valid ? QVariant(row.upstreamOnly) : QVariant();
+      case CommitList::ReferenceLabelsRole: {
+        QStringList names;
+        if (!status) for (const auto &ref : row.commit.refs()) names << ref.qualifiedName();
+        return names;
+      }
 
       case CommitList::SubtreeRootRole:
         return !status && mSubtreeRoots.contains(row.commit.id().toString());
 
       case Qt::ToolTipRole:
-        return status ? QVariant() : QVariant(publicationDescription(data(index, CommitList::LocalOnlyRole)) +
+        return status ? QVariant() : QVariant(publicationDescription(data(index, CommitList::LocalOnlyRole), data(index, CommitList::UpstreamOnlyRole)) +
             (data(index, CommitList::SubtreeRootRole).toBool() ? '\n' + tr("Root of an imported subtree.") : QString()));
 
       case CommitList::Role::GraphRole: {
@@ -437,12 +466,13 @@ private:
   using Column = QList<Segment>;
 
   struct Row {
-    Row(const git::Commit &commit, const QVector<Column> &columns, bool localOnly = false)
-        : commit(commit), columns(columns), localOnly(localOnly) {}
+    Row(const git::Commit &commit, const QVector<Column> &columns, bool localOnly = false, bool upstreamOnly = false)
+        : commit(commit), columns(columns), localOnly(localOnly), upstreamOnly(upstreamOnly) {}
 
     git::Commit commit;
     QVector<Column> columns;
     bool localOnly = false;
+    bool upstreamOnly = false;
   };
 
   // Everything the background thread needs to rebuild the walker and the
@@ -466,6 +496,7 @@ private:
   };
 
   struct ResetResult {
+    git::Repository reader;
     QList<Parent> parents;
     QList<Row> rows;
     git::RevWalk walker;
@@ -577,7 +608,8 @@ private:
   }
 
   static QColor commitColor(const git::Commit &commit, const PublicationSnapshot &publication) {
-    return publication.localOnly.contains(commit.id()) ? kLocalCommitColor : kSharedCommitColor;
+    return publication.localOnly.contains(commit.id()) ? kLocalCommitColor :
+        publication.upstreamOnly.contains(commit.id()) ? kIncomingCommitColor : kSharedCommitColor;
   }
 
   // Walk at most one page of commits, updating parents in place and
@@ -633,7 +665,7 @@ private:
       if (graphVisible && pathspec.isEmpty())
         row = columns(commit, rowParents, parents, root);
 
-      result.rows.append(Row(commit, row, publication.localOnly.contains(commit.id())));
+      result.rows.append(Row(commit, row, publication.localOnly.contains(commit.id()), publication.upstreamOnly.contains(commit.id())));
       DebugRefresh("Append commit: " << commit.shortId());
 
       // Bail out.
@@ -652,6 +684,7 @@ private:
   // result rather than mutating model state directly.
   static ResetResult computeReset(const ResetContext &ctx) {
     ResetResult result;
+    result.reader = ctx.repo;
     result.publication = publicationSnapshot(ctx.repo.dir().path(), ctx.publication, ctx.canceled);
     if (ctx.canceled && *ctx.canceled) return result;
 
@@ -722,13 +755,32 @@ private:
   void dispatchResetWalker(bool emitStatusFinishedAfter) {
     if (mPublicationCanceled) *mPublicationCanceled = true;
     mPublicationCanceled = std::make_shared<std::atomic_bool>(false);
-    ResetContext ctx{mRef,
+    auto reader = mWalkRepository.isValid() ? mWalkRepository : mRepo;
+    if (mPublication.evaluated && !mPublication.commonDir.isEmpty()) {
+      QFile shallow(QDir(mPublication.commonDir).filePath("shallow"));
+      QByteArray currentKey;
+      const bool readable = !shallow.exists() || shallow.open(QIODevice::ReadOnly);
+      if (readable && shallow.exists()) currentKey = QByteArray("present\0", 8) + shallow.readAll();
+      if (readable && currentKey != mPublication.shallowKey) {
+        // Parsed libgit2 commits retain shallow grafted parents. Refresh only
+        // the graph reader when Fetch changes the boundary without moving refs.
+        const auto fresh = git::Repository::open(mRepo.dir().path());
+        if (fresh.isValid()) {
+          // Commit/Diff copies can escape to Details and its background worker.
+          // Match their lifetime to the original GUI repository, not this page.
+          mReaderLifetime->readers.append(fresh);
+          reader = fresh;
+        }
+      }
+    }
+    const auto ref = mRef.isValid() ? reader.lookupRef(mRef.qualifiedName()) : mRef;
+    ResetContext ctx{ref,
                      mPathspec,
                      mGraphVisible,
                      mSortDate,
                      mRefsFilter,
                      mShowCleanStatus,
-                     mRepo,
+                     reader,
                      status(),
                      mStatus.isFinished(),
                      emitStatusFinishedAfter,
@@ -746,6 +798,7 @@ private:
     mRows = std::move(result.rows);
     mWalker = std::move(result.walker);
     mPublication = std::move(result.publication);
+    mWalkRepository = std::move(result.reader);
     DebugRefresh("");
     endResetModel();
     emit loadingChanged(false);
@@ -760,6 +813,8 @@ private:
   QFutureWatcher<ResetResult> mReset;
 
   QString mPathspec;
+  git::Repository mWalkRepository;
+  GraphReaderLifetime *mReaderLifetime = nullptr;
   git::Reference mRef;
   git::RevWalk mWalker;
   git::Repository mRepo;
@@ -806,10 +861,17 @@ public:
     const auto &row = mRows[index.row()];
     if (role == Qt::DisplayRole) return row.commit.summary();
     if (role == Qt::ToolTipRole) return row.commit.id().toString() + "\n" + row.commit.summary() +
-        "\n" + publicationDescription(data(index, CommitList::LocalOnlyRole)) +
+        "\n" + publicationDescription(data(index, CommitList::LocalOnlyRole), data(index, CommitList::UpstreamOnlyRole)) +
         (data(index, CommitList::SubtreeRootRole).toBool() ? '\n' + tr("Root of an imported subtree.") : QString());
     if (role == CommitList::LocalOnlyRole)
       return mState.publication.valid ? QVariant(row.localOnly) : QVariant();
+    if (role == CommitList::UpstreamOnlyRole)
+      return mState.publication.valid ? QVariant(row.upstreamOnly) : QVariant();
+    if (role == CommitList::ReferenceLabelsRole) {
+      QStringList names;
+      for (const auto &ref : row.commit.refs()) names << ref.qualifiedName();
+      return names;
+    }
     if (role == CommitList::SubtreeRootRole)
       return mState.subtreeRoots.contains(row.commit.id().toString());
     if (role == CommitList::CommitRole) return QVariant::fromValue(row.commit);
@@ -909,7 +971,7 @@ private:
               row.commit.id().toString().contains(filter, Qt::CaseInsensitive) ||
               author.name().contains(filter, Qt::CaseInsensitive) || author.email().contains(filter, Qt::CaseInsensitive))
             result.rows << (filter.isEmpty() ? row : CommitModel::Row(row.commit,
-                {{CommitModel::Segment(Dot, CommitModel::commitColor(row.commit, result.state.publication))}}, row.localOnly));
+                {{CommitModel::Segment(Dot, CommitModel::commitColor(row.commit, result.state.publication))}}, row.localOnly, row.upstreamOnly));
         }
         if (page.exhausted) result.state.walker = {};
       }
@@ -1080,7 +1142,7 @@ public:
       for (int j = 0; j < segments.size(); ++j) {
         QColor color = colors.at(j).value<QColor>();
         if (palette.color(QPalette::Base).lightness() < 128 &&
-            (color == kLocalCommitColor || color == kSharedCommitColor))
+            (color == kLocalCommitColor || color == kIncomingCommitColor || color == kSharedCommitColor))
           color = color.lighter(125);
         QPen pen(color, 2);
         if (color == kTaintedColor) {
@@ -1092,7 +1154,7 @@ public:
         switch (segments.at(j).toInt()) {
           case Dot:
             painter->setPen(color.isValid() ? QPen(color, 2) : dot);
-            painter->setBrush(index.data(CommitList::LocalOnlyRole).toBool() ? QBrush(color) : Qt::NoBrush);
+            painter->setBrush(index.data(CommitList::LocalOnlyRole).toBool() || index.data(CommitList::UpstreamOnlyRole).toBool() ? QBrush(color) : Qt::NoBrush);
             painter->drawEllipse(QPoint(x1, y2), r, r);
             painter->setBrush(Qt::NoBrush);
             break;

@@ -553,6 +553,17 @@ bool Remote::isShallow() const {
   return isValid() && git_repository_is_shallow(git_remote_owner(d.data())) == 1;
 }
 
+bool Remote::lastAdvertisedHeads(QStringList &qualifiedNames) const {
+  qualifiedNames.clear();
+  if (!isValid()) return false;
+  const git_remote_head **advertised = nullptr; size_t count = 0;
+  if (git_remote_ls(&advertised, &count, d.data())) return false;
+  for (size_t i = 0; i < count; ++i)
+    if (advertised[i]->name && QByteArray(advertised[i]->name).startsWith("refs/heads/"))
+      qualifiedNames << QString::fromUtf8(advertised[i]->name);
+  return true;
+}
+
 Result Remote::heads(Callbacks *callbacks, QList<Head> &heads) {
   heads.clear();
   git_remote *remote = nullptr;

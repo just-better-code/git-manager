@@ -5,7 +5,7 @@
 
 /*!
  * \brief The ViewDelegate class
- * Delegate used by TreeView to paint the badges (M/A/?)
+ * Delegate used by TreeView to display readable file states.
  */
 class ViewDelegate : public QItemDelegate {
 public:

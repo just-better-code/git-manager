@@ -112,7 +112,7 @@ private slots:
     QPointer<MainWindow> window = new MainWindow(repository); window->show();
     const auto close = qScopeGuard([&] { if (window) window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); });
     auto view = window->currentView(); QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
-    auto dialog = new GitFlowDialog(view); dialog->show();
+    QPointer<GitFlowDialog> dialog = new GitFlowDialog(view); dialog->show();
     dialog->selectOperation("feature", "finish", "existing");
     dialog->selectOperation("feature", "track");
     auto names = dialog->findChild<QComboBox *>("FlowBranchName");
@@ -128,6 +128,7 @@ private slots:
     QSignalSpy finished(engine, &Flow::finished);
     dialog->findChild<QPushButton *>("RunGitFlow")->click();
     QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 30000); QVERIFY(finished.first().first().toBool());
+    QTRY_VERIFY(dialog.isNull());
     QCOMPARE(git(dir.path(), {"symbolic-ref", "HEAD"}).trimmed(), QByteArray("refs/heads/topic_remote"));
     QCOMPARE(git(dir.path(), {"rev-parse", "--abbrev-ref", "@{upstream}"}).trimmed(), QByteArray("team/topic_remote"));
     QCOMPARE(git(dir.path(), {"config", "branch.topic_remote.remote"}).trimmed(), QByteArray("team"));
@@ -139,7 +140,7 @@ private slots:
     const auto after = config(dir.path());
     for (auto it = before.cbegin(); it != before.cend(); ++it) QCOMPARE(after.value(it.key()), it.value());
     QVERIFY(flow.trackableBranches("feature").isEmpty());
-    dialog->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    if (dialog) dialog->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
   }
   void startFetchOverrideRunsThroughUiWithoutChangingConfiguration_data() {
@@ -170,7 +171,7 @@ private slots:
     QPointer<MainWindow> window = new MainWindow(repository); window->show();
     const auto close = qScopeGuard([&] { if (window) window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); });
     auto view = window->currentView(); QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
-    auto dialog = new GitFlowDialog(view); dialog->show(); dialog->selectOperation("feature", "start");
+    QPointer<GitFlowDialog> dialog = new GitFlowDialog(view); dialog->show(); dialog->selectOperation("feature", "start");
     auto choice = dialog->findChild<QComboBox *>("FlowStartFetch");
     QVERIFY(choice && !choice->isVisible());
     auto advanced = dialog->findChild<QToolButton *>("AdvancedFlowFinish");
@@ -185,6 +186,7 @@ private slots:
     write(tracePath, {});
     dialog->findChild<QPushButton *>("RunGitFlow")->click();
     QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 30000); QVERIFY(finished.first().first().toBool());
+    QTRY_VERIFY(dialog.isNull());
     const auto trace = read(tracePath);
     QCOMPARE(trace.contains("built-in: git fetch ") || trace.contains("run_command: git fetch "), fetch);
     QCOMPARE(git(dir.path(), {"symbolic-ref", "HEAD"}).trimmed(), QByteArray("refs/heads/topic_offline-choice"));
@@ -195,7 +197,7 @@ private slots:
     QCOMPARE(git(remote.path(), {"for-each-ref", "--format=%(refname) %(objectname)"}), remoteRefs);
     const auto after = config(dir.path());
     for (auto it = before.cbegin(); it != before.cend(); ++it) QCOMPARE(after.value(it.key()), it.value());
-    dialog->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    if (dialog) dialog->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
   }
 };
