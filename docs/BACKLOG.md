@@ -1,5 +1,11 @@
 # Вхідні репорти
 
+## B073 — Нова іконка не з'явилася в панелі задач
+
+- Репорт після встановлення 0.9.3. Installed PNG та desktop/app ID перевірені: asset правильний, duplicate SVG/локального desktop override немає. KDE lookup знайшов встановлений PNG. Оновлення kbuildsycoca6 не змінило спостереження користувача; саму причину bitmap cache не доведено.
+- У 0.9.4 desktop/packaging використовують artwork key `io.github.justbettercode.GitManager.app`, Application — named theme icon із вбудованим PNG fallback. App ID/desktop filename/StartupWMClass збережені. Видалено власні window-icon overrides GitFlowDialog; кнопки Flow зберігають command glyphs.
+- Пакет передано до документації: `build/packages/git-manager_0.9.4_amd64.deb`. Package verifier пройшов, KDE lookup із розпакованого пакета повернув новий `.app.png`; actual panel після встановлення перевіряє користувач. SHA-256 `b08dfecdcf567740804221dece4fcf344a9db5d5012bd411cea5827daf8478f3`.
+
 ## B072 — Нова іконка застосунку
 
 - Користувач надав PNG «Yellow branch on app icon» та призначив його новою іконкою застосунку. Medium-виконавця запущено одразу для підключення оригінального PNG у Qt window/app icon та Linux launcher/package; command/toolbar icons не змінювати.

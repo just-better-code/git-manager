@@ -1,5 +1,9 @@
 # Хендоф — 2026-10-25
 
+## 0.9.4 — іконка панелі задач
+
+Передано `build/packages/git-manager_0.9.4_amd64.deb`: named application artwork key для desktop/Wayland і успадкована app icon у Git Flow замість command window icons. Package verifier перевірив запуск/engine/launcher/asset bytes та upgrade 0.9.3 → 0.9.4; KDE lookup з розпакованого пакета повертає новий icon path. SHA-256 `b08dfecdcf567740804221dece4fcf344a9db5d5012bd411cea5827daf8478f3`; лог `/tmp/git-manager-0.9.4-verify.log`. Візуальний результат у панелі задач після встановлення ще очікує перевірки користувачем. Документація оновлена після доставки.
+
 ## 0.9.3 — B069–B072
 
 Передано `build/packages/git-manager_0.9.3_amd64.deb`: без package revision, повернуто global unpublished orange разом з active outgoing/incoming, Force Compare для large diff зі збереженням renderer, Options без horizontal scroll і з vertical лише за потреби, новий оригінальний PNG app icon. CommitPublication **9 pass**, SettingsDialog **10**, цільовий Workspace **9**, SideBySideDiff **13**, без skips; screenshots переглянуті. Виявлений teardown crash Force Compare виправлено до доставки. Package verifier перевірив actual launch/engine/libs/launcher, точні bytes іконки та apt upgrade simulation зі встановленого 0.9.2. SHA-256 `8669fd8fbd4ea09ad3b2fd74c77e2a5d9892c7591ee9e6ddafdc71d1472b0c46`; логи `/tmp/git-manager-0.9.3-{reviewed-logic,reviewed-workspace,reviewed-side,verify}.log`. Пакет надано перед оновленням документації за прямим пріоритетом користувача. Особиста перевірка користувачем ще очікується.
