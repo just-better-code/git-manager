@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
 #include "git/Config.h"
+#include "git/DiscardWorkflow.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
 #include "ui/ToolBar.h"
@@ -79,6 +80,7 @@ private slots:
     const auto other = read(directory.filePath("other.txt")), untracked = read(directory.filePath("untracked.bin"));
     const auto otherEntry = git(directory.path(), {"ls-files", "--stage", "--", "other.txt"});
     QTest::mouseClick(button, Qt::LeftButton);
+    QTRY_VERIFY(view->findChild<QMessageBox *>("DiscardSelectionConfirmation"));
     QPointer<QMessageBox> confirmation = view->findChild<QMessageBox *>("DiscardSelectionConfirmation"); QVERIFY(confirmation);
     QVERIFY(confirmation->informativeText().contains("staged and working"));
     confirmation->button(QMessageBox::Cancel)->click();
@@ -88,10 +90,12 @@ private slots:
     QCOMPARE(read(directory.filePath("other.txt")), other); QCOMPARE(read(directory.filePath("untracked.bin")), untracked);
     window->activateWindow(); window->setFocus();
     QTest::mouseClick(button, Qt::LeftButton);
+    QTRY_VERIFY(view->findChild<QMessageBox *>("DiscardSelectionConfirmation"));
     confirmation = view->findChild<QMessageBox *>("DiscardSelectionConfirmation"); QVERIFY(confirmation);
     QVERIFY(select(tree, "other.txt")); // The reviewed selection remains the original literal path.
     auto accept = confirmation->findChild<QPushButton *>("DiscardButton"); QVERIFY(accept); accept->click();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QTRY_COMPARE(read(directory.filePath("selected[1].txt")), QByteArray("committed\n"));
     QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
     QCOMPARE(read(directory.filePath("selected[1].txt")), QByteArray("committed\n"));
     QCOMPARE(git(directory.path(), {"show", ":selected[1].txt"}), QByteArray("committed\n"));
@@ -99,7 +103,7 @@ private slots:
     QCOMPARE(git(directory.path(), {"show", ":other.txt"}), QByteArray("other staging\n"));
     QCOMPARE(read(directory.filePath("other.txt")), other); QCOMPARE(read(directory.filePath("untracked.bin")), untracked);
     QCOMPARE(git(directory.path(), {"rev-parse", "HEAD"}), head);
-    QTRY_VERIFY(select(tree, "untracked.bin")); QTRY_VERIFY(!discard->isEnabled());
+    QTRY_VERIFY(select(tree, "untracked.bin")); QTRY_VERIFY(discard->isEnabled());
     view->selectCommit(repository.head().target(), "selected[1].txt");
     QTRY_VERIFY(view->commits().size() == 1); QTRY_VERIFY(!discard->isEnabled());
     const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
@@ -123,6 +127,128 @@ private slots:
     window = new MainWindow(repository); window->show(); QCOMPARE(window->toolBar()->commandIds(), custom);
     QTRY_VERIFY_WITH_TIMEOUT(!window->currentView()->isLoading(), 15000);
     QVERIFY(!window->toolBar()->commandIds().contains("discard"));
+  }
+  void mixedSelectionDiscardsEverySelectedFile() {
+    QTemporaryDir dir; auto repo = prepare(dir.path());
+    write(dir.filePath("added[1].txt"), "new staged\n");
+    git(dir.path(), {"add", "--", "added[1].txt"});
+    write(dir.filePath("added[1].txt"), "new working\n");
+    const QString untracked = "-new\nfile.txt";
+    write(dir.filePath(untracked), "selected untracked\n");
+    const auto head = git(dir.path(), {"rev-parse", "HEAD"});
+    const auto otherEntry = git(dir.path(), {"ls-files", "--stage", "--", "other.txt"});
+    const auto snapshot = git::DiscardWorkflow::inspect(dir.path(), {"selected[1].txt", "added[1].txt", untracked});
+    QVERIFY2(snapshot.error.isEmpty(), qPrintable(snapshot.error));
+    QCOMPARE(snapshot.paths.size(), 3);
+    const auto error = git::DiscardWorkflow::apply(snapshot);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(read(dir.filePath("selected[1].txt")), QByteArray("committed\n"));
+    QVERIFY(!QFile::exists(dir.filePath("added[1].txt")));
+    QVERIFY(!QFile::exists(dir.filePath(untracked)));
+    QCOMPARE(git(dir.path(), {"ls-files", "--stage", "--", "other.txt"}), otherEntry);
+    QCOMPARE(read(dir.filePath("other.txt")), QByteArray("other working\r\n"));
+    QCOMPARE(read(dir.filePath("untracked.bin")), QByteArray("private\0bytes\r\n", 15));
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), head);
+  }
+  void changedAfterReviewRefusesWithoutDiscard() {
+    QTemporaryDir dir; auto repo = prepare(dir.path());
+    const auto snapshot = git::DiscardWorkflow::inspect(dir.path(), {"selected[1].txt"});
+    QVERIFY2(snapshot.error.isEmpty(), qPrintable(snapshot.error));
+    const auto index = read(repo.dir().filePath("index"));
+    write(dir.filePath("selected[1].txt"), "newer draft\n");
+    QVERIFY(!git::DiscardWorkflow::apply(snapshot).isEmpty());
+    QCOMPARE(read(dir.filePath("selected[1].txt")), QByteArray("newer draft\n"));
+    QCOMPARE(read(repo.dir().filePath("index")), index);
+  }
+  void deletedDirectoryAndSelectedRename() {
+    QTemporaryDir dir; auto repo = prepare(dir.path());
+    git(dir.path(), {"reset", "--hard", "HEAD"});
+    QVERIFY(QDir(dir.path()).mkpath("removed/sub"));
+    write(dir.filePath("removed/a"), "a\n"); write(dir.filePath("removed/sub/b"), "b\n");
+    git(dir.path(), {"add", "removed"}); git(dir.path(), {"commit", "-m", "Directory"});
+    QVERIFY(QDir(dir.filePath("removed")).removeRecursively());
+    auto snapshot = git::DiscardWorkflow::inspect(dir.path(), {"removed"});
+    QVERIFY2(snapshot.error.isEmpty(), qPrintable(snapshot.error));
+    QCOMPARE(snapshot.paths.size(), 2);
+    QVERIFY(git::DiscardWorkflow::apply(snapshot).isEmpty());
+    QCOMPARE(read(dir.filePath("removed/sub/b")), QByteArray("b\n"));
+    git(dir.path(), {"mv", "selected[1].txt", "renamed.txt"});
+    snapshot = git::DiscardWorkflow::inspect(dir.path(), {"renamed.txt"});
+    QVERIFY2(snapshot.error.isEmpty(), qPrintable(snapshot.error));
+    QCOMPARE(snapshot.paths.size(), 2);
+    QVERIFY(git::DiscardWorkflow::apply(snapshot).isEmpty());
+    QVERIFY(!QFile::exists(dir.filePath("renamed.txt")));
+    QCOMPARE(read(dir.filePath("selected[1].txt")), QByteArray("committed\n"));
+  }
+  void lockedIndexKeepsAllReviewedBytes() {
+    QTemporaryDir dir; auto repo = prepare(dir.path());
+    write(dir.filePath("new.txt"), "keep\n");
+    const auto snapshot = git::DiscardWorkflow::inspect(dir.path(), {"selected[1].txt", "new.txt"});
+    QVERIFY2(snapshot.error.isEmpty(), qPrintable(snapshot.error));
+    const auto index = read(repo.dir().filePath("index"));
+    write(repo.dir().filePath("index.lock"), "lock\n");
+    QVERIFY(!git::DiscardWorkflow::apply(snapshot).isEmpty());
+    QCOMPARE(read(repo.dir().filePath("index")), index);
+    QCOMPARE(read(dir.filePath("selected[1].txt")), QByteArray("selected working\r\n"));
+    QCOMPARE(read(dir.filePath("new.txt")), QByteArray("keep\n"));
+  }
+  void allSelectedRowsReachDiscardConfirmationAndExecution() {
+    ToolbarSettings settings;
+    QTemporaryDir dir; auto repo = prepare(dir.path());
+    write(dir.filePath("added.txt"), "staged\n"); git(dir.path(), {"add", "added.txt"});
+    write(dir.filePath("added.txt"), "working\n");
+    QPointer<MainWindow> window = new MainWindow(repo); window->show();
+    const auto cleanup = qScopeGuard([&] { if (window) delete window; });
+    auto view = window->currentView(); QTRY_VERIFY(!view->isLoading());
+    auto tree = view->findChild<TreeView *>("Unstaged"); QVERIFY(tree);
+    QTRY_VERIFY(select(tree, "selected[1].txt"));
+    for (const auto &path : {"added.txt", "untracked.bin"}) {
+      const auto found = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole, path, 1, Qt::MatchFixedString | Qt::MatchRecursive);
+      QVERIFY(!found.isEmpty());
+      tree->selectionModel()->select(found.first(), QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    }
+    QCOMPARE(tree->selectionModel()->selectedRows().size(), 3);
+    auto action = window->findChild<QAction *>("command.discard"); QVERIFY(action);
+    auto button = qobject_cast<QToolButton *>(window->toolBar()->widgetForAction(action)); QVERIFY(button);
+    QTRY_VERIFY(button->isEnabled()); QTest::mouseClick(button, Qt::LeftButton);
+    QTRY_VERIFY(view->findChild<QMessageBox *>("DiscardSelectionConfirmation"));
+    auto dialog = view->findChild<QMessageBox *>("DiscardSelectionConfirmation");
+    for (const auto &path : {"selected[1].txt", "added.txt", "untracked.bin"}) QVERIFY(dialog->detailedText().contains(path));
+    QTest::mouseClick(dialog->findChild<QPushButton *>("DiscardButton"), Qt::LeftButton);
+    QTRY_VERIFY(!QFile::exists(dir.filePath("added.txt")) && !QFile::exists(dir.filePath("untracked.bin")));
+    QCOMPARE(read(dir.filePath("selected[1].txt")), QByteArray("committed\n"));
+    QCOMPARE(read(dir.filePath("other.txt")), QByteArray("other working\r\n"));
+    QCOMPARE(git(dir.path(), {"show", ":other.txt"}), QByteArray("other staging\n"));
+    QTRY_VERIFY(!view->isLoading());
+  }
+  void unbornDiscardPreservesUnselectedStaging() {
+    QTemporaryDir dir;
+    git(dir.path(), {"init", "--initial-branch=main"});
+    write(dir.filePath("selected.txt"), "selected\n");
+    write(dir.filePath("other.txt"), "keep\n");
+    git(dir.path(), {"add", "."});
+    const auto other = git(dir.path(), {"ls-files", "--stage", "--", "other.txt"});
+    auto snapshot = git::DiscardWorkflow::inspect(dir.path(), {"selected.txt"});
+    QVERIFY2(snapshot.error.isEmpty(), qPrintable(snapshot.error));
+    QVERIFY(!snapshot.hasHead);
+    const auto error = git::DiscardWorkflow::apply(snapshot);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QVERIFY(!QFile::exists(dir.filePath("selected.txt")));
+    QCOMPARE(git(dir.path(), {"ls-files", "--stage", "--", "other.txt"}), other);
+    QCOMPARE(read(dir.filePath("other.txt")), QByteArray("keep\n"));
+  }
+  void recreatedStagedDeletionRestoresHead() {
+    QTemporaryDir dir; auto repo = prepare(dir.path());
+    git(dir.path(), {"rm", "-f", "--", "selected[1].txt"});
+    write(dir.filePath("selected[1].txt"), "recreated untracked\n");
+    const auto snapshot = git::DiscardWorkflow::inspect(dir.path(), {"selected[1].txt"});
+    QVERIFY2(snapshot.error.isEmpty(), qPrintable(snapshot.error));
+    QCOMPARE(snapshot.paths.size(), 1);
+    QCOMPARE(snapshot.tracked.size(), 1);
+    const auto error = git::DiscardWorkflow::apply(snapshot);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(read(dir.filePath("selected[1].txt")), QByteArray("committed\n"));
+    QCOMPARE(git(dir.path(), {"show", ":selected[1].txt"}), QByteArray("committed\n"));
   }
 };
 TEST_MAIN(TestDiscardSelection)

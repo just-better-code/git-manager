@@ -92,6 +92,14 @@ ABI-залежності визначаються з фактичних executab
 
 Повторювані перевірки зібрані в `bash scripts/dev.sh verify-package build/packages/<package>.deb`. Скрипт розпаковує пакет у власний тимчасовий каталог у build, перевіряє архітектуру, executable, ярлик, іконку, ліцензії, host libraries і RPATH, версії app/Flow та чотирисекундний offscreen-запуск. XDG config/data/cache ізольовані, DBus підключення до користувацького застосунку вимкнене. Завершує перевірку симуляцією apt і SHA-256; нічого не встановлює. Потрібні runtime-залежності пакета на поточному Ubuntu та `desktop-file-validate`/`readelf`.
 
+## Перевірки беклогу після 0.9.0
+
+`OperationErrors` перевіряє видимі помилки локальних операцій, збереження bytes після blocked checkout і відсутність popup для background Fetch. `BranchNaming` включає справжній ПКМ current branch, перейменування зі збереженням upstream/index та retry після ref lock. `ClipboardActions` перевіряє справжній Ctrl+C і ПКМ у Main/History; persistent ReferenceView має власний focus, popup refs зберігає focus proxy на filter.
+
+Standalone Amend маршрутизується через чинний CommitEditor з guarded expected HEAD (`CommitWorkflow::standaloneAmendUsesCommitDialog`), а не legacy metadata dialog. Історичний Edit Message/Author може й далі використовувати окремі форми.
+
+`DiscardWorkflow` використовує native Git із literal NUL pathspecs. Reviewed snapshot містить HEAD/symbolic branch, selected index entries та Working hashes. Перед записом snapshot перевіряється повторно; чужий index.lock викликає штатну відмову. `git restore --source=HEAD --staged --worktree` відновлює весь selected tracked набір, включно зі staged additions/deletions/rename. Лише явно вибрані untracked видаляються після підтвердження; unborn використовує native cached removal. Partial native failures не видаються за atomic rollback: показується помилка й оновлюється фактичний стан. Submodule-only зберігає окремий попередній шлях; mixed ordinary/submodule selection явно відхиляється для окремого review. `DiscardSelection` охоплює actual multiselection/Cancel, mixed statuses, literal odd names, deleted directory, rename, stale review, index.lock, unborn і recreated staged deletion.
+
 ## Локальні залежності без sudo
 
 У поточному середовищі є Qt 6.10.2, але спочатку бракувало Core5Compat, OpenSSL і libssh2 headers. Системна установка вимагала інтерактивного sudo; для перевірок .deb-пакети розпаковані в ігнорований `build/deps/sysroot`.

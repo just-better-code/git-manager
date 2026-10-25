@@ -9,6 +9,7 @@ add_library(
   Commit.cpp
   Config.cpp
   Diff.cpp
+  DiscardWorkflow.cpp
   Filter.cpp
   FilterList.cpp
   GitFlow.cpp

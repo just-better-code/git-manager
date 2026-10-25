@@ -61,8 +61,15 @@ class TestClipboardActions : public QObject {
     return {};
   }
 private slots:
+  void copyBranchAndCommitWithShortcut_data() {
+    QTest::addColumn<int>("layout");
+    QTest::newRow("main") << int(RepoView::WorkingTreeLayout);
+    QTest::newRow("history") << int(RepoView::HistoryLayout);
+  }
   void copyBranchAndCommitWithShortcut() {
+    QFETCH(int, layout);
     Fixture f;
+    f.window->currentView()->setWorkspaceLayout(static_cast<RepoView::WorkspaceLayout>(layout));
     ReferenceView *refs = nullptr;
     for (auto candidate : f.window->findChildren<ReferenceView *>())
       if (candidate->isVisible() && !candidate->isPopup()) { refs = candidate; break; }
@@ -80,9 +87,18 @@ private slots:
     QTRY_COMPARE(QApplication::focusWidget(), commits);
     QTest::keyClick(commits, Qt::Key_C, Qt::ControlModifier);
     QTRY_COMPARE(QApplication::clipboard()->text(), QString::fromLatin1(f.id));
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QDir().mkpath(shots);
+      QVERIFY(f.window->grab().save(QDir(shots).filePath(layout == int(RepoView::WorkingTreeLayout)
+          ? "clipboard-main.png" : "clipboard-history.png")));
+    }
   }
+  void contextMenuCopiesTargetMessageAndId_data() { copyBranchAndCommitWithShortcut_data(); }
   void contextMenuCopiesTargetMessageAndId() {
+    QFETCH(int, layout);
     Fixture f;
+    f.window->currentView()->setWorkspaceLayout(static_cast<RepoView::WorkspaceLayout>(layout));
     auto commits = f.window->currentView()->findChild<CommitList *>(); QVERIFY(commits);
     QTRY_VERIFY(commitIndex(commits).isValid());
     auto index = commitIndex(commits);

@@ -93,6 +93,7 @@ public:
   void navigateChange(bool previous = false);
   void stageSelection(bool staged);
   void discardSelection();
+  void promptToDiscardFiles(const QStringList &paths);
   bool isDiscardSelectionEnabled() const;
   void openIndexEditor(const QString &path = QString());
   void undoLastCommit();
@@ -457,6 +458,7 @@ private:
   bool mFocusCommitRequested = false;
   bool mUndoLastCommitBusy = false;
   bool mSelectiveStashBusy = false;
+  bool mDiscardBusy = false;
   void saveSelectedStash(const git::SelectiveStashSnapshot &snapshot, const QString &message);
   void saveWorkspaceState() const;
 

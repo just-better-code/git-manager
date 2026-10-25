@@ -38,6 +38,7 @@
 #include "app/Application.h"
 #include "conf/Settings.h"
 #include "dialogs/AmendDialog.h"
+#include "git/DiscardWorkflow.h"
 #include "dialogs/CheckoutDialog.h"
 #include "dialogs/CommitDialog.h"
 #include "dialogs/DeleteBranchDialog.h"
@@ -651,14 +652,14 @@ void RepoView::stageSelection(bool staged) {
 }
 
 bool RepoView::isDiscardSelectionEnabled() const {
-  if (mRepo.isBare() || !commits().isEmpty()) return false;
+  if (mDiscardBusy || mRepo.isBare() || !commits().isEmpty()) return false;
   auto panel = mDetails->findChild<DoubleTreeWidget *>();
   const auto selected = panel ? panel->selectedFiles() : QStringList();
   if (selected.isEmpty()) return false;
   const auto status = mCommits->status();
   if (!status.isValid()) return false;
   for (int index = 0; index < status.count(); ++index) {
-    if (status.status(index) != GIT_DELTA_MODIFIED && status.status(index) != GIT_DELTA_DELETED) continue;
+    if (status.status(index) == GIT_DELTA_UNMODIFIED || status.status(index) == GIT_DELTA_IGNORED) continue;
     const auto path = status.name(index);
     for (const auto &selection : selected)
       if (path == selection || path.startsWith(selection + '/')) return true;
@@ -671,20 +672,67 @@ void RepoView::discardSelection() {
   auto panel = mDetails->findChild<DoubleTreeWidget *>();
   const auto paths = panel ? panel->selectedFiles() : QStringList();
   if (paths.isEmpty()) return;
-  auto menu = new FileContextMenu(this, paths, mRepo.index(), this);
-  const auto existing = findChildren<QMessageBox *>();
-  for (auto action : menu->actions()) {
-    if (action->objectName() == "file.discard" && action->isEnabled()) {
-      action->trigger();
-      for (auto dialog : findChildren<QMessageBox *>()) if (!existing.contains(dialog)) {
-        dialog->setObjectName("DiscardSelectionConfirmation");
-        dialog->setInformativeText(tr("Discard staged and working changes in the listed files, restoring their HEAD version. "
-            "Other files, their staging and untracked files are kept. This action cannot be undone."));
-      }
-      break;
-    }
+  promptToDiscardFiles(paths);
+}
+
+void RepoView::promptToDiscardFiles(const QStringList &paths) {
+  if (mDiscardBusy || paths.isEmpty() || mRepo.isBare()) return;
+  if (auto existing = findChild<QMessageBox *>("DiscardSelectionConfirmation")) {
+    existing->raise(); existing->activateWindow(); return;
   }
-  menu->deleteLater();
+  const auto root = mRepo.workdir().path();
+  auto report = [this](const QString &text) {
+    auto dialog = new QMessageBox(QMessageBox::Warning, tr("Unable to discard changes"), text, QMessageBox::Ok, this);
+    dialog->setObjectName("DiscardErrorDialog"); dialog->setTextFormat(Qt::PlainText);
+    dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->open();
+  };
+  QStringList submodulePaths;
+  for (const auto &submodule : mRepo.submodules())
+    if (paths.contains(submodule.path())) submodulePaths << submodule.path();
+  if (!submodulePaths.isEmpty()) {
+    if (submodulePaths.size() != paths.size()) {
+      report(tr("Discard submodules separately from ordinary files so their nested changes can be reviewed."));
+      return;
+    }
+    // Keep the existing explicit submodule recovery path. Ordinary files use
+    // the snapshot-checked native restore below.
+    auto menu = new FileContextMenu(this, paths, mRepo.index(), this);
+    for (auto action : menu->actions())
+      if (action->objectName() == "file.discard" && action->isEnabled()) { action->trigger(); break; }
+    menu->deleteLater();
+    return;
+  }
+  mDiscardBusy = true;
+  auto worker = new QFutureWatcher<git::DiscardSnapshot>(this);
+  connect(worker, &QFutureWatcher<git::DiscardSnapshot>::finished, this, [this, worker, report] {
+    const auto snapshot = worker->result(); worker->deleteLater(); mDiscardBusy = false;
+    if (!snapshot.error.isEmpty()) { report(snapshot.error); return; }
+    auto dialog = new QMessageBox(QMessageBox::Warning, tr("Discard Changes?"),
+        tr("Discard changes in %n selected file(s)?", nullptr, snapshot.paths.size()), QMessageBox::Cancel, this);
+    dialog->setObjectName("DiscardSelectionConfirmation");
+    dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setTextFormat(Qt::PlainText);
+    dialog->setInformativeText(tr("Discard staged and working changes in the listed files, restoring their HEAD version. "
+        "Selected new files will be deleted. Other files and their staging are kept. This action cannot be undone."));
+    dialog->setDetailedText(snapshot.paths.join('\n'));
+    auto discard = dialog->addButton(tr("Discard Changes"), QMessageBox::DestructiveRole);
+    discard->setObjectName("DiscardButton");
+    connect(discard, &QPushButton::clicked, this, [this, snapshot, report] {
+      if (mDiscardBusy) return;
+      mDiscardBusy = true;
+      auto apply = new QFutureWatcher<QString>(this);
+      connect(apply, &QFutureWatcher<QString>::finished, this, [this, apply, report] {
+        auto error = apply->result(); apply->deleteLater(); mDiscardBusy = false;
+        // Native Git wrote through a separate handle; discard the cached index.
+        if (!mRepo.index().reload() && error.isEmpty())
+          error = tr("Discard completed, but the index could not be reloaded. Reopen the repository to refresh its state.");
+        refresh();
+        if (!error.isEmpty()) report(error);
+      });
+      apply->setFuture(QtConcurrent::run([snapshot] { return git::DiscardWorkflow::apply(snapshot); }));
+    });
+    dialog->open();
+  });
+  worker->setFuture(QtConcurrent::run([root, paths] { return git::DiscardWorkflow::inspect(root, paths); }));
 }
 
 void RepoView::openIndexEditor(const QString &selectedPath) {

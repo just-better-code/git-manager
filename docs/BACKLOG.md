@@ -422,14 +422,14 @@
 - Вимога користувача 2026-10-25: **Ctrl+C на гілці копіює ім'я гілки; Ctrl+C на коміті копіює ID коміту**.
 - Перевірка коду: глобальна команда Edit/Copy у `MenuBar` маршрутизується до текстових редакторів і LogView; `updateCutCopyPaste()` не враховує ReferenceView/CommitList. У цих views окремого Copy shortcut/clipboard handler не знайдено. Тому наявний Ctrl+C не покриває потрібні об'єкти.
 - Очікування: за фокусом у дереві гілок копіювати ім'я вибраної гілки, за фокусом у журналі — повний hash вибраного коміту. Не копіювати декоративні позначки, ahead/behind counters чи tooltip; Working Tree row без коміту не має повертати чужий ID. Зберегти стандартне копіювання виділеного тексту в редакторах. Узгодити Copy Commit ID з B060.
-- Результат реалізації 2026-10-25: Edit/Copy підтримує ReferenceView і CommitList. Постійне дерево більше не перенаправляє focus у filter (popup refs зберігає focus proxy), щоб Ctrl+C після вибору branch копіював саме name. ClipboardActions **4 pass**, 0 failed/skipped (`/tmp/git-manager-backlog-clipboard.txt`): справжні Ctrl+C branch/commit і ПКМ message/full hash. Пакет ще готується.
+- Результат реалізації 2026-10-25: Edit/Copy підтримує ReferenceView і CommitList. Постійне дерево більше не перенаправляє focus у filter (popup refs зберігає focus proxy), щоб Ctrl+C після вибору branch копіював саме name. ClipboardActions **6 pass**, 0 failed/skipped (`/tmp/git-manager-backlog-clipboard.txt`): справжні Ctrl+C branch/commit і ПКМ message/full hash в обох перспективах; Main/History screenshots переглянуті (`build/verification/backlog-first/clipboard-*.png`). Пакет ще готується.
 
 ### B060 — Копіювання commit message та commit ID з журналу
 
 - Вимога користувача 2026-10-25: у журналі додати можливість копіювати **повідомлення коміту** та **ID коміту**.
 - Перевірка коду: `CommitList::contextMenuEvent()` отримує конкретний commit під курсором, але меню не має Copy Message/Copy Commit ID і не звертається до clipboard. У `DetailView` окремо вже є Copy для ID; це не забезпечує потрібну дію безпосередньо в журналі.
 - Очікування: окремі пункти **Copy Commit Message** (повний текст, включно з body) та **Copy Commit ID** (повний hash) у ПКМ коміту в журналі; копіювати дані саме цільового коміту, незалежно від поточного HEAD. Доступність в обох перспективах; для Working Tree row без commit не показувати активні commit-copy дії.
-- Результат реалізації 2026-10-25: Copy Commit Message і Copy Commit ID у ПКМ журналу копіюють повний message/body та повний hash саме коміту під курсором. ClipboardActions **4 pass** разом із B061, без skips; Working Tree row лишається без commit-copy actions. Пакет ще готується.
+- Результат реалізації 2026-10-25: Copy Commit Message і Copy Commit ID у ПКМ журналу копіюють повний message/body та повний hash саме коміту під курсором. ClipboardActions **6 pass** разом із B061 в обох перспективах, без skips; Working Tree row лишається без commit-copy actions. Пакет ще готується.
 
 ### B059 — Не працює Discard
 
@@ -440,7 +440,8 @@
 - Підтверджене обмеження: `isDiscardSelectionEnabled()` допускає лише Modified/Deleted, а `FileContextMenu::handlePath()` також ігнорує Added/Renamed/Copied/Typechange/Conflicted. Для таких tracked changes дія не виконується/недоступна; untracked має окремий Remove. `discardSelection()` мовчки виходить при невідповідності guard або не знаходить enabled action, без пояснення користувачу.
 - Ще один підтверджений source defect: рекурсивний `handlePath()` збирає вміст лише наявних директорій через QDir. Видалена цілком директорія вже не є `isDir()`, а exact path не має file patch — її видалені descendants не потрапляють до modified. Це пояснює відсутність Discard для вибору такого каталогу; відповідність конкретному репорту ще не встановлена.
 - Потрібно відтворити actual click на тимчасовій fixture для конкретного типу змін, відновити Discard та показувати зрозумілі відмови; зберігати сторонні Working/index/untracked bytes й підтвердження перед втратою даних. Попередній зелений B037 не закриває новий репорт.
-- Статус: відкрите завдання на виправлення; маршрути й обмеження перевірені по коду, точна причина користувацького випадку ще не встановлена.
+- Результат реалізації 2026-10-25: toolbar/ПКМ звичайних файлів використовують спільний DiscardWorkflow: native literal-path restore всього вибору й явне видалення вибраних нових файлів. Snapshot перевіряє HEAD, selected index records та Working hashes перед записом; stale review і native lock refusal видимі. Відновлюються deleted directories та обидві сторони rename, unborn repo підтримується. Confirmation містить точний перелік і попередження про видалення нових файлів. Сторонні Working/index/untracked зберігаються. Submodule-only лишає попередній спеціальний шлях; змішаний submodule/ordinary вибір явно відхиляється з проханням окремого review, без мовчазного часткового Discard.
+- Перевірки: DiscardSelection **11 pass**, 0 failed/skipped (`/tmp/git-manager-backlog-discard.txt`), включно з actual toolbar multiselection/Cancel, mixed Modified+Added+Untracked, deleted directory, rename, unborn, stale review, index.lock і staged deletion із відтвореним untracked за тим самим path. Пакет із виправленням ще готується.
 
 ### B058 — Не працює Amend з окремої кнопки
 
