@@ -177,7 +177,8 @@ public:
    */
   LogEntry *error(LogEntry *parent, const QString &action,
                   const QString &name = QString(),
-                  const QString &defaultError = QString());
+                  const QString &defaultError = QString(),
+                  bool showDialog = true);
 
   // automatic fetch
   void startFetchTimer();

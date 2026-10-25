@@ -160,6 +160,7 @@ test(NAME BranchTracking)
 test(NAME WorkingFileOperations)
 test(NAME CommitWorkflow)
 test(NAME WorkingTreeFiles)
+test(NAME OperationErrors)
 test(NAME Languages)
 
 # Test case not compatible with Windows

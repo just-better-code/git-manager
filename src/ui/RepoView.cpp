@@ -88,6 +88,7 @@
 #include <QAbstractItemView>
 #include <QPlainTextEdit>
 #include <QTextEdit>
+#include <QTextDocumentFragment>
 #include <QtConcurrent>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -1221,7 +1222,8 @@ LogEntry *RepoView::addLogEntry(const QString &text, const QString &title,
 }
 
 LogEntry *RepoView::error(LogEntry *parent, const QString &action,
-                          const QString &name, const QString &defaultError) {
+                          const QString &name, const QString &defaultError,
+                          bool showDialog) {
   QString detail = git::Repository::lastError(defaultError);
   QString text = name.isEmpty()
                      ? tr("Unable to %1 - %2").arg(action, detail)
@@ -1234,6 +1236,51 @@ LogEntry *RepoView::error(LogEntry *parent, const QString &action,
   LogEntry *root = parent->addEntry(LogEntry::Error, items.takeFirst());
   for (const QString &item : items)
     root->addEntry(LogEntry::File, item);
+
+  if (showDialog) {
+    QTimer::singleShot(0, this, [this, entry = QPointer<LogEntry>(root), action, name, detail] {
+      if (!entry || property("closing").toBool()) return;
+      const auto plain = [](const QString &value) {
+        return value.contains("<a ") ? QTextDocumentFragment::fromHtml(value).toPlainText() : value;
+      };
+      QStringList details, conflicts;
+      const auto collect = [&](const auto &self, LogEntry *item) -> void {
+        details << (item->kind() == LogEntry::File ? item->text() : plain(item->text()));
+        if (item->kind() == LogEntry::File && item->status() == '!') conflicts << item->text();
+        for (auto child : item->entries()) self(self, child);
+      };
+      collect(collect, entry);
+      if (auto existing = findChild<QMessageBox *>("GitOperationErrorDialog")) {
+        existing->setDetailedText(existing->detailedText() + "\n\n" + details.join('\n'));
+        return;
+      }
+      const auto summary = name.isEmpty() ? tr("Unable to %1.").arg(action)
+          : tr("Unable to %1 '%2'.").arg(action, plain(name));
+      auto dialog = new QMessageBox(QMessageBox::Warning, tr("Git operation failed"), summary,
+                                   QMessageBox::Ok, this);
+      dialog->setObjectName("GitOperationErrorDialog");
+      dialog->setAttribute(Qt::WA_DeleteOnClose);
+      dialog->setTextFormat(Qt::PlainText);
+      QString information = detail;
+      if (!conflicts.isEmpty()) {
+        information += "\n\n" + tr("Conflicting files:\n%1").arg(conflicts.mid(0, 8).join('\n'));
+        if (conflicts.size() > 8) information += '\n' + tr("and %n more file(s)", nullptr, conflicts.size() - 8);
+        information += "\n\n" + tr("Commit or stash your changes before trying again.");
+      }
+      dialog->setInformativeText(information);
+      dialog->setDetailedText(details.join('\n'));
+      auto output = dialog->addButton(tr("Show Output"), QMessageBox::ActionRole);
+      output->setObjectName("ShowOperationErrorOutput");
+      connect(output, &QPushButton::clicked, this, [this, dialog] {
+        dialog->accept();
+        if (auto main = qobject_cast<MainWindow *>(window())) {
+          main->addTab(mRepo);
+          main->focusOutput();
+        } else setLogVisible(true);
+      });
+      dialog->open();
+    });
+  }
 
   return root;
 }
@@ -1451,7 +1498,7 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
           if (entry) entry->addEntry(LogEntry::Error, tr("Fetch canceled."));
         } else if (!result) {
           reason = result.errorString();
-          if (entry) error(entry, tr("fetch from"), remote.name(), reason);
+          if (entry) error(entry, tr("fetch from"), remote.name(), reason, false);
           // Add ssl hint.
           if (entry && result.error() == -GIT_ERROR_SSL) {
             git::Config config =
@@ -2404,7 +2451,7 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
           QString name = remote.name();
           QString errString = result.errorString();
           reason = errString;
-          LogEntry *errorEntry = entry ? error(entry, tr("push to"), name, errString) : nullptr;
+          LogEntry *errorEntry = entry ? error(entry, tr("push to"), name, errString, false) : nullptr;
           if (errorEntry && err == GIT_ENONFASTFORWARD) {
             if (ref.isTag()) {
               QString hint1 =
@@ -2688,7 +2735,12 @@ void RepoView::checkout(const git::Commit &commit, const QStringList &paths) {
 
   CheckoutCallbacks callbacks(entry, GIT_CHECKOUT_NOTIFY_ALL);
   int strategy = GIT_CHECKOUT_SAFE | GIT_CHECKOUT_DONT_UPDATE_INDEX;
-  mRepo.checkout(commit, &callbacks, paths, strategy);
+  if (!mRepo.checkout(commit, &callbacks, paths, strategy)) {
+    auto failure = error(entry, tr("checkout files"), count + ' ' + name);
+    for (const auto &path : callbacks.conflicts())
+      failure->addEntry(LogEntry::File, path)->setStatus('!');
+    return;
+  }
   mRefs->select(mRepo.head());
 }
 
