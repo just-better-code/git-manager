@@ -1,5 +1,13 @@
 # Вхідні репорти
 
+## B074–B076 — Усі помилки діалогами, upstream і звичайний Fetch
+
+- Прямі репорти користувача після 0.9.4: Pull preflight лишав причину лише в Output; local feature/smart-actions не мав upstream попри origin branch; технічний Prune and Review на ordinary Fetch незрозумілий. Виконавців запущено одразу; документацію оновлено після доставки.
+- B074: common sink для actual `LogEntry::Error`, збережені reason/details/context, Copy Error/Show Output, queued worker snapshots, aggregation та no duplicate specialized dialogs. Inline-only actual failures Clone/Init, Flow/rebase/subtree/bisect/reset/rename, редакторів/conflict solver/LLM також підключені. Фонові actual failures показуються; Cancel не Error. LogErrorDialogs **12 pass**, OperationErrors **18**; BranchNaming та IndexEditorDeletion пройшли.
+- B075: root відновив actual workspace upstream на origin/feature/smart-actions (попередній CLI Push root був без `-u`). App Push уже налаштовував upstream після успіху; додано guarded Track and Pull для cached same-name origin branch з перевіркою refs/config locks та snapshot. BranchTracking **24 pass**; PushWorkflow і CommitWorkflow пройшли після дозволу localhost у sandbox.
+- B076: один review відсутніх remote branches з Keep Local Branches / Delete Selected, без Prune and Review. Локальний marker `deleted on remote` після confirmed Fetch, unchanged keep-list не питає знову; atomic deletion reviewed local+stale cached ref з guards, permanent fetch pruning preference не змінюється.
+- Доставлено `build/packages/git-manager_0.9.5_amd64.deb`, actual launcher/runtime/engine/icon/apt upgrade verification пройшли. SHA-256 `a17f0afa97aa7cb314287d1d2495246260216b773b1442edcef4d758c8d46792`. Нова особиста перевірка користувачем ще очікується.
+
 ## B073 — Нова іконка не з'явилася в панелі задач
 
 - Репорт після встановлення 0.9.3. Installed PNG та desktop/app ID перевірені: asset правильний, duplicate SVG/локального desktop override немає. KDE lookup знайшов встановлений PNG. Оновлення kbuildsycoca6 не змінило спостереження користувача; саму причину bitmap cache не доведено.

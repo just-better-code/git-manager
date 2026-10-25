@@ -1,5 +1,9 @@
 # Хендоф — 2026-10-25
 
+## 0.9.5 — errors, tracking та review після Fetch
+
+Пакет передано до документації: `build/packages/git-manager_0.9.5_amd64.deb`; SHA-256 `a17f0afa97aa7cb314287d1d2495246260216b773b1442edcef4d758c8d46792`. Common errors **12 pass**, OperationErrors **18**, BranchTracking **24**, BranchNaming/IndexEditorDeletion пройшли; PushWorkflow/CommitWorkflow пройшли з localhost permission (перший sandbox run заборонив bind, це не app failure). Actual package verification та upgrade 0.9.4 → 0.9.5 пройшли, лог `/tmp/git-manager-0.9.5-verify.log`. Реальний workspace upstream відновлено окремим config-only ремонтом; коміти/Index/Working не змінювалися. Нові перевірки відтворюють actual toolbar Pull без upstream і guarded Track and Pull. Повний upstream набір локально не повторювався.
+
 ## 0.9.4 — іконка панелі задач
 
 Передано `build/packages/git-manager_0.9.4_amd64.deb`: named application artwork key для desktop/Wayland і успадкована app icon у Git Flow замість command window icons. Package verifier перевірив запуск/engine/launcher/asset bytes та upgrade 0.9.3 → 0.9.4; KDE lookup з розпакованого пакета повертає новий icon path. SHA-256 `b08dfecdcf567740804221dece4fcf344a9db5d5012bd411cea5827daf8478f3`; лог `/tmp/git-manager-0.9.4-verify.log`. Візуальний результат у панелі задач після встановлення ще очікує перевірки користувачем. Документація оновлена після доставки.
