@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
+#include <git2/merge.h>
+#include "git/AnnotatedCommit.h"
 #include "ui/CommitGraphPicker.h"
 #include "ui/CommitList.h"
 #include <QDialog>
@@ -65,6 +67,33 @@ class TestCommitGraphPicker : public QObject {
     return result;
   }
 private slots:
+  void exportedGraphTargetAndAnnotationOutlivePrivateReaders() {
+    Test::ScratchRepository scratch;
+    const git::Repository repo = scratch;
+    const auto fixture = prepare(repo);
+    auto picker = new CommitGraphPicker(repo);
+    picker->resize(1100, 520); picker->show();
+    QVERIFY(QTest::qWaitForWindowExposed(picker));
+    QTRY_VERIFY_WITH_TIMEOUT(!picker->isLoading(), 10000);
+    auto graph = picker->findChild<QListView *>("CommitGraphView");
+    const auto row = ids(graph).indexOf(fixture.feature); QVERIFY(row >= 0);
+    graph->setCurrentIndex(graph->model()->index(row, 0));
+    const auto target = picker->target();
+    QCOMPARE(target.repo().notifier(), repo.notifier());
+    auto annotation = target.annotatedCommit();
+    delete picker;
+    QCOMPARE(annotation.commit().id().toString(), fixture.feature);
+    QVERIFY(annotation.analysis() & GIT_MERGE_ANALYSIS_NORMAL);
+    git::AnnotatedCommit escaped;
+    {
+      const auto reader = git::Repository::open(repo.workdir().path());
+      escaped = reader.lookupCommit(fixture.feature).annotatedCommit();
+    }
+    QList<QByteArray> churn;
+    for (int i = 0; i < 1000; ++i) churn << QByteArray(256, char(i));
+    QCOMPARE(escaped.commit().id().toString(), fixture.feature);
+    QVERIFY(escaped.analysis() & GIT_MERGE_ANALYSIS_NORMAL);
+  }
   void explicitHistoricalCommitLoadsLaterPagesWithoutFilteringContext() {
     Test::ScratchRepository scratch;
     const git::Repository repo = scratch;

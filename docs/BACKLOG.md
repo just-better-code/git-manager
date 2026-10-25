@@ -1,5 +1,11 @@
 # Вхідні репорти
 
+## B067 — Working Files і журнал прив'язані до активної гілки
+
+- Вимога користувача 2026-10-25: **Working Files і журнал завжди на активній (checkout) гілці**. Сам вибір іншої гілки в дереві не має переключати їхню базову гілку; фактичний Checkout змінює активну гілку й оновлює обидві панелі.
+- Перевірка коду: `RepoView` передає `ReferenceWidget::referenceChanged` безпосередньо в `mCommits->setReference(ref)`, а `referenceSelected` вибирає commit цільового ref. Отже, навігаційний вибір наразі змінює журнал незалежно від HEAD; потрібне розділення selection для команд над ref і робочого контексту HEAD. Не заблокувати явний перегляд історичного коміту, stash або спеціальний subtree перегляд; їхню поведінку звірити з цією вимогою окремо.
+- Статус: відкрите завдання; записано під час поточного етапу без його переривання.
+
 Користувач схвалив реалізацію поточного етапу 2026-10-24 і визначив фінальну версію **0.9.0**. Етап закрито після успішного GitHub Actions; незавершені записи нижче залишаються для наступних цілей. Історичні згадки 0.3 та Alpha збережені як історія, а не чинний номер релізу.
 
 ## B065 — Release flow та автоматичні теги
@@ -343,9 +349,9 @@
 - Шлях із репорту: `/var/lib/systemd/coredump/core.git-manager.1000.af21f3f6ae0541fbbb329ae5d63d4ab0.185774.1792825827000000.zst`.
 - Наданий stack trace головного потоку: `#0 0x0000591c5c4286c0 n/a (n/a + 0x0)`; `#1 0x0000591c462aea88 n/a (/usr/bin/git-manager + 0x90ca88)`. Символізованого backtrace немає; причина не визначена. У списку модулів — Qt 6.10.2, Wayland і KDE Breeze; причинного зв'язку не встановлено.
 - Додатковий apport-репорт користувача зі signature `[heap]+552a6c0`, executable offsets `772229`, `772325`, `5c65a4`, `751049`, `5ed5bc`, `1116b6`, `112af3`, `105774` **точно збігається** з `StacktraceAddressSignature` у `/var/crash/_usr_bin_git-manager.1000.crash` (Date 2026-10-24 10:10:27, package 0.9.0). Це той самий B046, а не нове підтверджене падіння.
-- Apport `SegvReason: executing writable VMA [heap]`: CPU намагався виконувати пам'ять heap, яка не є executable. Разом із `QFutureWatcherBase::event` у стеку це звужує пошук до некоректного target виклику при доставці async completion; use-after-free/пошкоджений callback або vtable потребують підтвердження, конкретний об'єкт ще не встановлений. `addr2line` на stripped executable не дав достовірних source locations.
+- Coredump зіставлено з ELF правильно: apport offsets відраховані від executable mapping, не ELF load base. Signature `+772229` відповідає ELF `+83b229`; точний fingerprint інструкцій і caller frames визначають ланцюг `git_refdb_lookup` → `git_refdb_resolve` → `git_merge_analysis` → `AnnotatedCommit::analysis` → відкладений `RepoView::merge`. Lookup HEAD використовував звільнений приватний repository/refdb handle picker, звідси стрибок у heap. Матеріали `/tmp/git-manager-b046-{gdb,caller,frames,repo}.txt` і core збережені локально.
 - Повідомлення apport про obsolete `libsystemd0`/`libudev1` — перевірка версій пакетів, не доведена причина цього SIGSEGV. Не вважати оновлення цих бібліотек виправленням помилки застосунку.
-- Статус: записано в беклог за прямою вказівкою користувача; діагностику, відтворення та виправлення не розпочато.
+- Результат реалізації 2026-10-25: `CommitGraphPicker::target()` перевідкриває вибраний OID у довготривалому GUI repository; `AnnotatedCommit` утримує сильного власника Repository протягом власного життя. CommitGraphPicker **6 pass**, MergeTarget **9 pass**, без skips: перевірено owner identity, annotation після знищення reader, знищення справжнього dialog/picker до queued merge із allocation churn, фактичні trees/parents та сторонні bytes. Лог `/tmp/git-manager-backlog-integration-tests.log`; пакет із виправленням ще готується.
 
 ### B047 — Позначати локальні гілки після видалення їх upstream з origin
 
