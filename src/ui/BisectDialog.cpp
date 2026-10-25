@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "BisectDialog.h"
+#include "MainWindow.h"
 #include "CommitGraphPicker.h"
 #include "git/Repository.h"
 #include <QCloseEvent>
@@ -151,6 +152,8 @@ void BisectDialog::apply(const git::BisectResult &result) {
   mError->setText(result.error + (result.attempted && !result.ok()
       ? '\n' + tr("The command may have changed the native session. The displayed state has been reloaded; use Reload if Git is still running.") : QString()));
   mLog->setPlainText(result.output.isEmpty() ? mSnapshot.log : result.output + "\n\n" + mSnapshot.log);
+  if (!result.ok() && !result.stopped)
+    MainWindow::showOperationError(this, tr("Bisect"), mError->text(), mWorkdir);
   update();
   if (result.attempted) emit repositoryChanged();
 }

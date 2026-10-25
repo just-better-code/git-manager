@@ -10,6 +10,7 @@
 #include "ReferenceView.h"
 #include "Icons.h"
 #include "RepoView.h"
+#include "MainWindow.h"
 #include "TabBar.h"
 #include "dialogs/DeleteBranchDialog.h"
 #include "dialogs/DeleteTagDialog.h"
@@ -266,13 +267,11 @@ void ReferenceView::setCommit(const git::Commit &commit) {
 
 void ReferenceView::offerMissingUpstreamCleanup(const QString &remoteName, const QStringList &advertised, bool advertisementKnown) {
   if (remoteName != "origin" || mPopup || property("cleanupReading").toBool() ||
-      findChild<QDialog *>("MissingUpstreamCleanup") || findChild<QDialog *>("PruneMissingUpstreams")) return;
+      findChild<QDialog *>("MissingUpstreamCleanup")) return;
   setProperty("cleanupReading", true);
   const auto directory = mRepo.workdir().path();
   const auto expectedRemote = mRepo.lookupRemote(remoteName);
   if (!expectedRemote.isValid()) { setProperty("cleanupReading", false); return; }
-  const auto expectedUrl = expectedRemote.url();
-  const auto expectedMappings = expectedRemote.fetchRefspecs();
   auto watcher = new QFutureWatcher<git::BranchCleanupResult>(this);
   connect(watcher, &QFutureWatcher<git::BranchCleanupResult>::finished, this, [=] {
     setProperty("cleanupReading", false);
@@ -281,48 +280,28 @@ void ReferenceView::offerMissingUpstreamCleanup(const QString &remoteName, const
       auto error = new QMessageBox(QMessageBox::Warning, tr("Missing upstream branches"), result.error, QMessageBox::Ok, this);
       error->setAttribute(Qt::WA_DeleteOnClose); error->open(); return;
     }
-    if (result.branches.isEmpty()) return;
-    bool needsPrune = false;
-    QStringList names;
-    for (const auto &branch : result.branches) { needsPrune |= !branch.pruned; names << branch.name.mid(11); }
-    if (needsPrune) {
-      auto dialog = new QMessageBox(QMessageBox::Question, tr("Upstream branches were removed from origin"),
-          tr("The fetched origin advertisement no longer contains upstream branches for:\n%1\n\n"
-             "Prune stale remote-tracking refs, then review local branches for optional deletion? "
-             "Your permanent Fetch pruning setting is unchanged.").arg(names.join('\n')),
-          QMessageBox::Cancel, this);
-      dialog->setObjectName("PruneMissingUpstreams"); dialog->setAttribute(Qt::WA_DeleteOnClose);
-      auto prune = dialog->addButton(tr("Prune and Review"), QMessageBox::AcceptRole);
-      for (const auto &mapping : expectedMappings) {
-        if (mapping.startsWith('^')) continue;
-        const auto destination = mapping.section(':', 1);
-        if (!destination.startsWith("refs/remotes/origin/")) {
-          prune->setEnabled(false);
-          dialog->setInformativeText(tr("Configured fetch refspecs write outside origin's remote-tracking namespace. Review those mappings before pruning."));
-          break;
-        }
-      }
-      connect(prune, &QPushButton::clicked, this, [=] {
-        const auto current = mRepo.lookupRemote(remoteName);
-        if (!current.isValid() || current.url() != expectedUrl || current.fetchRefspecs() != expectedMappings) {
-          auto error = new QMessageBox(QMessageBox::Warning, tr("Origin changed"), tr("Review the new remote configuration before pruning."), QMessageBox::Ok, this);
-          error->setAttribute(Qt::WA_DeleteOnClose); error->open(); return;
-        }
-        if (auto owner = RepoView::parentView(this)) owner->fetch(current, false, true, nullptr, nullptr, true);
-      });
-      dialog->open(); return;
-    }
+    if (advertisementKnown)
+      static_cast<ReferenceModel *>(mSource)->setConfirmedMissingUpstreams(result.branches);
+    QStringList review;
+    for (const auto &branch : result.branches)
+      review << branch.name + '\t' + branch.oid + '\t' + branch.upstream + '\t' + branch.upstreamOid + '\t' + branch.warning + '\t' + QString::fromUtf8(branch.rawUrls) + '\t' + QString::fromUtf8(branch.fetchMappings);
+    review.sort();
+    const auto fingerprint = review.join('\n');
+    if (result.branches.isEmpty()) { mLastCleanupReview.clear(); return; }
+    if (fingerprint == mLastCleanupReview) return;
+    mLastCleanupReview = fingerprint;
     auto dialog = new QDialog(this); dialog->setObjectName("MissingUpstreamCleanup");
-    dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setWindowTitle(tr("Local branches with removed upstreams"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setWindowTitle(tr("Remote branches deleted"));
     dialog->setWindowModality(Qt::WindowModal); dialog->resize(850, 420);
     auto layout = new QVBoxLayout(dialog);
-    auto explanation = new QLabel(tr("Origin no longer has these upstream branches. Select merged local branches to delete. "
-        "Checked-out branches and unmerged work are kept; no branch is deleted automatically."), dialog);
+    auto explanation = new QLabel(tr("These branches were deleted from origin. Keep your local copies, or select merged local branches to delete. "
+        "Branches in use and unmerged work are protected."), dialog);
     explanation->setWordWrap(true); layout->addWidget(explanation);
     auto list = new QTreeWidget(dialog); list->setObjectName("MissingUpstreamBranches");
-    list->setHeaderLabels({tr("Local branch"), tr("Missing upstream"), tr("Safety")});
+    list->setHeaderLabels({tr("Local branch"), tr("Reason"), tr("Safety")});
     for (const auto &branch : result.branches) {
-      auto item = new QTreeWidgetItem(list, {branch.name.mid(11), branch.upstream, branch.warning.isEmpty() ? tr("Merged; optional cleanup") : branch.warning});
+      auto item = new QTreeWidgetItem(list, {branch.name.mid(11), tr("Remote branch deleted"), branch.warning.isEmpty() ? tr("Merged; can be deleted") : branch.warning});
+      item->setToolTip(1, branch.upstream);
       item->setData(0, Qt::UserRole, branch.name);
       if (branch.warning.isEmpty()) { item->setFlags(item->flags() | Qt::ItemIsUserCheckable); item->setCheckState(0, Qt::Unchecked); }
       else item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
@@ -331,7 +310,8 @@ void ReferenceView::offerMissingUpstreamCleanup(const QString &remoteName, const
     layout->addWidget(list, 1);
     auto status = new QLabel(dialog); status->setWordWrap(true); layout->addWidget(status);
     auto buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, dialog);
-    auto remove = buttons->addButton(tr("Delete Selected Local Branches"), QDialogButtonBox::ActionRole);
+    buttons->button(QDialogButtonBox::Cancel)->setText(tr("Keep Local Branches"));
+    auto remove = buttons->addButton(tr("Delete Selected"), QDialogButtonBox::ActionRole);
     remove->setObjectName("DeleteMissingUpstreamBranches"); remove->setEnabled(false);
     connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
     connect(list, &QTreeWidget::itemChanged, dialog, [=] {
@@ -355,7 +335,12 @@ void ReferenceView::offerMissingUpstreamCleanup(const QString &remoteName, const
           if (!removed.error.isEmpty()) failures << branch.name.mid(11) + ": " + removed.error;
         }
       }
-      if (failures.isEmpty()) dialog->accept(); else status->setText(failures.join('\n'));
+      if (failures.isEmpty()) dialog->accept();
+      else {
+        const auto reason = failures.join('\n');
+        status->setText(reason);
+        MainWindow::showOperationError(dialog, tr("Delete local branches"), reason, directory);
+      }
     });
     layout->addWidget(buttons); dialog->open();
   });

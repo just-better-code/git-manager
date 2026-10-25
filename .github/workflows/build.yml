@@ -66,7 +66,7 @@ jobs:
             gittyup test_GitFlow test_GitFlowSequentialRecovery test_FlowToolbar \
             test_FlowFinishOptions test_GitFlowRemoteStart test_DiscardSelection \
             test_SettingsDialog test_DiffChecks test_ToolbarMenus test_CommandIcons test_Workspace \
-            test_OperationErrors test_BranchNaming test_ClipboardActions test_ConflictSolver \
+            test_OperationErrors test_LogErrorDialogs test_BranchNaming test_ClipboardActions test_ConflictSolver \
             test_FilePresentation test_CommitWorkflow test_CommitGraphPicker test_MergeTarget \
             test_CommitPublication test_BranchTracking test_InteractiveRebase test_NativeHistoryRoutes \
             test_SubtreeWorkflow test_SplitCheckpointGc test_SideBySideDiff test_commitMessageTemplate
@@ -76,7 +76,7 @@ jobs:
           ctest --test-dir build/release --parallel "$BUILD_JOBS" \
             --output-on-failure --no-tests=error --timeout 300 \
             --output-junit "$GITHUB_WORKSPACE/build/ci-results.xml" \
-            -R '^(GitFlow|GitFlowSequentialRecovery|FlowToolbar|FlowFinishOptions|GitFlowRemoteStart|DiscardSelection|SettingsDialog|DiffChecks|ToolbarMenus|CommandIcons|OperationErrors|BranchNaming|ClipboardActions|ConflictSolver|FilePresentation|CommitWorkflow|CommitGraphPicker|MergeTarget|CommitPublication|BranchTracking|InteractiveRebase|NativeHistoryRoutes|SubtreeWorkflow|SplitCheckpointGc|commitMessageTemplate)$'
+            -R '^(GitFlow|GitFlowSequentialRecovery|FlowToolbar|FlowFinishOptions|GitFlowRemoteStart|DiscardSelection|SettingsDialog|DiffChecks|ToolbarMenus|CommandIcons|OperationErrors|LogErrorDialogs|BranchNaming|ClipboardActions|ConflictSolver|FilePresentation|CommitWorkflow|CommitGraphPicker|MergeTarget|CommitPublication|BranchTracking|InteractiveRebase|NativeHistoryRoutes|SubtreeWorkflow|SplitCheckpointGc|commitMessageTemplate)$'
 
       - name: Verify Main and History workspaces
         run: |

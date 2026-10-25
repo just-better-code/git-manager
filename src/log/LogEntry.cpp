@@ -58,8 +58,14 @@ void LogEntry::insertEntries(int row, const QList<LogEntry *> &entries) {
     LogEntry *entry = entries.at(i);
     entry->setParent(this);
     mEntries.insert(row + i, entry);
-    if (entry->kind() == Error)
-      emit root->errorInserted();
+    const auto notifyErrors = [root](const auto &self, LogEntry *item) -> void {
+      if (item->kind() == Error) {
+        emit root->errorInserted();
+        emit root->errorAdded(item);
+      }
+      for (auto child : item->entries()) self(self, child);
+    };
+    notifyErrors(notifyErrors, entry);
   }
   emit root->entriesInserted();
 }
@@ -75,6 +81,11 @@ LogEntry *LogEntry::lastEntry() const {
   if (mEntries.isEmpty())
     return nullptr;
   return mEntries.last();
+}
+
+bool LogEntry::errorDialogHandled() const {
+  return mErrorDialogHandled ||
+         (parentEntry() && parentEntry()->errorDialogHandled());
 }
 
 void LogEntry::setBusy(bool busy) {

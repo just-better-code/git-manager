@@ -115,7 +115,23 @@ git::BranchCleanupResult git::BranchCleanup::inspect(const QString &directory, c
     branch.upstream = QString::fromUtf8(fields[2]); branch.remote = remote; branch.remoteRef = remoteRef; branch.pruned = pruned;
     branch.remoteUrl = QString::fromUtf8(url.split('\0').value(0)); branch.fetchMappings = mappings;
     branch.rawUrls = url; branch.resolvedFetchUrl = resolvedUrl;
+    branch.advertisedMissing = advertisementKnown && !advertised.contains(remoteRef);
+    QByteArray cached;
+    result.error = run(directory, {"for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", branch.upstream}, cached);
+    if (!result.error.isEmpty()) return result;
+    QByteArray cachedSymbolic;
+    for (const auto &line : cached.split('\n')) {
+      const auto values = line.split('\0');
+      if (QString::fromUtf8(values.value(0)) != branch.upstream) continue;
+      branch.upstreamOid = QString::fromLatin1(values.value(1)); cachedSymbolic = values.value(2);
+    }
     branch.warning = fields[6].isEmpty() ? safety(directory, branch) : QObject::tr("Symbolic branches are not deleted by cleanup.");
+    if (!cachedSymbolic.isEmpty()) branch.warning = QObject::tr("The remote-tracking branch is symbolic. Keep the local branch.");
+    for (const auto &mapping : mappings.split('\0')) {
+      if (mapping.isEmpty() || mapping.startsWith('^')) continue;
+      if (!mapping.split(':').value(1).startsWith("refs/remotes/origin/"))
+        branch.warning = QObject::tr("Remote fetch mappings need review before this branch can be deleted.");
+    }
     if (!branch.upstream.startsWith("refs/remotes/origin/"))
       branch.warning = QObject::tr("Cleanup requires an upstream in origin's remote-tracking namespace.");
     result.branches << branch;
@@ -127,14 +143,16 @@ git::BranchCleanupResult git::BranchCleanup::remove(const QString &directory, co
   BranchCleanupResult result;
   auto &error = result.error;
   if (!expected.name.startsWith("refs/heads/") || !expected.upstream.startsWith("refs/remotes/origin/") ||
-      expected.remote != "origin" || !expected.pruned) {
-    error = QObject::tr("Prune origin and review a local branch with a missing upstream first."); return result;
+      expected.remote != "origin" || (!expected.pruned && !expected.advertisedMissing)) {
+    error = QObject::tr("Review a local branch whose remote branch was deleted first."); return result;
   }
   QByteArray out;
   error = run(directory, {"check-ref-format", expected.name}, out);
   if (error.isEmpty()) error = run(directory, {"check-ref-format", expected.upstream}, out);
   if (!error.isEmpty()) return result;
-  if (!QRegularExpression("^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$").match(expected.oid).hasMatch()) {
+  const QRegularExpression oidPattern("^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$");
+  if (!oidPattern.match(expected.oid).hasMatch() ||
+      (!expected.upstreamOid.isEmpty() && !oidPattern.match(expected.upstreamOid).hasMatch())) {
     error = QObject::tr("The reviewed branch object ID is invalid."); return result;
   }
   error = run(directory, {"rev-parse", "--path-format=absolute", "--git-common-dir"}, out);
@@ -154,12 +172,12 @@ git::BranchCleanupResult git::BranchCleanup::remove(const QString &directory, co
     headLocks.emplace_back(std::move(lock));
   }
   const auto validate = [&]() -> QString {
-    const auto now = inspect(directory, expected.remote);
+    const auto now = inspect(directory, expected.remote, {}, expected.advertisedMissing);
     if (!now.error.isEmpty()) return now.error;
     for (const auto &branch : now.branches)
       if (branch.name == expected.name && branch.oid == expected.oid && branch.remoteRef == expected.remoteRef && branch.upstream == expected.upstream &&
           branch.rawUrls == expected.rawUrls && branch.resolvedFetchUrl == expected.resolvedFetchUrl &&
-          branch.fetchMappings == expected.fetchMappings && branch.pruned)
+          branch.fetchMappings == expected.fetchMappings && branch.pruned == expected.pruned && branch.upstreamOid == expected.upstreamOid)
         return branch.warning;
     return QObject::tr("The branch or its upstream changed. Review cleanup again.");
   };
@@ -185,9 +203,12 @@ git::BranchCleanupResult git::BranchCleanup::remove(const QString &directory, co
   error = command(refs, "start", "start: ok");
   if (!error.isEmpty()) return result;
   refs.write("delete " + expected.name.toUtf8() + ' ' + expected.oid.toLatin1() + '\n');
-  // Lock the missing upstream as part of the same transaction. A concurrent
-  // Fetch cannot recreate it between the final review and branch deletion.
-  refs.write("verify " + expected.upstream.toUtf8() + ' ' + QByteArray(expected.oid.size(), '0') + '\n');
+  // Delete only the reviewed stale cached upstream, or lock its absence.
+  // A concurrent Fetch cannot recreate or move it during local deletion.
+  if (expected.upstreamOid.isEmpty())
+    refs.write("verify " + expected.upstream.toUtf8() + ' ' + QByteArray(expected.oid.size(), '0') + '\n');
+  else
+    refs.write("delete " + expected.upstream.toUtf8() + ' ' + expected.upstreamOid.toLatin1() + '\n');
   error = command(refs, "prepare", "prepare: ok");
   if (!error.isEmpty()) return result;
   error = validate();

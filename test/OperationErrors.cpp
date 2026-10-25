@@ -6,8 +6,11 @@
 #include "ui/ReferenceWidget.h"
 #include "ui/ReferenceView.h"
 #include "ui/CommitList.h"
+#include "ui/ToolBar.h"
 #include <git2/sys/errors.h>
 #include <QFile>
+#include <QApplication>
+#include <QClipboard>
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
@@ -60,6 +63,84 @@ class TestOperationErrors : public QObject {
     return view->findChild<QMessageBox *>("GitOperationErrorDialog");
   }
 private slots:
+  void pullWithoutUpstreamShowsReasonAndPreservesRepository() {
+    Fixture f; QTemporaryDir remote;
+    git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(f.root, {"remote", "add", "origin", remote.path()});
+    git(f.root, {"push", "origin", "main"});
+    write(QDir(f.root).filePath(f.file), "staged bytes\n");
+    git(f.root, {"add", f.file});
+    write(QDir(f.root).filePath(f.file), "working bytes\r\n");
+    auto view = f.open(true);
+    const auto head = git(f.root, {"rev-parse", "HEAD"});
+    const auto refs = git(f.root, {"show-ref"});
+    const auto index = read(f.repo->dir().filePath("index"));
+    const auto config = read(f.repo->dir().filePath("config"));
+    const auto remoteHead = git(remote.path(), {"rev-parse", "main"});
+    git_error_set_str(GIT_ERROR_CONFIG, "Unrelated stale error");
+    QAction *pull = nullptr;
+    f.window->toolBar()->applyCommands({"pull"}, true);
+    for (auto action : f.window->toolBar()->actions())
+      if (action->property("toolbarCommandId").toString() == "pull") pull = action;
+    QVERIFY(pull && pull->isEnabled());
+    pull->trigger();
+    QTRY_VERIFY(errorDialog(view) && errorDialog(view)->isVisible());
+    auto dialog = errorDialog(view);
+    QVERIFY(dialog->informativeText().contains("no upstream"));
+    QVERIFY(dialog->informativeText().contains("main"));
+    QVERIFY(dialog->informativeText().contains("origin"));
+    QVERIFY(!dialog->informativeText().contains("Unrelated stale error"));
+    QCOMPARE(view->findChildren<QMessageBox *>("GitOperationErrorDialog").size(), 1);
+    auto copy = dialog->findChild<QPushButton *>("CopyOperationError"); QVERIFY(copy);
+    copy->click();
+    QVERIFY(QApplication::clipboard()->text().contains("no upstream"));
+    QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head);
+    QCOMPARE(git(f.root, {"show-ref"}), refs);
+    QCOMPARE(read(f.repo->dir().filePath("index")), index);
+    QCOMPARE(read(f.repo->dir().filePath("config")), config);
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("working bytes\r\n"));
+    QCOMPARE(git(remote.path(), {"rev-parse", "main"}), remoteHead);
+  }
+  void synchronizeWithoutUpstreamShowsError() {
+    Fixture f; auto view = f.open();
+    view->synchronize(false);
+    QTRY_VERIFY(errorDialog(view) && errorDialog(view)->isVisible());
+    QVERIFY(errorDialog(view)->informativeText().contains("upstream"));
+    QVERIFY(errorDialog(view)->text().contains("synchronize"));
+  }
+  void trackAndPullRequiresFreshReview_data() {
+    QTest::addColumn<bool>("changeTarget");
+    QTest::newRow("track and pull") << false;
+    QTest::newRow("reject stale branch") << true;
+  }
+  void trackAndPullRequiresFreshReview() {
+    QFETCH(bool, changeTarget);
+    Fixture f; QTemporaryDir remote;
+    git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(f.root, {"remote", "add", "origin", remote.path()});
+    git(f.root, {"push", "origin", "main"});
+    const auto before = git(f.root, {"rev-parse", "HEAD"});
+    const auto config = read(f.repo->dir().filePath("config"));
+    auto view = f.open();
+    QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->pull();
+    QTRY_VERIFY(errorDialog(view) && errorDialog(view)->isVisible());
+    auto track = errorDialog(view)->findChild<QPushButton *>("TrackAndPull"); QVERIFY(track);
+    if (changeTarget) git(f.root, {"checkout", "topic"});
+    track->click();
+    if (changeTarget) {
+      QTRY_VERIFY(errorDialog(view) && errorDialog(view)->isVisible());
+      QVERIFY(errorDialog(view)->informativeText().contains("changed"));
+      QCOMPARE(finished.size(), 0);
+      QCOMPARE(read(f.repo->dir().filePath("config")), config);
+    } else {
+      QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+      QVERIFY(finished.first()[1].toBool());
+      QCOMPARE(git(f.root, {"rev-parse", "--symbolic-full-name", "@{upstream}"}), QByteArray("refs/remotes/origin/main"));
+      QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), before);
+      QCOMPARE(git(remote.path(), {"rev-parse", "main"}), before);
+    }
+  }
   void blockedCheckoutShowsFilesAndPreservesChanges() {
     Fixture f;
     write(QDir(f.root).filePath(f.file), "private draft\r\n");
@@ -255,7 +336,7 @@ private slots:
     QVERIFY(!finished.first()[1].toBool());
     QCoreApplication::processEvents();
     QVERIFY(!errorDialog(view));
-    QCOMPARE(view->findChildren<QMessageBox *>("FetchErrorDialog").size(), interactive ? 1 : 0);
+    QCOMPARE(view->findChildren<QMessageBox *>("FetchErrorDialog").size(), 1);
   }
 };
 TEST_MAIN(TestOperationErrors)

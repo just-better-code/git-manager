@@ -6,9 +6,10 @@
 
 namespace git {
 struct MissingUpstreamBranch {
-  QString name, oid, upstream, remote, remoteRef, remoteUrl, warning;
+  QString name, oid, upstream, upstreamOid, remote, remoteRef, remoteUrl, warning;
   QByteArray fetchMappings, rawUrls, resolvedFetchUrl;
   bool pruned = false;
+  bool advertisedMissing = false;
 };
 struct BranchCleanupResult {
   QList<MissingUpstreamBranch> branches;

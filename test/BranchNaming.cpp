@@ -17,6 +17,7 @@
 #include <QLineEdit>
 #include <QLabel>
 #include <QMenu>
+#include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QSettings>
@@ -246,6 +247,12 @@ private slots:
     QVERIFY(dialog && dialog->isVisible());
     auto error = dialog->findChild<QLabel *>("RenameBranchError");
     QVERIFY(error && error->isVisible() && !error->text().isEmpty());
+    QTRY_VERIFY(dialog->findChild<QMessageBox *>("GitOperationErrorDialog"));
+    auto failure = dialog->findChild<QMessageBox *>("GitOperationErrorDialog");
+    QVERIFY(failure->isVisible());
+    QVERIFY(failure->informativeText().contains(error->text()));
+    QVERIFY(failure->detailedText().contains(f.root));
+    failure->accept();
     QCOMPARE(git(f.root, {"branch", "--show-current"}), QByteArray("main"));
     QVERIFY(!f.repo->lookupBranch("renamed", GIT_BRANCH_LOCAL).isValid());
     QVERIFY(lock.remove());

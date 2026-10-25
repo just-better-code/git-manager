@@ -13,6 +13,7 @@
 #include <QPushButton>
 #include <QTreeWidget>
 #include "git/BranchCleanup.h"
+#include "git/Branch.h"
 
 class TestBranchTracking : public QObject {
   Q_OBJECT
@@ -88,7 +89,68 @@ class TestBranchTracking : public QObject {
     return {};
   }
 private slots:
-  void cleanupRequiresPruneAndPreservesUnmergedWork() {
+  void trackExistingCachedBranchChangesOnlyTrackingConfig() {
+    Fixture f;
+    git(f.root, {"update-ref", "refs/remotes/origin/untracked", QString::fromLatin1(f.base)});
+    const auto refs = git(f.root, {"show-ref"});
+    const auto head = read(f.repo->dir().filePath("HEAD"));
+    auto candidate = git::Branch::trackingCandidate(f.repo, "refs/heads/untracked", "origin");
+    QVERIFY(candidate.isValid());
+    QCOMPARE(candidate.localOid.toLatin1(), f.base);
+    QCOMPARE(candidate.remoteRef, QString("refs/remotes/origin/untracked"));
+    // No contact with the deliberately nonexistent remote is needed.
+    const auto error = git::Branch::trackExisting(f.repo, candidate);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(git(f.root, {"config", "branch.untracked.remote"}), QByteArray("origin"));
+    QCOMPARE(git(f.root, {"config", "branch.untracked.merge"}), QByteArray("refs/heads/untracked"));
+    QCOMPARE(git(f.root, {"rev-parse", "--symbolic-full-name", "untracked@{upstream}"}), QByteArray("refs/remotes/origin/untracked"));
+    QCOMPARE(git(f.root, {"show-ref"}), refs);
+    QCOMPARE(read(f.repo->dir().filePath("HEAD")), head);
+    QCOMPARE(read(f.repo->dir().filePath("index")), f.index);
+    QCOMPARE(read(QDir(f.root).filePath("sample.txt")), f.working);
+    QVERIFY(!git::Branch::trackingCandidate(f.repo, "refs/heads/untracked", "origin").isValid());
+  }
+  void trackExistingRejectsStaleSnapshotsAndLocks_data() {
+    QTest::addColumn<QString>("change");
+    for (const auto name : {"local", "remote", "url", "mapping", "tracking", "empty tracking", "config lock", "ref lock"})
+      QTest::newRow(name) << QString::fromLatin1(name);
+  }
+  void trackExistingRejectsStaleSnapshotsAndLocks() {
+    QFETCH(QString, change);
+    Fixture f;
+    git(f.root, {"update-ref", "refs/remotes/origin/untracked", QString::fromLatin1(f.base)});
+    const auto candidate = git::Branch::trackingCandidate(f.repo, "refs/heads/untracked", "origin");
+    QVERIFY(candidate.isValid());
+    if (change == "local") git(f.root, {"update-ref", candidate.localRef, QString::fromLatin1(f.ahead)});
+    if (change == "remote") git(f.root, {"update-ref", candidate.remoteRef, QString::fromLatin1(f.ahead)});
+    if (change == "url") git(f.root, {"remote", "set-url", "origin", "changed.git"});
+    if (change == "mapping") git(f.root, {"config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"});
+    if (change == "tracking") git(f.root, {"config", "branch.untracked.remote", "backup"});
+    if (change == "empty tracking") git(f.root, {"config", "branch.untracked.merge", ""});
+    if (change.endsWith(" lock")) {
+      QFile lock(f.repo->dir().filePath(change == "config lock" ? "config.lock" : "refs/heads/untracked.lock"));
+      QVERIFY(lock.open(QIODevice::WriteOnly)); lock.write("other operation\n");
+    }
+    const auto config = read(f.repo->dir().filePath("config"));
+    const auto refs = git(f.root, {"show-ref"});
+    QVERIFY(!git::Branch::trackExisting(f.repo, candidate).isEmpty());
+    QCOMPARE(read(f.repo->dir().filePath("config")), config);
+    QCOMPARE(git(f.root, {"show-ref"}), refs);
+    QCOMPARE(read(f.repo->dir().filePath("index")), f.index);
+    QCOMPARE(read(QDir(f.root).filePath("sample.txt")), f.working);
+  }
+  void trackingCandidateRequiresCanonicalSameNameMapping() {
+    Fixture f;
+    QVERIFY(!git::Branch::trackingCandidate(f.repo, "refs/heads/untracked", "origin").isValid());
+    git(f.root, {"update-ref", "refs/remotes/origin/untracked", QString::fromLatin1(f.base)});
+    git(f.root, {"config", "remote.origin.fetch", "+refs/heads/untracked:refs/remotes/origin/untracked"});
+    QVERIFY(git::Branch::trackingCandidate(f.repo, "refs/heads/untracked", "origin").isValid());
+    git(f.root, {"config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/untracked"});
+    QVERIFY(!git::Branch::trackingCandidate(f.repo, "refs/heads/untracked", "origin").isValid());
+    git(f.root, {"config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"});
+    QVERIFY(!git::Branch::trackingCandidate(f.repo, "refs/heads/untracked", "origin").isValid());
+  }
+  void cleanupAfterOrdinaryFetchDoesNotRequirePrune() {
     Fixture fixture;
     QTemporaryDir remote;
     git(fixture.root, {"init", "--bare", remote.path()});
@@ -101,24 +163,85 @@ private slots:
     git(fixture.root, {"fetch", "origin"});
     const auto cached = git::BranchCleanup::inspect(fixture.root, "origin", {}, true);
     QVERIFY2(cached.error.isEmpty(), qPrintable(cached.error));
-    const auto beforePrune = candidate(cached, "merged"); QVERIFY(!beforePrune.pruned);
-    QVERIFY(!git::BranchCleanup::remove(fixture.root, beforePrune).removed);
-    git(fixture.root, {"fetch", "--prune", "origin"});
-    const auto reviewed = git::BranchCleanup::inspect(fixture.root, "origin");
-    QVERIFY2(reviewed.error.isEmpty(), qPrintable(reviewed.error));
-    const auto safe = candidate(reviewed, "merged"), unsafe = candidate(reviewed, "unsafe");
-    QVERIFY(safe.pruned && safe.warning.isEmpty());
+    const auto safe = candidate(cached, "merged"), unsafe = candidate(cached, "unsafe");
+    QVERIFY(!safe.pruned && safe.advertisedMissing && safe.warning.isEmpty());
     QVERIFY(!unsafe.warning.isEmpty());
     QVERIFY(!git::BranchCleanup::remove(fixture.root, unsafe).removed);
     git(fixture.root, {"config", "branch.unrelated.description", "newer unrelated settings"});
+    const auto allConfig = git(fixture.root, {"config", "--get-regexp", "^(fetch\\.|remote\\.origin\\.)"});
     const auto removed = git::BranchCleanup::remove(fixture.root, safe);
     QVERIFY2(removed.removed, qPrintable(removed.error));
     QVERIFY2(removed.error.isEmpty(), qPrintable(removed.error));
     QCOMPARE(git(fixture.root, {"config", "branch.unrelated.description"}), QByteArray("newer unrelated settings"));
     QCOMPARE(git(fixture.root, {"rev-parse", "refs/heads/unsafe"}), fixture.ahead);
     QVERIFY(!fixture.repo->lookupRef("refs/heads/merged").isValid());
+    QVERIFY(!fixture.repo->lookupRef("refs/remotes/origin/merged").isValid());
+    QVERIFY(fixture.repo->lookupRef("refs/remotes/origin/unsafe").isValid());
+    QCOMPARE(git(fixture.root, {"config", "--get-regexp", "^(fetch\\.|remote\\.origin\\.)"}), allConfig);
     QCOMPARE(read(fixture.repo->dir().filePath("index")), fixture.index);
     QCOMPARE(read(QDir(fixture.root).filePath("sample.txt")), fixture.working);
+  }
+  void ordinaryFetchReviewKeepSuppressesRepeatedPrompt() {
+    Fixture f;
+    ReferenceView view(f.repo); view.setHierarchical(true); view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    // All refs remain cached; a successful Fetch confirmed only these absent.
+    QStringList advertised{"refs/heads/equal", "refs/heads/ahead", "refs/heads/behind", "refs/heads/diverged", "refs/heads/feature/topic"};
+    git(f.root, {"update-ref", "refs/remotes/origin/missing", QString::fromLatin1(f.base)});
+    const auto refs = git(f.root, {"show-ref"});
+    view.offerMissingUpstreamCleanup("origin", advertised, true);
+    QTRY_VERIFY(view.findChild<QDialog *>("MissingUpstreamCleanup"));
+    QVERIFY(!view.findChild<QDialog *>("PruneMissingUpstreams"));
+    auto dialog = view.findChild<QDialog *>("MissingUpstreamCleanup");
+    auto list = dialog->findChild<QTreeWidget *>("MissingUpstreamBranches"); QVERIFY(list);
+    QCOMPARE(list->topLevelItemCount(), 1);
+    QCOMPARE(list->topLevelItem(0)->text(0), QString("missing"));
+    QCOMPARE(list->topLevelItem(0)->text(1), QString("Remote branch deleted"));
+    dialog->reject(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QTRY_VERIFY(find(view.model(), "refs/heads/missing").data().toString().contains("deleted on remote"));
+    view.offerMissingUpstreamCleanup("origin", advertised, true);
+    QTRY_VERIFY(!view.property("cleanupReading").toBool());
+    QVERIFY(!view.findChild<QDialog *>("MissingUpstreamCleanup"));
+    QCOMPARE(git(f.root, {"show-ref"}), refs);
+    QCOMPARE(read(f.repo->dir().filePath("config")), f.config);
+    QCOMPARE(read(f.repo->dir().filePath("index")), f.index);
+    advertised.removeAll("refs/heads/equal");
+    view.offerMissingUpstreamCleanup("origin", advertised, true);
+    QTRY_VERIFY(view.findChild<QDialog *>("MissingUpstreamCleanup"));
+  }
+  void confirmedMissingBadgeRejectsChangedRemoteSnapshot() {
+    Fixture f;
+    ReferenceView view(f.repo); view.setHierarchical(true); view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto model = source(view);
+    auto reviewed = git::BranchCleanup::inspect(f.root, "origin", {}, true);
+    QVERIFY(reviewed.error.isEmpty());
+    model->setConfirmedMissingUpstreams(reviewed.branches);
+    QTRY_VERIFY(find(view.model(), "refs/heads/equal").data().toString().contains("deleted on remote"));
+    git(f.root, {"update-ref", "refs/remotes/origin/equal", QString::fromLatin1(f.ahead)});
+    model->update();
+    QTRY_VERIFY(!find(view.model(), "refs/heads/equal").data().toString().contains("deleted on remote"));
+    git(f.root, {"update-ref", "refs/remotes/origin/equal", QString::fromLatin1(f.base)});
+    git(f.root, {"remote", "set-url", "origin", "new-remote.git"});
+    model->update();
+    QTRY_VERIFY(!find(view.model(), "refs/heads/equal").data().toString().contains("deleted on remote"));
+    // A new successful advertisement supersedes the previous confirmation.
+    model->setConfirmedMissingUpstreams({});
+    model->update();
+    QTRY_VERIFY(!find(view.model(), "refs/heads/missing").data().toString().contains("deleted on remote"));
+    QCOMPARE(read(f.repo->dir().filePath("index")), f.index);
+    QCOMPARE(read(QDir(f.root).filePath("sample.txt")), f.working);
+  }
+  void advertisedMissingCleanupRejectsRecreatedCachedRef() {
+    Fixture f;
+    const auto reviewed = git::BranchCleanup::inspect(f.root, "origin", {}, true);
+    const auto expected = candidate(reviewed, "equal");
+    git(f.root, {"update-ref", expected.upstream, QString::fromLatin1(f.ahead)});
+    const auto config = read(f.repo->dir().filePath("config"));
+    const auto refs = git(f.root, {"show-ref"});
+    QVERIFY(!git::BranchCleanup::remove(f.root, expected).removed);
+    QCOMPARE(git(f.root, {"show-ref"}), refs);
+    QCOMPARE(read(f.repo->dir().filePath("config")), config);
   }
   void cleanupRejectsChangedRefRestoredUpstreamAndWorktree() {
     Fixture fixture;

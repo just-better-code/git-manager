@@ -1042,6 +1042,7 @@ void DoubleTreeWidget::forceComparison(const git::Patch &native,
     if (!result.error.isEmpty()) {
       if (unified) mLimitedUnified->setPlainText(result.error);
       else mSideBySide->setMessage(result.error);
+      MainWindow::showOperationError(this, tr("Compare file"), result.error, repo.workdir().path());
     } else if (unified) {
       mLimitedUnified->setPlainText(result.unified);
     } else {
@@ -1256,7 +1257,12 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
     }
     if (!patch.isValid() && paths.size() == 1 && !name.isEmpty() && error.isEmpty())
       mSideBySide->setMessage(tr("%1 — No changes in the selected comparison").arg(name));
-    if (!error.isEmpty()) mSideBySide->setMessage(tr("Unable to compare %1: %2").arg(name, error));
+    if (!error.isEmpty()) {
+      const auto reason = tr("Unable to compare %1: %2").arg(name, error);
+      mSideBySide->setMessage(reason);
+      MainWindow::showOperationError(this, tr("Compare file"), reason,
+          RepoView::parentView(this)->repo().workdir().path());
+    }
   }
   if (limited && actualView == Diff) mFileView->setCurrentWidget(mLimitedUnified);
   else mFileView->setCurrentIndex(actualView);
@@ -1383,12 +1389,14 @@ void DoubleTreeWidget::refreshFileFilters(bool rememberSelection) {
   mInventoryNotice->show();
   const QString workdir = RepoView::parentView(this)->repo().workdir().path();
   auto watcher = new QFutureWatcher<git::WorkingTreeInventory>(this);
-  connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation] {
+  connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, workdir] {
     const auto result = watcher->result();
     watcher->deleteLater();
     if (generation != mInventoryGeneration) return;
     mInventoryNotice->setText(result.error);
     mInventoryNotice->setVisible(!result.error.isEmpty());
+    if (!result.error.isEmpty())
+      MainWindow::showOperationError(this, tr("Read working files"), result.error, workdir);
     mIgnoreSelectionChange = true;
     mDiffTreeModel->setInventory(result.files);
     mIgnoreSelectionChange = false;

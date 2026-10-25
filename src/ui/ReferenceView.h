@@ -83,6 +83,7 @@ private:
   git::Repository mRepo;
   QString mRestoreSelectionRef, mRestoreSelectionStash, mRestoreSelectionSubtree;
   QList<QMetaObject::Connection> mDerivedConnections;
+  QString mLastCleanupReview;
 };
 
 Q_DECLARE_OPERATORS_FOR_FLAGS(ReferenceView::Kinds);

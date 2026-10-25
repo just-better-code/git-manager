@@ -27,6 +27,18 @@ public:
   Branch upstream() const;
   void setUpstream(const Branch &upstream);
 
+  struct TrackingCandidate {
+    QString localRef, localOid, remoteName, remoteRef, remoteOid;
+    QStringList fetchMappings;
+    QString remoteUrl;
+    bool isValid() const { return !localRef.isEmpty(); }
+  };
+  // Explicit user-reviewed tracking repair using an existing cached remote ref.
+  static TrackingCandidate trackingCandidate(const Repository &repository,
+      const QString &localRef, const QString &remoteName);
+  static QString trackExisting(const Repository &repository,
+      const TrackingCandidate &candidate);
+
   // Is this local branch up-to-date with its upstream?
   // Branches that don't have an upstream are compared with HEAD.
   bool isMerged() const;

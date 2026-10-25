@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "ConflictSolverDialog.h"
+#include "MainWindow.h"
 #include "editor/TextEditor.h"
 #include <QDialogButtonBox>
 #include <QLabel>
@@ -80,7 +81,7 @@ ConflictSolverDialog::ConflictSolverDialog(const git::Repository &repo, const QS
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
   layout->addWidget(buttons);
   if (mReady) use(mSnapshot.working);
-  else mStatus->setText(error);
+  else { mStatus->setText(error); MainWindow::showOperationError(this, tr("Open Conflict Solver"), error, mRepo.workdir().path()); }
 }
 
 void ConflictSolverDialog::use(const git::ConflictVersion &version) {
@@ -105,13 +106,14 @@ void ConflictSolverDialog::save() {
     }
   }
   const auto error = git::ConflictSolverState::resolve(mSnapshot, mResult);
-  if (!error.isEmpty()) { mStatus->setText(error); return; }
+  if (!error.isEmpty()) { mStatus->setText(error); MainWindow::showOperationError(this, tr("Save and Mark Resolved"), error, mRepo.workdir().path()); return; }
   const bool reloaded = mRepo.index().reload();
   emit resolved();
   if (!reloaded) {
     mReady = false;
     mSave->setEnabled(false);
     mStatus->setText(tr("The result was saved and staged successfully, but refreshing the application's index failed. Close this window and refresh or reopen the repository. Do not save again."));
+    MainWindow::showOperationError(this, tr("Refresh Index after Conflict Resolution"), mStatus->text(), mRepo.workdir().path());
     return;
   }
   accept();

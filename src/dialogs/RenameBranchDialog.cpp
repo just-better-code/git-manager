@@ -5,6 +5,7 @@
 //
 
 #include "RenameBranchDialog.h"
+#include "ui/MainWindow.h"
 #include "git/Branch.h"
 #include "ui/ExpandButton.h"
 #include "ui/ReferenceList.h"
@@ -71,11 +72,13 @@ RenameBranchDialog::RenameBranchDialog(const git::Repository &repo,
     if (!current.isValid() || current.target().id() != originalId) {
       error->setText(tr("The branch changed while this dialog was open. Close and reopen Rename Branch."));
       error->show();
+      MainWindow::showOperationError(this, tr("Rename Branch"), error->text(), repo.workdir().path());
       return;
     }
     if (!current.rename(mName->text()).isValid()) {
       error->setText(tr("Unable to rename branch: %1").arg(git::Repository::lastError()));
       error->show();
+      MainWindow::showOperationError(this, tr("Rename Branch"), error->text(), repo.workdir().path());
       return;
     }
     accept();

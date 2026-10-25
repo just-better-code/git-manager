@@ -1,4 +1,5 @@
 #include "CommitEditor.h"
+#include "MainWindow.h"
 #include "git/Rebase.h"
 #include <QDialog>
 #include "TemplateButton.h"
@@ -853,9 +854,13 @@ void CommitEditor::generateMessage() {
       *activeReply = nullptr; generate->setEnabled(true);
       *bytes += reply->readAll();
       const auto code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-      if (bytes->size() > 128 * 1024) status->setText(tr("The provider response exceeded the size limit."));
+      auto failed = [=](const QString &reason) {
+        status->setText(reason);
+        MainWindow::showOperationError(dialog, tr("Generate Commit Message"), reason, mRepo.workdir().path());
+      };
+      if (bytes->size() > 128 * 1024) failed(tr("The provider response exceeded the size limit."));
       else if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300)
-        status->setText(tr("Generation failed (HTTP %1): %2").arg(code).arg(reply->errorString()));
+        failed(tr("Generation failed (HTTP %1): %2").arg(code).arg(reply->errorString()));
       else if (!stillCurrent()) status->setText(tr("The draft or commit scope changed; the response was not applied. Reopen Generate Message."));
       else {
         QJsonParseError parse;
@@ -864,7 +869,7 @@ void CommitEditor::generateMessage() {
         const auto choice = choices.isEmpty() ? QJsonObject() : choices.first().toObject();
         const auto text = choice.value("message").toObject().value("content").toString().trimmed();
         if (parse.error != QJsonParseError::NoError || text.isEmpty() || choice.value("finish_reason").toString() == "length")
-          status->setText(tr("The provider returned an empty, invalid or incomplete message."));
+          failed(tr("The provider returned an empty, invalid or incomplete message."));
         else {
           result->setPlainText(text); apply->setEnabled(true);
           status->setText(tr("Review the message, then choose Use Message. Your commit remains unsubmitted."));

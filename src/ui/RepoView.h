@@ -46,6 +46,7 @@ class RemoteCallbacks;
 class ToolBar;
 class QLabel;
 class QPushButton;
+class QMessageBox;
 struct ContributorInfo;
 
 namespace git {
@@ -184,6 +185,10 @@ public:
                   const QString &name = QString(),
                   const QString &defaultError = QString(),
                   bool showDialog = true);
+  LogEntry *operationError(LogEntry *parent, const QString &action,
+                           const QString &reason, const QString &name = QString(),
+                           bool showDialog = true,
+                           const std::function<void(QMessageBox *)> &configure = {});
 
   // automatic fetch
   void startFetchTimer();

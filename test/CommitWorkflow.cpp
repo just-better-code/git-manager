@@ -18,6 +18,7 @@
 #include <QFile>
 #include <QFutureWatcher>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
@@ -330,6 +331,13 @@ private slots:
     socket->write(QByteArray(change == 2 ? "HTTP/1.1 401 Unauthorized" : "HTTP/1.1 200 OK") + "\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(response.size()) + "\r\nConnection: close\r\n\r\n" + response);
     socket->disconnectFromHost();
     QTRY_VERIFY(dialog->findChild<QLabel *>("CommitLlmStatus")->text().contains(change == 2 ? "Generation failed" : "not applied"));
+    if (change == 2) {
+      QTRY_VERIFY(dialog->findChild<QMessageBox *>("GitOperationErrorDialog"));
+      const auto error = dialog->findChild<QMessageBox *>("GitOperationErrorDialog");
+      QVERIFY(error->text().contains("Generate Commit Message"));
+      QVERIFY(error->informativeText().contains("401"));
+      error->accept();
+    } else QVERIFY(!dialog->findChild<QMessageBox *>("GitOperationErrorDialog"));
     QVERIFY(!dialog->findChild<QPushButton *>("UseGeneratedCommitMessage")->isEnabled());
     QCOMPARE(f.message()->toPlainText(), expectedDraft);
     dialog->reject();
