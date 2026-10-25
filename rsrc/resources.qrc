@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/">
+        <file>git-manager.png</file>
         <file>Gittyup.iconset/icon_128x128.png</file>
         <file>Gittyup.iconset/icon_128x128@2x.png</file>
         <file>Gittyup.iconset/icon_16x16.png</file>
