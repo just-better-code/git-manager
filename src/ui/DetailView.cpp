@@ -504,6 +504,8 @@ void DetailView::commit(bool force) {
   focusCommitEditor();
 }
 
+void DetailView::beginAmend() { mCommitEditor->beginAmend(); }
+
 bool DetailView::isCommitEnabled() const {
   return RepoView::parentView(this)->repo().isValid();
 }

@@ -617,6 +617,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   connect(mCommit, &QAction::triggered, [this] { view()->commit(); });
 
   mAmendCommit = repository->addAction(Icons::get("command-amend"), tr("Amend Commit"));
+  mAmendCommit->setObjectName("command.amend");
   amendCommitHotkey.use(mAmendCommit);
   connect(mAmendCommit, &QAction::triggered, [this] { view()->amendCommit(); });
 

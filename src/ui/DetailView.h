@@ -63,6 +63,7 @@ public:
   // commit
   void commit(bool force = false);
   void focusCommitEditor();
+  void beginAmend();
   void updateCommitDialog();
   bool isCommitEnabled() const;
   bool isRebaseContinueVisible() const;

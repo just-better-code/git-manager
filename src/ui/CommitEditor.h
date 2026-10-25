@@ -44,6 +44,7 @@ public:
   void offerUndoneMessage(const QString &message);
   void setDiff(const git::Diff &diff);
   git::Reference amendedHead() const;
+  void beginAmend();
   void resetAfterCommit();
 
 signals:

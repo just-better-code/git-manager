@@ -2706,16 +2706,22 @@ bool RepoView::amendHead(const git::Reference &expectedHead,
 }
 
 void RepoView::amendCommit() {
-  // FIXME: Log errors.
-  git::Branch head = mRepo.head();
-  if (!head.isValid())
+  if (nativeInteractiveRebaseActive()) {
+    openInteractiveRebase();
     return;
-
-  git::Commit commit = head.target();
-  if (!commit.isValid())
+  }
+  const auto head = mRepo.head();
+  if (mRepo.isBare() || !head.isValid() || !head.isLocalBranch() ||
+      !head.target().isValid() || mRepo.state() != GIT_REPOSITORY_STATE_NONE) {
+    auto dialog = new QMessageBox(QMessageBox::Warning, tr("Cannot amend commit"),
+        tr("Amend requires an existing commit on a local branch and no unfinished Git operation."),
+        QMessageBox::Ok, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->open();
     return;
-
-  promptToAmend(commit);
+  }
+  focusPanel(CommitPanel);
+  mDetails->beginAmend();
 }
 
 void RepoView::promptToCheckout() {

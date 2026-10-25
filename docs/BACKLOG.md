@@ -448,7 +448,7 @@
 - Перевірка маршруту: standalone toolbar command `amend` зареєстрована через `MenuBar::mAmendCommit` і викликає `RepoView::amendCommit()` → `promptToAmend()` → legacy `AmendDialog`. Checkbox у CommitEditor має інший шлях — `RepoView::amendHead()`. Отже, окрема кнопка не відкриває чинний Commit dialog в amend mode, а використовує окрему legacy форму.
 - У `amendCommit()` є silent return за невалідних HEAD/target (навіть FIXME Log errors). `promptToAmend()` захоплює commit при відкритті, а accepted callback не має QObject context; legacy `RepoView::amend()` не використовує перевірки expected HEAD/repository state з `amendHead()`. Це підтверджені відмінності/ризики, але конкретна причина користувацького «не працює» без runtime-відтворення ще не встановлена.
 - Потрібно відновити працездатність окремої кнопки Amend та узгодити її з чинним сценарієм amend; помилки мають бути видимими. Перевірити actual toolbar click, відкриття й застосування amend, зміст коміту та незмінність сторонніх змін на тимчасовій fixture.
-- Статус: відкрите завдання на виправлення; обидва маршрути перевірені по коду, конкретний runtime failure потребує відтворення.
+- Результат реалізації 2026-10-25: standalone Amend відкриває чинний Commit dialog із увімкненим Amend та original message; використовується той самий guarded amendHead, що й checkbox. Невідповідний Git-state показує діалог відмови, native interactive rebase маршрутизується у recovery. CommitWorkflow **8 pass**, 0 failed/skipped (`/tmp/git-manager-backlog-amend.txt`), включно з actual standalone toolbar click, actual replacement commit/index content і незмінними unstaged bytes. Пакет ще готується.
 
 ### B057 — Показувати State файла словами замість бейджика
 

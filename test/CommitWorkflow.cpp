@@ -9,6 +9,7 @@
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
 #include "ui/CommitEditor.h"
+#include "ui/ToolBar.h"
 #include <QCheckBox>
 #include <QDialog>
 #include <QFile>
@@ -18,6 +19,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QTextEdit>
+#include <QToolButton>
 
 namespace {
 QByteArray runGit(const QString &directory, const QStringList &args) {
@@ -96,6 +98,34 @@ struct Fixture {
 class TestCommitWorkflow : public QObject {
   Q_OBJECT
 private slots:
+  void standaloneAmendUsesCommitDialog() {
+    Fixture f;
+    const auto before = f.repo->head().target();
+    f.open();
+    f.dialog()->reject();
+    auto toolbar = f.window->toolBar();
+    toolbar->applyCommands({"amend", "commit"}, false);
+    auto action = f.window->findChild<QAction *>("command.amend"); QVERIFY(action);
+    auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action)); QVERIFY(button);
+    QTRY_VERIFY(button->isVisible() && button->isEnabled());
+    f.window->activateWindow();
+    QTest::mouseClick(button, Qt::LeftButton);
+    QTRY_VERIFY(f.dialog()->isVisible());
+    QVERIFY(f.amend()->isChecked());
+    QCOMPARE(f.message()->toPlainText(), before.message());
+    f.message()->setPlainText("Amended via standalone button");
+    QVERIFY(f.submit()->isEnabled());
+    QTest::mouseClick(f.submit(), Qt::LeftButton);
+    QTRY_VERIFY(!f.dialog()->isVisible());
+    const auto after = f.repo->head().target();
+    QVERIFY(after.id() != before.id());
+    QCOMPARE(after.message(), QString("Amended via standalone button"));
+    QCOMPARE(after.parents().size(), before.parents().size());
+    QCOMPARE(after.blob("file.txt").content(), QByteArray("staged\n"));
+    QFile working(f.repo->workdir().filePath("file.txt"));
+    QVERIFY(working.open(QIODevice::ReadOnly));
+    QCOMPARE(working.readAll(), QByteArray("working\n"));
+  }
   void amendPreservesParentsAuthorAndUnstagedBytes() {
     Fixture f(true, true);
     const auto before = f.repo->head().target();

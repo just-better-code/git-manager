@@ -596,6 +596,11 @@ void CommitEditor::commit(bool force) {
 
 git::Reference CommitEditor::amendedHead() const { return mAmendHead; }
 
+void CommitEditor::beginAmend() {
+  updateButtons(false);
+  if (mAmend->isEnabled()) mAmend->setChecked(true);
+}
+
 void CommitEditor::resetAfterCommit() {
   mUndoneMessage.clear();
   mUseUndoneMessage->hide();
