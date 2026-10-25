@@ -617,6 +617,12 @@ void SideBySideDiff::paintConnections(QPainter &painter, const QRect &rect) {
 void SideBySideDiff::setMessage(const QString &message) {
   mRows.clear();
   mBlocks.clear();
+  mOldSource.clear();
+  mNewSource.clear();
+  mExpanded.clear();
+  mCurrentChange = -1;
+  mRevertEnabled = false;
+  mTransferMode = NoTransfer;
   render();
   mTitle->setText(message);
   mNew->setPlainText(message);

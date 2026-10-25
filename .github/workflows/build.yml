@@ -86,6 +86,7 @@ jobs:
             conflictResolutionIsAccessibleFromSideBySideDefault perspectivesKeepFilesGraphAndChangesVisible \
             flowRecoveryUsesJournalWhileDetached flowSupportStartsFromSelectedTag \
             flowDialogSelectsCurrentTopicBranch commitDialogUsesNativeStagedContentAndRetainsDraft \
+            largeComparisonPreservesRendererAndCancelsStaleResults forcedTrackedComparisonKeepsIndexAndWorkingSides \
             -o build/ci-workspace.txt,txt; then
             cat build/ci-workspace.txt
             exit 1
