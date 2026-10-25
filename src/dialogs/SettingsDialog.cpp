@@ -34,6 +34,7 @@
 #include <QFile>
 #include <QFontComboBox>
 #include <QFormLayout>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -122,6 +123,7 @@ public:
             [] { AboutDialog::openSharedInstance(AboutDialog::Privacy); });
 
     mCredentialStoresDescription = new QLabel();
+    mCredentialStoresDescription->setWordWrap(true);
 
     QFormLayout *form = new QFormLayout;
     form->addRow(tr("User name:"), mName);
@@ -290,7 +292,7 @@ public:
     QString info = "<table>";
     for (const auto &helper :
          CredentialHelper::getAvailableHelperInformation()) {
-      info += QStringLiteral("<tr><td><b>%1</b></td><td>%2</td><td>")
+      info += QStringLiteral("<tr><td><b>%1</b></td><td>%2</td></tr>")
                   .arg(helper.name, helper.description);
       mAvailableStores->addItem(helper.name);
     }
@@ -897,12 +899,7 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
 
   QWidget *widget = new QWidget(this);
   QVBoxLayout *layout = new QVBoxLayout(widget);
-  auto scroll = new QScrollArea(widget);
-  scroll->setObjectName("SettingsPageScroll");
-  scroll->setFrameShape(QFrame::NoFrame);
-  scroll->setWidgetResizable(true);
-  scroll->setWidget(stack);
-  layout->addWidget(scroll);
+  layout->addWidget(stack);
   layout->addWidget(description);
 
 #ifdef Q_OS_WIN
@@ -912,6 +909,29 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
   layout->addWidget(buttons);
 
   setCentralWidget(widget);
+
+  // Each page owns its overflow: a hidden tall page must not add scrollbars
+  // to a short page through QStackedWidget's combined minimum size.
+  const auto addPage = [stack](QWidget *page) {
+    for (auto form : page->findChildren<QFormLayout *>()) {
+      form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+      form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    }
+    for (auto label : page->findChildren<QLabel *>())
+      label->setWordWrap(true);
+    for (auto combo : page->findChildren<QComboBox *>()) {
+      combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+      combo->setMinimumContentsLength(12);
+    }
+    auto scroll = new QScrollArea(stack);
+    scroll->setObjectName("SettingsPageScroll");
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    scroll->setWidget(page);
+    stack->addWidget(scroll);
+  };
 
   // Track actions in a group.
   QActionGroup *actions = new QActionGroup(this);
@@ -931,7 +951,7 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
   general->setActionGroup(actions);
   general->setCheckable(true);
 
-  stack->addWidget(new GeneralPanel(this));
+  addPage(new GeneralPanel(this));
 
   // Add diff panel.
   QAction *diff = toolbar->addAction(QIcon(":/diff.png"), tr("Diff"));
@@ -939,7 +959,7 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
   diff->setActionGroup(actions);
   diff->setCheckable(true);
 
-  stack->addWidget(new DiffPanel(git::Repository(), this));
+  addPage(new DiffPanel(git::Repository(), this));
 
   // Add tools panel.
   QAction *tools = toolbar->addAction(QIcon(":/tools.png"), tr("Tools"));
@@ -947,7 +967,7 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
   tools->setActionGroup(actions);
   tools->setCheckable(true);
 
-  stack->addWidget(new ToolsPanel(this));
+  addPage(new ToolsPanel(this));
 
   toolbar->addSeparator();
 
@@ -957,7 +977,7 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
   window->setActionGroup(actions);
   window->setCheckable(true);
 
-  stack->addWidget(new WindowPanel(this));
+  addPage(new WindowPanel(this));
 
   // Add editor panel.
   QAction *editor = toolbar->addAction(QIcon(":/editor.png"), tr("Editor"));
@@ -965,7 +985,7 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
   editor->setActionGroup(actions);
   editor->setCheckable(true);
 
-  stack->addWidget(new EditorPanel(this));
+  addPage(new EditorPanel(this));
 
   // Add update panel.
   QAction *update = toolbar->addAction(QIcon(":/update.png"), tr("Update"));
@@ -973,7 +993,7 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
   update->setActionGroup(actions);
   update->setCheckable(true);
 
-  stack->addWidget(new UpdatePanel(this));
+  addPage(new UpdatePanel(this));
 
   // Add misc panel.
   QAction *misc = toolbar->addAction(QIcon(":/misc.png"), tr("Misc"));
@@ -981,7 +1001,7 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
   misc->setActionGroup(actions);
   misc->setCheckable(true);
 
-  stack->addWidget(new MiscPanel(this));
+  addPage(new MiscPanel(this));
 
   // Add hotkeys panel.
   QAction *hotkeys = toolbar->addAction(QIcon(":/hotkeys.png"), tr("Hotkeys"));
@@ -989,13 +1009,17 @@ SettingsDialog::SettingsDialog(Index index, QWidget *parent)
   hotkeys->setActionGroup(actions);
   hotkeys->setCheckable(true);
 
-  stack->addWidget(new HotkeysPanel(this));
+  auto hotkeysPanel = new HotkeysPanel(this);
+  hotkeysPanel->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  hotkeysPanel->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+  hotkeysPanel->header()->setSectionResizeMode(QHeaderView::Stretch);
+  stack->addWidget(hotkeysPanel);
 
   // Hook up edit button.
   connect(edit, &QPushButton::clicked, stack, [stack] {
     // Update on save.
     EditorWindow *window = EditorWindow::open(git::Config::globalPath());
-    GeneralPanel *panel = static_cast<GeneralPanel *>(stack->widget(General));
+    auto panel = stack->widget(General)->findChild<GeneralPanel *>();
     connect(window->widget(), &BlameEditor::saved, panel, &GeneralPanel::init);
   });
 
