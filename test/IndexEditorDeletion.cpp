@@ -38,6 +38,31 @@ class TestIndexEditorDeletion : public QObject {
     editor->replaceTarget(bytes.size(), bytes.constData());
   }
 private slots:
+  void failedSaveShowsOperationErrorAndKeepsDraft() {
+    Test::ScratchRepository repo;
+    const auto root = repo->workdir().path(), path = QDir(root).filePath("file.txt");
+    write(path, "original\n"); git(root, {"add", "file.txt"});
+    git(root, {"-c", "commit.gpgsign=false", "commit", "-m", "Base"});
+    const auto snapshot = git::IndexEditorState::load(root, "file.txt").snapshot;
+    const auto index = read(snapshot.indexPath);
+    IndexEditorDialog dialog(repo, "file.txt"); dialog.show();
+    QTRY_VERIFY(dialog.findChild<QLabel *>("IndexEditorStatus")->text().startsWith("Ready."));
+    auto editor = dialog.findChild<TextEditor *>("IndexEditorIndex"); QVERIFY(editor);
+    replace(editor, "unsaved draft\n");
+    write(snapshot.indexPath + ".lock", "other operation\n");
+    dialog.findChild<QPushButton *>("SaveIndexDraft")->click();
+    QTRY_VERIFY(dialog.findChild<QMessageBox *>("GitOperationErrorDialog"));
+    auto error = dialog.findChild<QMessageBox *>("GitOperationErrorDialog");
+    QVERIFY(error->isVisible());
+    QVERIFY(error->text().contains("Save Index"));
+    QCOMPARE(text(editor), QByteArray("unsaved draft\n"));
+    QVERIFY(editor->modify());
+    QCOMPARE(read(snapshot.indexPath), index);
+    QCOMPARE(read(path), QByteArray("original\n"));
+    QCOMPARE(read(snapshot.indexPath + ".lock"), QByteArray("other operation\n"));
+    QVERIFY(QFile::remove(snapshot.indexPath + ".lock"));
+    error->accept();
+  }
   void removalPreservesWorkingAndOtherStaging_data() {
     QTest::addColumn<QString>("kind");
     for (const auto &kind : {"tracked", "split", "linked", "added", "unborn"})

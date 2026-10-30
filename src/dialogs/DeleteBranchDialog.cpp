@@ -14,6 +14,7 @@
 #include "log/LogEntry.h"
 #include "ui/RemoteCallbacks.h"
 #include "ui/RepoView.h"
+#include "ui/MainWindow.h"
 #include <QCheckBox>
 #include <QFutureWatcher>
 #include <QPushButton>
@@ -70,7 +71,7 @@ DeleteBranchDialog::DeleteBranchDialog(const git::Branch &branch,
                 entry->setBusy(false);
                 git::Result result = watcher->result();
                 if (callbacks->isCanceled()) {
-                  entry->addEntry(LogEntry::Error, tr("Push canceled."));
+                  entry->addEntry(LogEntry::Entry, tr("Push canceled."));
                 } else if (!result) {
                   QString err = result.errorString();
                   QString fmt = tr("Unable to push to %1 - %2");
@@ -81,7 +82,12 @@ DeleteBranchDialog::DeleteBranchDialog(const git::Branch &branch,
               });
     }
 
-    git::Branch(branch).remove();
+    auto local = branch;
+    local.remove();
+    if (!local.isValid())
+      MainWindow::showOperationError(parentWidget() ? parentWidget() : this, tr("Delete Branch"),
+          tr("Unable to delete branch '%1': %2").arg(branch.name(), git::Repository::lastError()),
+          branch.repo().workdir().path());
   });
 
   remove->setFocus();

@@ -88,6 +88,128 @@ class TestWorkspace : public QObject {
     write("// Workspace\nint main() {\n  return 2;\n}\n");
   }
 private slots:
+  void largeComparisonPreservesRendererAndCancelsStaleResults() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QByteArray contents;
+    for (int i = 0; i < 6000; ++i)
+      contents += "large marker " + QByteArray::number(i) + QByteArray(180, 'x') + '\n';
+    QFile file(repo->workdir().filePath("large.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(contents), contents.size());
+    file.close();
+    QSettings().setValue("workspace/diffMode", 2);
+    QSettings().setValue("workspace/ignoreWhitespace", false);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1500, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    auto select = [tree](const QString &path) {
+      const auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+          path, 1, Qt::MatchFixedString | Qt::MatchRecursive);
+      QVERIFY(!matches.isEmpty());
+      tree->selectionModel()->setCurrentIndex(matches.first(),
+          QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    };
+    auto side = view->findChild<SideBySideDiff *>();
+    auto force = view->findChild<QAction *>("ForceCompare");
+    auto limited = view->findChild<QPlainTextEdit *>("LimitedUnifiedComparison");
+    QVERIFY(side && force && limited);
+    select("large.txt");
+    QTRY_VERIFY(force->isVisible());
+    QVERIFY(side->isVisible());
+    QVERIFY(side->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("1 MiB"));
+    QVERIFY(side->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("Index vs. Working Tree"));
+    const auto screenshots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!screenshots.isEmpty()) {
+      QDir().mkpath(screenshots);
+      QVERIFY(window->grab().save(QDir(screenshots).filePath("large-comparison-main.png")));
+    }
+    QCOMPARE(QSettings().value("workspace/diffMode").toInt(), 2);
+    force->trigger();
+    // Select a different file before the queued worker can deliver a result.
+    select("sample.cpp");
+    QTRY_VERIFY(side->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("return 2"));
+    QTest::qWait(100);
+    QVERIFY(!side->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("large marker"));
+    select("large.txt");
+    force->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(!force->isVisible(), 15000);
+    QVERIFY(side->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("large marker 5999"));
+    QVERIFY(!side->findChild<QToolButton *>("StageDiffBlock") ||
+            !side->findChild<QToolButton *>("StageDiffBlock")->isVisible());
+    view->setWorkspaceLayout(RepoView::HistoryLayout);
+    select("large.txt");
+    view->findChild<QAction *>("diff.mode.1")->trigger();
+    QTRY_VERIFY(force->isVisible());
+    QVERIFY(limited->isVisible());
+    QVERIFY(limited->toPlainText().contains("1 MiB"));
+    force->trigger();
+    // The same action is an explicit cancellation while the worker is active.
+    force->trigger();
+    QVERIFY(force->isVisible());
+    QVERIFY(limited->toPlainText().contains("1 MiB"));
+    force->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(!force->isVisible(), 15000);
+    QVERIFY(limited->toPlainText().contains("+large marker 5999"));
+    if (!screenshots.isEmpty())
+      QVERIFY(window->grab().save(QDir(screenshots).filePath("large-comparison-history.png")));
+    QCOMPARE(QSettings().value("workspace/diffMode").toInt(), 1);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), contents);
+    QCOMPARE(repo->index().isStaged("large.txt"), git::Index::Unstaged);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+
+  void forcedTrackedComparisonKeepsIndexAndWorkingSides() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QByteArray staged;
+    for (int i = 0; i < 10100; ++i) staged += "index line " + QByteArray::number(i) + '\n';
+    QFile file(repo->workdir().filePath("tracked.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(staged), staged.size());
+    file.close();
+    QCOMPARE(QProcess::execute("git", {"-C", repo->workdir().path(), "add", "tracked.txt"}), 0);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("working bytes are different\n"), qint64(28));
+    file.close();
+    QSettings().setValue("workspace/diffMode", 2);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1500, 1000);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Staged");
+    const auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+        "tracked.txt", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+    QVERIFY(!matches.isEmpty());
+    tree->setCurrentIndex(matches.first());
+    view->findChild<QAction *>("comparison.2")->trigger();
+    auto force = view->findChild<QAction *>("ForceCompare");
+    auto side = view->findChild<SideBySideDiff *>();
+    QTRY_VERIFY(force->isVisible());
+    QVERIFY(side->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("HEAD vs. Index"));
+    force->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(!force->isVisible(), 15000);
+    QVERIFY(side->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("index line 10099"));
+    QVERIFY(!side->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("working bytes"));
+    view->findChild<QAction *>("comparison.1")->trigger();
+    QTRY_VERIFY(force->isVisible());
+    force->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(!force->isVisible(), 15000);
+    QVERIFY(side->findChild<QPlainTextEdit *>("DiffOld")->toPlainText().contains("index line 10099"));
+    QCOMPARE(side->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().trimmed(),
+             QString("working bytes are different"));
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+
   void staleBlockTransferReportsFailureAndKeepsContent() {
     Test::ScratchRepository repo;
     prepare(repo);
@@ -1578,6 +1700,7 @@ private slots:
     auto repositories = window->findChild<QTreeView *>("RepositoriesTree");
     QVERIFY(repositories && repositories->isVisible());
     QVERIFY(!window->findChild<TabWidget *>()->tabBar()->isVisible());
+    for (auto tree : view->findChild<DoubleTreeWidget *>()->findChildren<TreeView *>()) tree->clearSelection();
     view->commit();
     auto dialog = view->findChild<QDialog *>("WorkspaceCommitDialog");
     QTRY_VERIFY(dialog && dialog->isVisible());
@@ -1590,6 +1713,7 @@ private slots:
     QVERIFY(!dialog->isVisible());
     QCOMPARE(repo->head().target().id(), headBefore);
     QCOMPARE(repo->index().isStaged("sample.cpp"), git::Index::PartiallyStaged);
+    for (auto tree : view->findChild<DoubleTreeWidget *>()->findChildren<TreeView *>()) tree->clearSelection();
     view->commit();
     QTRY_VERIFY(dialog->isVisible());
     QCOMPARE(message->toPlainText(), QString("Commit staged content from dialog"));
@@ -1941,21 +2065,33 @@ private slots:
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     QVERIFY(dialog->findChild<QWidget *>("FlowRecovery")->isVisible());
+    auto recoveryBar = view->findChild<QWidget *>("WorkspaceRecovery");
+    auto workspaceContinue = view->findChild<QPushButton *>("WorkspaceContinue");
+    auto workspaceAbort = view->findChild<QPushButton *>("WorkspaceAbort");
+    QVERIFY(recoveryBar && workspaceContinue && workspaceAbort);
+    QVERIFY(recoveryBar->isVisible()); QVERIFY(!workspaceContinue->isEnabled()); QVERIFY(workspaceAbort->isEnabled());
+    view->setWorkspaceLayout(RepoView::HistoryLayout);
+    QVERIFY(recoveryBar->isVisible());
+    view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
     QVERIFY(!dialog->findChild<QWidget *>("FlowControls")->isVisible());
     QVERIFY(dialog->findChild<QLabel *>("FlowRecoveryStatus")->text().contains("topics/ui/recovery"));
     QVERIFY(dialog->findChild<QLabel *>("FlowRecoveryStatus")->text().contains("develop → topics/ui/recovery"));
-    QVERIFY(dialog->findChild<QLabel *>("FlowStatus")->text().contains("detached HEAD"));
+    QVERIFY(!view->repo().head().isLocalBranch());
+    QVERIFY(dialog->findChild<QLabel *>("FlowRecoveryStatus")->text().contains("rebase"));
     dialog->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     dialog = new GitFlowDialog(view);
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     auto button = dialog->findChild<QPushButton *>("ContinueGitFlow");
-    QVERIFY(button->isEnabled());
+    QVERIFY(!button->isEnabled());
     QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
     if (!shots.isEmpty()) QVERIFY(dialog->grab().save(QDir(shots).filePath("git-flow-recovery.png")));
     QVERIFY(file.open(QIODevice::WriteOnly)); file.write("resolved\n"); file.close();
     QCOMPARE(command({"add", "sample.cpp"}), 0);
+    view->refresh();
+    QTRY_VERIFY(button->isEnabled());
+    QTRY_VERIFY(workspaceContinue->isEnabled());
     auto engine = dialog->findChild<git::GitFlow *>();
     QVERIFY(engine);
     QSignalSpy finished(engine, &git::GitFlow::finished);
@@ -1964,8 +2100,8 @@ private slots:
     QVERIFY(finished.first().first().toBool());
     QCOMPARE(flow.currentBranch(), "topics/ui/recovery");
     QVERIFY(!flow.recovery().active);
-    QVERIFY(!dialog->findChild<QWidget *>("FlowRecovery")->isVisible());
-    dialog->close();
+    QTRY_VERIFY(dialog.isNull());
+    QTRY_VERIFY(!recoveryBar->isVisible());
     window->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }
@@ -2005,7 +2141,7 @@ private slots:
     QCOMPARE(flow.currentBranch(), "maintenance/1.x");
     auto expected = repo->lookupRef("refs/tags/old-release").target().id();
     QCOMPARE(repo->head().target().id(), expected);
-    dialog->close();
+    QTRY_VERIFY(dialog.isNull());
     window->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }

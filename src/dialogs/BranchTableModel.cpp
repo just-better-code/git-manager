@@ -88,9 +88,7 @@ Qt::ItemFlags BranchTableModel::flags(const QModelIndex &index) const {
 
   switch (index.column()) {
     case Name: {
-      git::Branch branch = branches().at(index.row());
-      if (!branch.isHead())
-        flags |= Qt::ItemIsEditable;
+      flags |= Qt::ItemIsEditable;
       break;
     }
 
@@ -114,7 +112,7 @@ bool BranchTableModel::setData(const QModelIndex &index, const QVariant &value,
   git::Branch branch = branches().at(index.row());
   switch (index.column()) {
     case Name:
-      branch.rename(value.toString());
+      if (!branch.rename(value.toString()).isValid()) return false;
       break;
 
     case Upstream:

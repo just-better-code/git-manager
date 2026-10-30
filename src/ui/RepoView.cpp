@@ -24,6 +24,8 @@
 #include "RemoteHistoryDialog.h"
 #include "UndoIndexRecoveryDialog.h"
 #include "InteractiveRebaseDialog.h"
+#include "GitFlowDialog.h"
+#include "git/GitFlow.h"
 #include "BisectDialog.h"
 #include "SubtreeDialog.h"
 #include "SearchField.h"
@@ -33,11 +35,13 @@
 #include "IndexEditorDialog.h"
 #include "git/UndoLastCommit.h"
 #include "git/SelectiveStash.h"
+#include "git/CommitScope.h"
 #include "ToolBar.h"
 #include "Debug.h"
 #include "app/Application.h"
 #include "conf/Settings.h"
 #include "dialogs/AmendDialog.h"
+#include "git/DiscardWorkflow.h"
 #include "dialogs/CheckoutDialog.h"
 #include "dialogs/CommitDialog.h"
 #include "dialogs/DeleteBranchDialog.h"
@@ -69,6 +73,7 @@
 #include "tools/ShowTool.h"
 #include "watcher/RepositoryWatcher.h"
 #include <QCheckBox>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QMessageBox>
@@ -84,10 +89,12 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QVBoxLayout>
+#include <QLabel>
 #include <QApplication>
 #include <QAbstractItemView>
 #include <QPlainTextEdit>
 #include <QTextEdit>
+#include <QTextDocumentFragment>
 #include <QtConcurrent>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -109,6 +116,49 @@ const QString kMsgFmt = "%1 - <span style='color: gray'>%2</span>";
 QString msg(const git::Commit &commit) {
   QString summary = commit.summary(git::Commit::SubstituteEmoji);
   return kMsgFmt.arg(commit.link(), summary);
+}
+
+QByteArray checkoutGit(const QString &root, const QStringList &arguments, bool *ok = nullptr) {
+  QProcess process; process.setWorkingDirectory(root);
+  auto env = QProcessEnvironment::systemEnvironment();
+  for (const auto key : {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX"}) env.remove(key);
+  env.insert("GIT_OPTIONAL_LOCKS", "0"); env.insert("GIT_TERMINAL_PROMPT", "0");
+  process.setProcessEnvironment(env);
+  process.start("git", arguments); process.closeWriteChannel();
+  const bool success = process.waitForFinished(10000) && process.exitStatus() == QProcess::NormalExit && !process.exitCode();
+  if (ok) *ok = success;
+  return success ? process.readAllStandardOutput() : process.readAllStandardError();
+}
+
+QByteArray checkoutHeadKey(const QString &root) {
+  bool ok = false;
+  const auto head = checkoutGit(root, {"rev-parse", "--verify", "HEAD"}, &ok).trimmed();
+  if (!ok) return {};
+  return checkoutGit(root, {"symbolic-ref", "-q", "HEAD"}).trimmed() + '\0' + head;
+}
+
+git::SelectiveStashResult checkoutStashSnapshot(const QString &root) {
+  QStringList paths;
+  for (const auto &args : {QStringList{"diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", "--"},
+                           QStringList{"diff", "--name-only", "--no-renames", "-z", "--"},
+                           QStringList{"ls-files", "--others", "--exclude-standard", "-z"}}) {
+    bool ok = false; const auto bytes = checkoutGit(root, args, &ok);
+    if (!ok) { git::SelectiveStashResult result; result.error = QString::fromUtf8(bytes); return result; }
+    for (const auto &path : bytes.split('\0')) if (!path.isEmpty()) {
+      if (QString::fromUtf8(path).toUtf8() != path) {
+        git::SelectiveStashResult result; result.error = RepoView::tr("A local filename cannot be represented safely as UTF-8."); return result;
+      }
+      paths << QString::fromUtf8(path);
+    }
+  }
+  paths.removeDuplicates();
+  return git::SelectiveStash::inspect(root, paths);
+}
+
+QString workspaceHeadRef(const git::Repository &repo) {
+  const auto head = repo.head();
+  if (!head.isValid()) return {};
+  return head.qualifiedName() + (head.isLocalBranch() || !head.target().isValid() ? QString() : ':' + head.target().id().toString());
 }
 
 class CheckoutCallbacks : public QObject,
@@ -283,6 +333,11 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
   // Select HEAD branch when it changes.
   connect(notifier, &git::RepositoryNotifier::referenceUpdated, this,
           [this](const git::Reference &ref) {
+            const auto currentHead = workspaceHeadRef(mRepo);
+            if (mCommits && !mSpecialNavigationContext && currentHead != mWorkspaceHeadRef) {
+              mWorkspaceHeadRef = currentHead;
+              mCommits->setReference(mRepo.head());
+            }
             if (ref.isValid() && ref.isHead()) {
               mCommits->suppressResetWalker(true);
               if (!mRefs->currentStash().isValid()) mRefs->select(ref, false);
@@ -300,6 +355,7 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
   if (!Settings::instance()->value(Setting::Id::ShowCommitsInCompactMode).isValid())
     Settings::instance()->setValue(Setting::Id::ShowCommitsInCompactMode, true);
   mCommits = new CommitList(mIndex, mSideBar);
+  mWorkspaceHeadRef = workspaceHeadRef(mRepo);
   connect(mCommits, &CommitList::historySelectionChanged, menuBar, &MenuBar::updateBranch);
   mSideBar->setObjectName("JournalPanel");
   mCommits->setObjectName("CommitGraph");
@@ -308,12 +364,11 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
   connect(commitToolBar, &CommitToolBar::settingsChanged, mCommits,
           &CommitList::resetSettings);
   connect(mRefs, &ReferenceWidget::referenceChanged, this, [this](const git::Reference &ref) {
+    Q_UNUSED(ref)
+    if (!mSpecialNavigationContext) return;
     clearSubtreePathFilter();
-    mCommits->setReference(ref);
-  });
-  connect(mRefs, &ReferenceWidget::referenceSelected, this, [this](const git::Reference &ref) {
-    clearSubtreePathFilter();
-    mCommits->selectReference(ref);
+    mSpecialNavigationContext = false;
+    mCommits->setReference(mRepo.head());
   });
   connect(mRefs, &ReferenceWidget::subtreeOperationRequested, this,
       [this](git::SubtreeWorkflow::Action action, const git::SubtreeWorkflow::Record &record) {
@@ -321,12 +376,14 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
   });
   connect(mRefs, &ReferenceWidget::subtreeRootsChanged, mCommits, &CommitList::setSubtreeRoots);
   connect(mRefs, &ReferenceWidget::subtreeSelected, this, [this](const git::SubtreeWorkflow::Record &record) {
+    mSpecialNavigationContext = true;
     if (mSubtreePathFilter.isEmpty()) mBeforeSubtreePathspec = mPathspec->pathspec();
     mSubtreePathFilter = record.prefix;
     mCommits->setReference(mRepo.head());
     setPathspec(record.prefix);
   });
   connect(mRefs, &ReferenceWidget::stashSelected, this, [this](const git::Commit &stash) {
+    mSpecialNavigationContext = true;
     clearSubtreePathFilter();
     mCommits->setReference(mRepo.stashRef());
     mCommits->selectRange(stash.id().toString());
@@ -351,6 +408,25 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
 
   mDetails = new DetailView(repo, this);
   mDetails->setObjectName("FilesAndCommitPanel");
+  mRecoveryBar = new QWidget(mDetails);
+  mRecoveryBar->setObjectName("WorkspaceRecovery");
+  auto recoveryLayout = new QHBoxLayout(mRecoveryBar);
+  recoveryLayout->setContentsMargins(6, 3, 6, 3);
+  mRecoveryLabel = new QLabel(mRecoveryBar); mRecoveryLabel->setWordWrap(true);
+  mRecoveryLabel->setObjectName("WorkspaceRecoveryStatus");
+  recoveryLayout->addWidget(mRecoveryLabel, 1);
+  mRecoveryContinue = new QPushButton(tr("Continue"), mRecoveryBar);
+  mRecoveryContinue->setObjectName("WorkspaceContinue");
+  mRecoveryAbort = new QPushButton(tr("Abort"), mRecoveryBar);
+  mRecoveryAbort->setObjectName("WorkspaceAbort");
+  recoveryLayout->addWidget(mRecoveryContinue); recoveryLayout->addWidget(mRecoveryAbort);
+  qobject_cast<QVBoxLayout *>(mDetails->layout())->insertWidget(0, mRecoveryBar);
+  connect(mRecoveryContinue, &QPushButton::clicked, this, [this] { recoverOperation(false); });
+  connect(mRecoveryAbort, &QPushButton::clicked, this, [this] { recoverOperation(true); });
+  connect(notifier, &git::RepositoryNotifier::stateChanged, this, &RepoView::updateRecoveryBar);
+  connect(notifier, &git::RepositoryNotifier::referenceUpdated, this, &RepoView::updateRecoveryBar);
+  connect(mCommits, &CommitList::statusChanged, this, &RepoView::updateRecoveryBar);
+  updateRecoveryBar();
   connect(mCommits, &CommitList::statusChanged, mDetails,
           &DetailView::updateCommitDialog);
   connect(mDetails->findChild<QDialog *>("WorkspaceCommitDialog"), &QDialog::finished,
@@ -452,6 +528,8 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
 
   // Create log.
   mLogRoot = new LogEntry(this);
+  if (auto main = qobject_cast<MainWindow *>(window()))
+    main->observeOperationLog(mLogRoot, mRepo, this);
   connect(mLogRoot, &LogEntry::errorInserted, this, &RepoView::suspendLogTimer);
 
   mLogView = new LogView(mLogRoot, this);
@@ -507,6 +585,9 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
   // Connect automatic fetch timer.
   connect(&mFetchTimer, &QTimer::timeout, this,
           [this] { fetch(git::Remote(), false, false); });
+  // Workspace history follows the checked-out HEAD from its first load.
+  // Navigation selection is independent and must not supply this initial ref.
+  mCommits->setReference(mRepo.head());
 }
 
 void RepoView::diffSelected(const git::Diff diff, const QString &file,
@@ -617,6 +698,10 @@ void RepoView::focusPanel(WorkspacePanel panel) {
       openInteractiveRebase();
       return;
     }
+    QStringList selected;
+    if (commits().isEmpty() && mRepo.state() == GIT_REPOSITORY_STATE_NONE)
+      if (auto files = mDetails->findChild<DoubleTreeWidget *>()) selected = files->selectedFiles();
+    if (!mDetails->beginSelectedCommit(selected)) return;
     mFocusCommitRequested = !commits().isEmpty();
     if (!mCommits->selectRange("status", QString(), true)) mFocusCommitRequested = false;
     mDetails->focusCommitEditor();
@@ -650,14 +735,14 @@ void RepoView::stageSelection(bool staged) {
 }
 
 bool RepoView::isDiscardSelectionEnabled() const {
-  if (mRepo.isBare() || !commits().isEmpty()) return false;
+  if (mDiscardBusy || mRepo.isBare() || !commits().isEmpty()) return false;
   auto panel = mDetails->findChild<DoubleTreeWidget *>();
   const auto selected = panel ? panel->selectedFiles() : QStringList();
   if (selected.isEmpty()) return false;
   const auto status = mCommits->status();
   if (!status.isValid()) return false;
   for (int index = 0; index < status.count(); ++index) {
-    if (status.status(index) != GIT_DELTA_MODIFIED && status.status(index) != GIT_DELTA_DELETED) continue;
+    if (status.status(index) == GIT_DELTA_UNMODIFIED || status.status(index) == GIT_DELTA_IGNORED) continue;
     const auto path = status.name(index);
     for (const auto &selection : selected)
       if (path == selection || path.startsWith(selection + '/')) return true;
@@ -670,20 +755,67 @@ void RepoView::discardSelection() {
   auto panel = mDetails->findChild<DoubleTreeWidget *>();
   const auto paths = panel ? panel->selectedFiles() : QStringList();
   if (paths.isEmpty()) return;
-  auto menu = new FileContextMenu(this, paths, mRepo.index(), this);
-  const auto existing = findChildren<QMessageBox *>();
-  for (auto action : menu->actions()) {
-    if (action->objectName() == "file.discard" && action->isEnabled()) {
-      action->trigger();
-      for (auto dialog : findChildren<QMessageBox *>()) if (!existing.contains(dialog)) {
-        dialog->setObjectName("DiscardSelectionConfirmation");
-        dialog->setInformativeText(tr("Discard staged and working changes in the listed files, restoring their HEAD version. "
-            "Other files, their staging and untracked files are kept. This action cannot be undone."));
-      }
-      break;
-    }
+  promptToDiscardFiles(paths);
+}
+
+void RepoView::promptToDiscardFiles(const QStringList &paths) {
+  if (mDiscardBusy || paths.isEmpty() || mRepo.isBare()) return;
+  if (auto existing = findChild<QMessageBox *>("DiscardSelectionConfirmation")) {
+    existing->raise(); existing->activateWindow(); return;
   }
-  menu->deleteLater();
+  const auto root = mRepo.workdir().path();
+  auto report = [this](const QString &text) {
+    auto dialog = new QMessageBox(QMessageBox::Warning, tr("Unable to discard changes"), text, QMessageBox::Ok, this);
+    dialog->setObjectName("DiscardErrorDialog"); dialog->setTextFormat(Qt::PlainText);
+    dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->open();
+  };
+  QStringList submodulePaths;
+  for (const auto &submodule : mRepo.submodules())
+    if (paths.contains(submodule.path())) submodulePaths << submodule.path();
+  if (!submodulePaths.isEmpty()) {
+    if (submodulePaths.size() != paths.size()) {
+      report(tr("Discard submodules separately from ordinary files so their nested changes can be reviewed."));
+      return;
+    }
+    // Keep the existing explicit submodule recovery path. Ordinary files use
+    // the snapshot-checked native restore below.
+    auto menu = new FileContextMenu(this, paths, mRepo.index(), this);
+    for (auto action : menu->actions())
+      if (action->objectName() == "file.discard" && action->isEnabled()) { action->trigger(); break; }
+    menu->deleteLater();
+    return;
+  }
+  mDiscardBusy = true;
+  auto worker = new QFutureWatcher<git::DiscardSnapshot>(this);
+  connect(worker, &QFutureWatcher<git::DiscardSnapshot>::finished, this, [this, worker, report] {
+    const auto snapshot = worker->result(); worker->deleteLater(); mDiscardBusy = false;
+    if (!snapshot.error.isEmpty()) { report(snapshot.error); return; }
+    auto dialog = new QMessageBox(QMessageBox::Warning, tr("Discard Changes?"),
+        tr("Discard changes in %n selected file(s)?", nullptr, snapshot.paths.size()), QMessageBox::Cancel, this);
+    dialog->setObjectName("DiscardSelectionConfirmation");
+    dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setTextFormat(Qt::PlainText);
+    dialog->setInformativeText(tr("Discard staged and working changes in the listed files, restoring their HEAD version. "
+        "Selected new files will be deleted. Other files and their staging are kept. This action cannot be undone."));
+    dialog->setDetailedText(snapshot.paths.join('\n'));
+    auto discard = dialog->addButton(tr("Discard Changes"), QMessageBox::DestructiveRole);
+    discard->setObjectName("DiscardButton");
+    connect(discard, &QPushButton::clicked, this, [this, snapshot, report] {
+      if (mDiscardBusy) return;
+      mDiscardBusy = true;
+      auto apply = new QFutureWatcher<QString>(this);
+      connect(apply, &QFutureWatcher<QString>::finished, this, [this, apply, report] {
+        auto error = apply->result(); apply->deleteLater(); mDiscardBusy = false;
+        // Native Git wrote through a separate handle; discard the cached index.
+        if (!mRepo.index().reload() && error.isEmpty())
+          error = tr("Discard completed, but the index could not be reloaded. Reopen the repository to refresh its state.");
+        refresh();
+        if (!error.isEmpty()) report(error);
+      });
+      apply->setFuture(QtConcurrent::run([snapshot] { return git::DiscardWorkflow::apply(snapshot); }));
+    });
+    dialog->open();
+  });
+  worker->setFuture(QtConcurrent::run([root, paths] { return git::DiscardWorkflow::inspect(root, paths); }));
 }
 
 void RepoView::openIndexEditor(const QString &selectedPath) {
@@ -1221,8 +1353,16 @@ LogEntry *RepoView::addLogEntry(const QString &text, const QString &title,
 }
 
 LogEntry *RepoView::error(LogEntry *parent, const QString &action,
-                          const QString &name, const QString &defaultError) {
+                          const QString &name, const QString &defaultError,
+                          bool showDialog) {
   QString detail = git::Repository::lastError(defaultError);
+  return operationError(parent, action, detail, name, showDialog);
+}
+
+LogEntry *RepoView::operationError(LogEntry *parent, const QString &action,
+                                   const QString &detail, const QString &name,
+                                   bool showDialog,
+                                   const std::function<void(QMessageBox *)> &configure) {
   QString text = name.isEmpty()
                      ? tr("Unable to %1 - %2").arg(action, detail)
                      : tr("Unable to %1 '%2' - %3").arg(action, name, detail);
@@ -1232,8 +1372,62 @@ LogEntry *RepoView::error(LogEntry *parent, const QString &action,
     items.removeLast();
 
   LogEntry *root = parent->addEntry(LogEntry::Error, items.takeFirst());
+  if (showDialog) root->setErrorDialogHandled();
   for (const QString &item : items)
     root->addEntry(LogEntry::File, item);
+
+  if (showDialog) {
+    QTimer::singleShot(0, this, [this, entry = QPointer<LogEntry>(root), action, name, detail, configure] {
+      if (!entry || property("closing").toBool()) return;
+      const auto plain = [](const QString &value) {
+        return value.contains("<a ") ? QTextDocumentFragment::fromHtml(value).toPlainText() : value;
+      };
+      QStringList details, conflicts;
+      const auto collect = [&](const auto &self, LogEntry *item) -> void {
+        details << (item->kind() == LogEntry::File ? item->text() : plain(item->text()));
+        if (item->kind() == LogEntry::File && item->status() == '!') conflicts << item->text();
+        for (auto child : item->entries()) self(self, child);
+      };
+      collect(collect, entry);
+      auto existing = findChild<QMessageBox *>("GitOperationErrorDialog");
+      if (existing && existing->isVisible()) {
+        existing->setDetailedText(existing->detailedText() + "\n\n" + details.join('\n'));
+        return;
+      }
+      const auto summary = name.isEmpty() ? tr("Unable to %1.").arg(action)
+          : tr("Unable to %1 '%2'.").arg(action, plain(name));
+      auto dialog = new QMessageBox(QMessageBox::Warning, tr("Git operation failed"), summary,
+                                   QMessageBox::Ok, this);
+      dialog->setObjectName("GitOperationErrorDialog");
+      dialog->setAttribute(Qt::WA_DeleteOnClose);
+      dialog->setTextFormat(Qt::PlainText);
+      QString information = detail;
+      if (!conflicts.isEmpty()) {
+        information += "\n\n" + tr("Conflicting files:\n%1").arg(conflicts.mid(0, 8).join('\n'));
+        if (conflicts.size() > 8) information += '\n' + tr("and %n more file(s)", nullptr, conflicts.size() - 8);
+        information += "\n\n" + tr("Commit or stash your changes before trying again.");
+      }
+      dialog->setInformativeText(information);
+      dialog->setDetailedText(details.join('\n'));
+      auto copy = dialog->addButton(tr("Copy Error"), QMessageBox::ActionRole);
+      copy->setObjectName("CopyOperationError");
+      connect(copy, &QPushButton::clicked, this, [dialog] {
+        QApplication::clipboard()->setText(dialog->text() + "\n\n" +
+            dialog->informativeText() + "\n\n" + dialog->detailedText());
+      });
+      auto output = dialog->addButton(tr("Show Output"), QMessageBox::ActionRole);
+      output->setObjectName("ShowOperationErrorOutput");
+      connect(output, &QPushButton::clicked, this, [this, dialog] {
+        dialog->accept();
+        if (auto main = qobject_cast<MainWindow *>(window())) {
+          main->addTab(mRepo);
+          main->focusOutput();
+        } else setLogVisible(true);
+      });
+      if (configure) configure(dialog);
+      dialog->open();
+    });
+  }
 
   return root;
 }
@@ -1276,12 +1470,30 @@ void RepoView::fetchAll() {
 }
 
 namespace {
+void addRemoteErrorActions(RepoView *view, QMessageBox *dialog) {
+  auto copy = dialog->addButton(RepoView::tr("Copy Error"), QMessageBox::ActionRole);
+  copy->setObjectName("CopyOperationError");
+  QObject::connect(copy, &QPushButton::clicked, view, [dialog] {
+    QApplication::clipboard()->setText(dialog->text() + "\n\n" +
+        dialog->informativeText() + "\n\n" + dialog->detailedText());
+  });
+  auto output = dialog->addButton(RepoView::tr("Show Output"), QMessageBox::ActionRole);
+  output->setObjectName("ShowOperationErrorOutput");
+  QObject::connect(output, &QPushButton::clicked, view, [view] {
+    if (auto main = qobject_cast<MainWindow *>(view->window())) {
+      main->addTab(view->repo());
+      main->focusOutput();
+    } else view->setLogVisible(true);
+  });
+}
+
 void showFetchError(RepoView *view, const QString &reason, const QString &details = {}) {
   auto dialog = new QMessageBox(QMessageBox::Warning, RepoView::tr("Fetch failed"), reason, QMessageBox::Ok, view);
   dialog->setObjectName("FetchErrorDialog");
   dialog->setTextFormat(Qt::PlainText);
   dialog->setAttribute(Qt::WA_DeleteOnClose);
   dialog->setDetailedText(details);
+  addRemoteErrorActions(view, dialog);
   dialog->open();
 }
 }
@@ -1342,7 +1554,7 @@ void RepoView::synchronize(bool pushFirst) {
       ? mRepo.gitConfig().value<QString>("branch." + head.name() + ".merge") : QString();
   if (mWatcher || mRepo.state() != GIT_REPOSITORY_STATE_NONE || !head.isValid() || !head.isLocalBranch() ||
       !upstream.isValid() || !remote.isValid() || !destination.startsWith("refs/heads/")) {
-    entry->addEntry(LogEntry::Error, tr("Synchronize needs an idle local branch with a configured remote upstream."));
+    operationError(entry, tr("synchronize"), tr("Synchronize needs an idle local branch with a configured remote upstream. Configure the branch upstream before trying again."));
     return;
   }
   QPointer<RepoView> self(this);
@@ -1357,7 +1569,7 @@ void RepoView::synchronize(bool pushFirst) {
     if (!current.isValid() || !current.isLocalBranch() || current.qualifiedName() != head.qualifiedName() ||
         !currentRemote.isValid() || currentRemote.name() != remoteName || currentRemote.url() != remoteUrl ||
         config.value<QString>("branch." + head.name() + ".merge") != destination) {
-      entry->addEntry(LogEntry::Error, tr("The branch or its upstream changed. Synchronization stopped."));
+      self->operationError(entry, tr("synchronize"), tr("The branch or its upstream changed. Synchronization stopped."));
       return false;
     }
     return true;
@@ -1367,7 +1579,7 @@ void RepoView::synchronize(bool pushFirst) {
         [self, head, remote, sameTarget, entry](bool success) {
       if (!success || !sameTarget()) return;
       if (self->repo().head().target().id() != head.target().id()) {
-        entry->addEntry(LogEntry::Error, tr("HEAD changed during push. Synchronization stopped."));
+        self->operationError(entry, tr("synchronize"), tr("HEAD changed during push. Synchronization stopped."));
         return;
       }
       self->pull(NoAutoPush, remote);
@@ -1410,15 +1622,16 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
   QPointer<LogEntry> entry = interactive ? addLogEntry(text, title, parent)
                                 : new LogEntry(LogEntry::Entry, text,
                                                title); // Create unparented.
+  entry->setErrorDialogHandled(); // Fetch reports failures through its own dialog.
 
   if (!remote.isValid()) {
     QString err =
         tr("Unable to fetch. No upstream is configured for the current "
            "branch, and there isn't a remote called 'origin'.");
     entry->addEntry(LogEntry::Error, err);
-    if (interactive) showFetchError(this, err);
+    showFetchError(this, err);
     emit remoteOperationFinished("fetch", false);
-    if (!interactive) delete entry.data();
+    if (!interactive) mLogRoot->addEntries({entry.data()});
     return QFuture<git::Result>();
   }
 
@@ -1431,9 +1644,9 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
     if (!current.isValid() || current.url() != expectedUrl || current.fetchRefspecs() != expectedFetch) {
       const auto reason = tr("The selected remote or its fetch configuration changed. Reopen the history dialog before fetching.");
       entry->addEntry(LogEntry::Error, reason);
-      if (interactive) showFetchError(this, reason);
+      showFetchError(this, reason);
       emit remoteOperationFinished("fetch", false);
-      if (!interactive) delete entry.data();
+      if (!interactive) mLogRoot->addEntries({entry.data()});
       return {};
     }
   }
@@ -1441,17 +1654,17 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
   mWatcher = new QFutureWatcher<git::Result>(this);
   connect(
       mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
-      [this, remote, entry, interactive, parent = QPointer<LogEntry>(parent), expectedUrl, expectedConfigUrl, expectedFetch, remember] {
+      [this, remote, entry, interactive, ordinaryFetch = !depth && refspecs.isEmpty() && remember.isEmpty(), parent = QPointer<LogEntry>(parent), expectedUrl, expectedConfigUrl, expectedFetch, remember] {
         if (entry) entry->setBusy(false);
 
         git::Result result = mWatcher->result();
         bool success = bool(result) && !mCallbacks->isCanceled();
         QString reason;
         if (mCallbacks->isCanceled()) {
-          if (entry) entry->addEntry(LogEntry::Error, tr("Fetch canceled."));
+          if (entry) entry->addEntry(LogEntry::Entry, tr("Fetch canceled."));
         } else if (!result) {
           reason = result.errorString();
-          if (entry) error(entry, tr("fetch from"), remote.name(), reason);
+          if (entry) error(entry, tr("fetch from"), remote.name(), reason, false);
           // Add ssl hint.
           if (entry && result.error() == -GIT_ERROR_SSL) {
             git::Config config =
@@ -1485,7 +1698,8 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
           }
         }
 
-        if (!success && !mCallbacks->isCanceled() && interactive) {
+        if (!success && !mCallbacks->isCanceled()) {
+          if (entry && !entry->parent()) mLogRoot->addEntries({entry.data()});
           showFetchError(this, reason, mCallbacks->diagnosticDetails());
         }
         if (entry && !entry->parent()) delete entry.data();
@@ -1493,6 +1707,14 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
         mWatcher->deleteLater();
         mWatcher = nullptr;
         mCallbacks = nullptr;
+        if (success) {
+          refresh(true);
+          if (interactive && ordinaryFetch && remote.name() == "origin") {
+            QStringList advertised;
+            const bool known = remote.lastAdvertisedHeads(advertised);
+            mRefs->offerMissingUpstreamCleanup(remote.name(), advertised, known);
+          }
+        }
         emit remoteOperationFinished("fetch", success);
       });
 
@@ -1541,9 +1763,52 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
   QString text = tr("%1 from %2").arg(headName, name);
   LogEntry *entry = addLogEntry(text, tr("Pull"));
   const auto upstream = head.isValid() && head.isLocalBranch() ? head.upstream() : git::Branch();
+  const auto upstreamRemote = upstream.isValid() ? upstream.remote() : git::Remote();
   if (!head.isValid() || !head.isLocalBranch() || !remote.isValid() || !upstream.isValid() ||
-      upstream.remote().name() != remote.name()) {
-    entry->addEntry(LogEntry::Error, tr("Pull needs a local branch with an upstream on the selected remote."));
+      !upstreamRemote.isValid() || upstreamRemote.name() != remote.name()) {
+    QString reason;
+    if (!head.isValid() || !head.isLocalBranch())
+      reason = tr("Check out a local branch before pulling.");
+    else if (!remote.isValid())
+      reason = tr("Branch '%1' has no available remote. Add or select its remote before pulling.").arg(head.name());
+    else if (!upstream.isValid())
+      reason = tr("Branch '%1' has no upstream on remote '%2'. A remote branch with the same name does not automatically configure tracking. Set the branch upstream before pulling.").arg(head.name(), remote.name());
+    else
+      reason = tr("Branch '%1' tracks '%2', which is on a different remote from '%3'. Select its configured remote or explicitly change the branch upstream.").arg(head.name(), upstream.name(), remote.name());
+    const auto candidate = head.isValid() && head.isLocalBranch() && remote.isValid()
+        ? git::Branch::trackingCandidate(mRepo, head.qualifiedName(), remote.name())
+        : git::Branch::TrackingCandidate();
+    operationError(entry, tr("pull"), reason, headName, true,
+        [this, candidate, flags, remote, tags, prune, completed](QMessageBox *dialog) {
+      if (candidate.isValid()) {
+        auto track = dialog->addButton(tr("Track and Pull"), QMessageBox::ActionRole);
+        track->setObjectName("TrackAndPull");
+        track->setToolTip(tr("Set this local branch to track '%1', then pull.").arg(candidate.remoteRef));
+        connect(track, &QPushButton::clicked, this, [this, candidate, flags, remote, tags, prune, completed] {
+          auto log = addLogEntry(candidate.localRef, tr("Set upstream"));
+          if (mWatcher || mRepo.state() != GIT_REPOSITORY_STATE_NONE) {
+            operationError(log, tr("set upstream"), tr("A repository operation is active. Wait for it to finish, then try Pull again."));
+            return;
+          }
+          const auto head = mRepo.head();
+          if (!head.isValid() || !head.isLocalBranch() || head.qualifiedName() != candidate.localRef ||
+              head.target().id().toString() != candidate.localOid) {
+            operationError(log, tr("set upstream"), tr("HEAD changed. Retry Pull to review the current branch before configuring its upstream."));
+            return;
+          }
+          const auto reason = git::Branch::trackExisting(mRepo, candidate);
+          if (!reason.isEmpty()) {
+            operationError(log, tr("set upstream"), reason);
+            return;
+          }
+          refresh(true);
+          pull(flags, remote, tags, prune, completed);
+        });
+      }
+      auto settings = dialog->addButton(tr("Configure Remotes…"), QMessageBox::ActionRole);
+      settings->setObjectName("ConfigurePullRemotes");
+      connect(settings, &QPushButton::clicked, this, [this] { configureSettings(ConfigDialog::Remotes); });
+    });
     return;
   }
 
@@ -1573,7 +1838,7 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
             if (!current.isValid() || !current.isLocalBranch() || current.qualifiedName() != head.qualifiedName() ||
                 current.target().id() != head.target().id() ||
                 !currentUpstream.isValid() || currentUpstream.qualifiedName() != upstream.qualifiedName()) {
-              entry->addEntry(LogEntry::Error, tr("HEAD changed during fetch. Pull stopped before modifying another branch."));
+              operationError(entry, tr("pull"), tr("HEAD changed during fetch. Pull stopped before modifying another branch."));
               return;
             }
 
@@ -1609,7 +1874,7 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
 
             const auto fetched = mRepo.lookupRef(upstream.qualifiedName());
             if (!fetched.isValid()) {
-              entry->addEntry(LogEntry::Error, tr("The selected upstream was not fetched. Pull stopped."));
+              operationError(entry, tr("pull"), tr("The selected upstream was not fetched. Pull stopped."));
               return;
             }
             merge(mf, fetched, git::AnnotatedCommit(), entry,
@@ -1721,15 +1986,13 @@ void RepoView::merge(MergeFlags flags, const git::Reference &ref,
 
   // Empty repository.
   if (!head.isValid()) {
-    entry->addEntry(LogEntry::Error, tr("The repository is empty."));
+    operationError(entry, title.toLower(), tr("The repository is empty."));
     return;
   }
 
   // Validate inputs.
   if (!upstream.isValid()) {
-    entry->addEntry(
-        LogEntry::Error,
-        tr("The current branch '%1' has no upstream branch.").arg(headName));
+    operationError(entry, title.toLower(), tr("The current branch '%1' has no upstream branch.").arg(headName));
     return;
   }
 
@@ -1741,7 +2004,7 @@ void RepoView::merge(MergeFlags flags, const git::Reference &ref,
   }
 
   if (!ff && ffonly && !squashflag) {
-    entry->addEntry(LogEntry::Error, tr("Unable to fast-forward."));
+    operationError(entry, title.toLower(), tr("Unable to fast-forward."));
     return;
   }
 
@@ -2244,17 +2507,23 @@ void RepoView::promptToForcePush(const git::Remote &remote,
 
 namespace {
 void showPushError(RepoView *view, const QString &reason, const QString &details,
-                   bool configureRemote = false) {
+                   bool configureRemote = false, const std::function<void()> &review = {}) {
   auto dialog = new QMessageBox(QMessageBox::Warning, RepoView::tr("Push failed"),
       reason, QMessageBox::Ok, view);
   dialog->setObjectName("PushErrorDialog");
   dialog->setAttribute(Qt::WA_DeleteOnClose);
   dialog->setTextFormat(Qt::PlainText);
   dialog->setDetailedText(details);
+  addRemoteErrorActions(view, dialog);
   if (configureRemote) {
     auto configure = dialog->addButton(RepoView::tr("Configure Remotes…"), QMessageBox::ActionRole);
     configure->setObjectName("ConfigurePushRemotes");
     QObject::connect(configure, &QPushButton::clicked, view, [view] { view->configureSettings(ConfigDialog::Remotes); });
+  }
+  if (review) {
+    auto button = dialog->addButton(RepoView::tr("Fetch Remote for Review"), QMessageBox::ActionRole);
+    button->setObjectName("FetchRejectedPushRemote");
+    QObject::connect(button, &QPushButton::clicked, view, review);
   }
   dialog->open();
 }
@@ -2327,6 +2596,7 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
   QString title = !force ? tr("Push") : tr("Push (Force)");
   QString text = tr("%1 to %2").arg(refName, name);
   QPointer<LogEntry> entry = addLogEntry(text, title);
+  entry->setErrorDialogHandled(); // Push has its own actionable error dialog.
   const auto failed = [this, completed] {
     emit remoteOperationFinished("push", false);
     if (completed) completed(false);
@@ -2403,8 +2673,11 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
         } else if (int err = result.error()) {
           QString name = remote.name();
           QString errString = result.errorString();
+          if (err == GIT_ENONFASTFORWARD)
+            errString = tr("Push was rejected because destination %1 on %2 contains commits absent from the local source. Fetch that remote, review and merge its destination branch into %3, then retry Push. Integrating only the Git Flow parent does not include remote feature commits.")
+                .arg(destination, name, ref.qualifiedName());
           reason = errString;
-          LogEntry *errorEntry = entry ? error(entry, tr("push to"), name, errString) : nullptr;
+          LogEntry *errorEntry = entry ? error(entry, tr("push to"), name, errString, false) : nullptr;
           if (errorEntry && err == GIT_ENONFASTFORWARD) {
             if (ref.isTag()) {
               QString hint1 =
@@ -2426,13 +2699,7 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
                      "<a href='action:pull'>pulling</a>. Then "
                      "<a href='action:push?to=%1'>push</a> again.")
                       .arg(remote.name());
-              QString hint2 =
-                  tr("If you really want the remote to lose commits, you may "
-                     "be able to <a href='action:push?to=%1&force=true'>force "
-                     "push</a>.")
-                      .arg(remote.name());
               errorEntry->addEntry(LogEntry::Hint, hint1);
-              errorEntry->addEntry(LogEntry::Warning, hint2);
             }
           }
         } else if (mCallbacks->wasRejected()) {
@@ -2457,7 +2724,11 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
 
         if (!success && !mCallbacks->isCanceled())
           showPushError(this, reason, tr("Source: %1\nDestination: %2\nRemote: %3\nNative result: %4\n\n%5")
-              .arg(ref.qualifiedName(), destination, name).arg(result.error()).arg(diagnostics.isEmpty() ? reason : diagnostics));
+              .arg(ref.qualifiedName(), destination, name).arg(result.error()).arg(diagnostics.isEmpty() ? reason : diagnostics), false,
+              result.error() == GIT_ENONFASTFORWARD && !ref.isTag() ? std::function<void()>([this, name, configuredUrl] {
+                const auto current = mRepo.lookupRemote(name);
+                if (current.isValid() && current.url() == configuredUrl) fetch(current);
+              }) : std::function<void()>());
 
         mWatcher->deleteLater();
         mWatcher = nullptr;
@@ -2478,6 +2749,34 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
                                    bool, bool) = &git::Remote::push;
   mWatcher->setFuture(
       QtConcurrent::run(push, remote, mCallbacks, ref, destination, force, tags));
+}
+
+bool RepoView::commitSelected(const git::CommitScopeReview &review,
+                               const QString &message, bool pushAfter) {
+  if (QFileInfo(review.workdir).canonicalFilePath() != QFileInfo(mRepo.workdir().path()).canonicalFilePath()) {
+    error(nullptr, tr("commit selected files"), {}, tr("The selected commit belongs to a different repository. Reopen Commit in this repository."));
+    return false;
+  }
+  if (mRepo.state() != GIT_REPOSITORY_STATE_NONE || nativeInteractiveRebaseActive() ||
+      hasSubtreeIntegrationPending() || git::GitFlow(mRepo.workdir().path()).recovery().active) {
+    error(nullptr, tr("commit selected files"), {}, tr("Finish or abort the current operation before committing selected files."));
+    return false;
+  }
+  bool fake = false;
+  const auto committer = mRepo.defaultSignature(&fake, mDetails->overrideUser(), mDetails->overrideEmail());
+  auto author = committer;
+  if (review.amend) {
+    const auto previous = mRepo.head().target().author();
+    const auto user = mDetails->overrideUser(), email = mDetails->overrideEmail();
+    author = mRepo.signature(user.isEmpty() ? previous.name() : user,
+                             email.isEmpty() ? previous.email() : email, previous.date());
+  }
+  auto entry = addLogEntry(tr("Selected files"), review.amend ? tr("Amend Commit") : tr("Commit"));
+  const auto failure = git::CommitScope::commit(review, message, author, committer, review.amend);
+  if (!failure.isEmpty()) { error(entry, tr("commit selected files"), {}, failure); return false; }
+  mRepo.index().reload();
+  entry->setText(msg(mRepo.head().target()));
+  refresh(true); pushCommittedChanges(pushAfter); emit commitCreated(); return true;
 }
 
 bool RepoView::commit(const QString &message,
@@ -2659,16 +2958,23 @@ bool RepoView::amendHead(const git::Reference &expectedHead,
 }
 
 void RepoView::amendCommit() {
-  // FIXME: Log errors.
-  git::Branch head = mRepo.head();
-  if (!head.isValid())
+  if (nativeInteractiveRebaseActive()) {
+    openInteractiveRebase();
     return;
-
-  git::Commit commit = head.target();
-  if (!commit.isValid())
+  }
+  const auto head = mRepo.head();
+  if (mRepo.isBare() || !head.isValid() || !head.isLocalBranch() ||
+      !head.target().isValid() || mRepo.state() != GIT_REPOSITORY_STATE_NONE) {
+    auto dialog = new QMessageBox(QMessageBox::Warning, tr("Cannot amend commit"),
+        tr("Amend requires an existing commit on a local branch and no unfinished Git operation."),
+        QMessageBox::Ok, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->open();
     return;
-
-  promptToAmend(commit);
+  }
+  mDetails->beginSelectedCommit({});
+  mDetails->beginAmend();
+  mDetails->focusCommitEditor();
 }
 
 void RepoView::promptToCheckout() {
@@ -2688,7 +2994,12 @@ void RepoView::checkout(const git::Commit &commit, const QStringList &paths) {
 
   CheckoutCallbacks callbacks(entry, GIT_CHECKOUT_NOTIFY_ALL);
   int strategy = GIT_CHECKOUT_SAFE | GIT_CHECKOUT_DONT_UPDATE_INDEX;
-  mRepo.checkout(commit, &callbacks, paths, strategy);
+  if (!mRepo.checkout(commit, &callbacks, paths, strategy)) {
+    auto failure = error(entry, tr("checkout files"), count + ' ' + name);
+    for (const auto &path : callbacks.conflicts())
+      failure->addEntry(LogEntry::File, path)->setStatus('!');
+    return;
+  }
   mRefs->select(mRepo.head());
 }
 
@@ -2764,7 +3075,9 @@ void RepoView::checkout(const git::Commit &commit, const git::Reference &ref,
   if (!commit.isValid() || !mRepo.checkout(commit, &callbacks) ||
       (detach && !mRepo.setHeadDetached(commit)) ||
       (!detach && !mRepo.setHead(ref))) {
-    LogEntry *err = error(entry, tr("checkout"), name);
+    const auto reason = git::Repository::lastError();
+    LogEntry *err = error(entry, tr("checkout"), name, reason, false);
+    err->setErrorDialogHandled(); // The checkout review offers Commit/Stash recovery.
     for (const QString &path : callbacks.conflicts())
       err->addEntry(LogEntry::File, path)->setStatus('!');
 
@@ -2783,10 +3096,80 @@ void RepoView::checkout(const git::Commit &commit, const git::Reference &ref,
       err->addEntry(LogEntry::Hint, text.arg(query.toString(), ref.name()));
     }
 
+    showCheckoutRecovery(commit, ref, detach, reason, callbacks.conflicts());
     return;
   }
 
+  mSpecialNavigationContext = false;
+  clearSubtreePathFilter();
+  mCommits->setReference(mRepo.head());
+  mCommits->selectRange("status", {}, true);
   mRefs->select(mRepo.head());
+  emit checkoutSucceeded();
+}
+
+void RepoView::showCheckoutRecovery(const git::Commit &commit, const git::Reference &ref,
+                                     bool detach, const QString &reason, const QStringList &conflicts) {
+  auto dialog = new QMessageBox(QMessageBox::Warning, tr("Checkout blocked"),
+      tr("Unable to check out '%1'.").arg(ref.isValid() ? ref.name() : commit.isValid() ? commit.id().toString() : tr("unavailable")), QMessageBox::Cancel, this);
+  dialog->setObjectName("GitOperationErrorDialog"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setTextFormat(Qt::PlainText);
+  dialog->setInformativeText(reason + (conflicts.isEmpty() ? QString() : tr("\n\nConflicting files:\n%1").arg(conflicts.join('\n'))) +
+      tr("\n\nCommit your changes and retry Checkout, or save them in a stash and switch. Stash and Checkout includes untracked files; the stash is kept for later restoration with its original staging."));
+  dialog->setDetailedText(tr("%1\n\nTarget: %2\nConflicting files:\n%3").arg(reason, ref.isValid() ? ref.qualifiedName() : commit.isValid() ? commit.id().toString() : tr("unavailable"), conflicts.join('\n')));
+  const auto root = mRepo.workdir().path();
+  const auto head = checkoutHeadKey(root);
+  const auto indexPath = mRepo.dir().filePath("index");
+  QFile index(indexPath); QByteArray indexBytes;
+  const bool indexRead = index.open(QIODevice::ReadOnly);
+  if (indexRead) indexBytes = index.readAll();
+  const auto targetId = commit.isValid() ? commit.id().toString() : QString();
+  const auto targetRef = ref.isValid() ? ref.qualifiedName() : QString();
+  const auto prepared = checkoutStashSnapshot(root);
+  const auto validTarget = [this, root, head, targetId, targetRef, detach] {
+    if (head.isEmpty() || checkoutHeadKey(root) != head || mRepo.state() != GIT_REPOSITORY_STATE_NONE || mWatcher || mSelectiveStashBusy || mDiscardBusy) return false;
+    if (!targetRef.isEmpty()) {
+      const auto current = mRepo.lookupRef(targetRef);
+      if (!current.isValid() || !current.target().isValid() || current.target().id().toString() != targetId) return false;
+    }
+    return !targetId.isEmpty() && (detach || !targetRef.isEmpty());
+  };
+  const auto validReview = [validTarget, indexPath, indexBytes, indexRead] {
+    QFile fresh(indexPath);
+    return validTarget() && indexRead && fresh.open(QIODevice::ReadOnly) && fresh.readAll() == indexBytes;
+  };
+  auto commitButton = dialog->addButton(tr("Commit Changes…"), QMessageBox::ActionRole); commitButton->setObjectName("CommitBeforeCheckout");
+  auto stashButton = dialog->addButton(tr("Stash and Checkout"), QMessageBox::ActionRole); stashButton->setObjectName("StashBeforeCheckout");
+  const bool ready = validReview() && !conflicts.isEmpty();
+  commitButton->setEnabled(ready); stashButton->setEnabled(ready && prepared.ok() && !prepared.snapshot.paths.isEmpty());
+  if (!prepared.ok()) stashButton->setToolTip(prepared.error);
+  auto output = dialog->addButton(tr("Show Output"), QMessageBox::ActionRole); output->setObjectName("ShowOperationErrorOutput");
+  connect(output, &QPushButton::clicked, this, [this, dialog] { dialog->accept(); focusPanel(OutputPanel); });
+  connect(commitButton, &QPushButton::clicked, this, [this, dialog, validReview] {
+    if (!validReview()) { dialog->setInformativeText(tr("HEAD, the target or staging changed. Retry Checkout to review the current state.")); return; }
+    dialog->accept();
+    if (mDetails->beginSelectedCommit({})) mDetails->focusCommitEditor();
+  });
+  connect(stashButton, &QPushButton::clicked, this, [this, dialog, validReview, validTarget, prepared, targetId, targetRef, detach] {
+    if (!validReview()) { dialog->setInformativeText(tr("HEAD, the target or staging changed. Retry Checkout to review the current state.")); return; }
+    if (!prepared.ok() || prepared.snapshot.paths.isEmpty() || !validReview()) {
+      dialog->setInformativeText(!prepared.error.isEmpty() ? prepared.error : tr("Cannot safely review all local changes. No stash or checkout was performed.")); return;
+    }
+    mSelectiveStashBusy = true; dialog->accept();
+    auto worker = new QFutureWatcher<git::SelectiveStashResult>(this);
+    connect(worker, &QFutureWatcherBase::finished, this, [this, worker, validTarget, targetId, targetRef, detach] {
+      const auto result = worker->result(); worker->deleteLater(); mSelectiveStashBusy = false; mRepo.index().reload(); refresh(true);
+      if (!result.ok() || result.stashId.isEmpty() || !validTarget()) {
+        const auto reason = !result.ok() ? result.error : tr("The checkout target or HEAD changed while saving. Checkout was stopped.");
+        auto failure = new QMessageBox(QMessageBox::Warning, tr("Stash and Checkout stopped"), reason +
+            (result.stashId.isEmpty() ? QString() : tr("\n\nYour stash was retained: %1. Apply it with its index when you want to restore the original staging.").arg(QString::fromLatin1(result.stashId))), QMessageBox::Ok, this);
+        failure->setObjectName("StashCheckoutError"); failure->setAttribute(Qt::WA_DeleteOnClose); failure->open(); return;
+      }
+      addLogEntry(tr("Saved stash %1; it will remain available after checkout.").arg(QString::fromLatin1(result.stashId)), tr("Stash and Checkout"));
+      checkout(mRepo.lookupCommit(targetId), targetRef.isEmpty() ? git::Reference() : mRepo.lookupRef(targetRef), detach);
+    });
+    worker->setFuture(QtConcurrent::run([snapshot = prepared.snapshot] { return git::SelectiveStash::save(snapshot, "Before checkout"); }));
+  });
+  dialog->open();
 }
 
 void RepoView::promptToCreateBranch(const git::Commit &commit) {
@@ -3275,7 +3658,7 @@ void RepoView::resetSubmodulesAsync(const QList<SubmoduleInfo> &submodules,
 
             git::Result result = mWatcher->result();
             if (mCallbacks->isCanceled()) {
-              entry->addEntry(LogEntry::Error, tr("Reset canceled."));
+              entry->addEntry(LogEntry::Entry, tr("Reset canceled."));
             } else if (!result) {
               QString name = info.submodule.name();
               error(entry, tr("update submodule"), name, result.errorString());
@@ -3444,7 +3827,7 @@ void RepoView::updateSubmodulesAsync(const QList<SubmoduleInfo> &submodules,
             const bool canceled = mCallbacks->isCanceled();
             const bool succeeded = bool(result) && !canceled;
             if (mCallbacks->isCanceled()) {
-              entry->addEntry(LogEntry::Error, tr("Fetch canceled."));
+              entry->addEntry(LogEntry::Entry, tr("Fetch canceled."));
             } else if (!result) {
               QString name = info.submodule.name();
               error(entry, tr("update submodule"), name, result.errorString());
@@ -3827,6 +4210,7 @@ EditorWindow *RepoView::openEditor(const QString &path, int line,
 void RepoView::refresh() { refresh(true); }
 
 void RepoView::refresh(bool restoreSelection) {
+  updateRecoveryBar();
   // Fake head update.
   auto dtw = findChild<DoubleTreeWidget *>();
   if (dtw) {
@@ -3840,6 +4224,55 @@ void RepoView::refresh(bool restoreSelection) {
   DebugRefresh("time: " << QDateTime::currentDateTime()
                         << " Set diff counter: " << counter);
   emit mRepo.notifier()->referenceUpdated(mRepo.head(), restoreSelection);
+}
+
+void RepoView::updateRecoveryBar() {
+  if (!mRecoveryBar) return;
+  const auto flow = git::GitFlow(mRepo.workdir().path()).recovery();
+  const bool nativeRebase = nativeInteractiveRebaseActive();
+  const bool subtree = hasSubtreeIntegrationPending();
+  const int state = mRepo.state();
+  const bool active = flow.active || !flow.error.isEmpty() || nativeRebase || subtree || state != GIT_REPOSITORY_STATE_NONE;
+  mRecoveryBar->setVisible(active);
+  if (!active) return;
+  auto index = mRepo.index();
+  const bool ready = index.reload() && !index.hasConflicts();
+  const QString owner = flow.active ? tr("Git Flow %1").arg(flow.action)
+      : nativeRebase || rebaseOngoing() ? tr("Rebase") : subtree ? tr("Subtree integration")
+      : state == GIT_REPOSITORY_STATE_MERGE ? tr("Merge")
+      : state == GIT_REPOSITORY_STATE_CHERRYPICK || state == GIT_REPOSITORY_STATE_CHERRYPICK_SEQUENCE ? tr("Cherry-pick")
+      : state == GIT_REPOSITORY_STATE_REVERT || state == GIT_REPOSITORY_STATE_REVERT_SEQUENCE ? tr("Revert") : tr("Git operation");
+  mRecoveryLabel->setText(!flow.error.isEmpty() ? flow.error : ready
+      ? tr("%1 is in progress. Conflicts are resolved; continue to finish the operation.").arg(owner)
+      : tr("%1 is in progress. Resolve and stage all conflicts before continuing.").arg(owner));
+  const bool supported = flow.active || nativeRebase || subtree || rebaseOngoing() ||
+      state == GIT_REPOSITORY_STATE_MERGE || state == GIT_REPOSITORY_STATE_CHERRYPICK ||
+      state == GIT_REPOSITORY_STATE_REVERT || state == GIT_REPOSITORY_STATE_CHERRYPICK_SEQUENCE || state == GIT_REPOSITORY_STATE_REVERT_SEQUENCE;
+  mRecoveryContinue->setEnabled(ready && supported && flow.error.isEmpty() && !mSubtreeAbortWatcher);
+  mRecoveryAbort->setEnabled(supported && flow.error.isEmpty() && !mSubtreeAbortWatcher);
+}
+
+void RepoView::recoverOperation(bool abort) {
+  updateRecoveryBar();
+  if (!(abort ? mRecoveryAbort : mRecoveryContinue)->isEnabled()) return;
+  const auto flow = git::GitFlow(mRepo.workdir().path()).recovery();
+  if (flow.active) {
+    GitFlowDialog *dialog = nullptr;
+    for (auto existing : findChildren<GitFlowDialog *>()) { dialog = existing; break; }
+    if (!dialog) dialog = new GitFlowDialog(this);
+    dialog->selectRecovery(); dialog->show(); dialog->raise(); dialog->activateWindow();
+    // The owner keeps its confirmation and recovery validation in one place.
+    if (auto button = dialog->findChild<QPushButton *>(abort ? "AbortGitFlow" : "ContinueGitFlow")) button->click();
+    return;
+  }
+  if (rebaseOngoing()) {
+    if (abort) abortRebase(); else continueRebase();
+  } else if (abort) {
+    if (QMessageBox::question(this, tr("Abort operation?"),
+        tr("Cancel the unfinished operation and restore its original files?")) == QMessageBox::Yes) mergeAbort();
+  } else {
+    focusPanel(CommitPanel);
+  }
 }
 
 void RepoView::setPathspec(const QString &path) {

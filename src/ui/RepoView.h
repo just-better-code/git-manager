@@ -44,11 +44,15 @@ class PathspecWidget;
 class ReferenceWidget;
 class RemoteCallbacks;
 class ToolBar;
+class QLabel;
+class QPushButton;
+class QMessageBox;
 struct ContributorInfo;
 
 namespace git {
 class Result;
 struct SelectiveStashSnapshot;
+struct CommitScopeReview;
 }
 
 class RepoView : public QSplitter {
@@ -93,9 +97,11 @@ public:
   void navigateChange(bool previous = false);
   void stageSelection(bool staged);
   void discardSelection();
+  void promptToDiscardFiles(const QStringList &paths);
   bool isDiscardSelectionEnabled() const;
   void openIndexEditor(const QString &path = QString());
   void undoLastCommit();
+  bool commitSelected(const git::CommitScopeReview &review, const QString &message, bool pushAfter = false);
 
   Repository *remoteRepo();
 
@@ -177,7 +183,12 @@ public:
    */
   LogEntry *error(LogEntry *parent, const QString &action,
                   const QString &name = QString(),
-                  const QString &defaultError = QString());
+                  const QString &defaultError = QString(),
+                  bool showDialog = true);
+  LogEntry *operationError(LogEntry *parent, const QString &action,
+                           const QString &reason, const QString &name = QString(),
+                           bool showDialog = true,
+                           const std::function<void(QMessageBox *)> &configure = {});
 
   // automatic fetch
   void startFetchTimer();
@@ -379,6 +390,7 @@ private slots:
 signals:
   void commitCreated();
   void remoteOperationFinished(const QString &operation, bool success);
+  void checkoutSucceeded();
   void statusChanged(bool dirty);
   void loadingChanged(bool loading);
   void workspaceLayoutAboutToChange();
@@ -405,6 +417,10 @@ private:
   void notifyReferenceUpdated(const QString &name);
   void pushCommittedChanges(bool requested);
   void clearSubtreePathFilter();
+  void updateRecoveryBar();
+  void recoverOperation(bool abort);
+  void showCheckoutRecovery(const git::Commit &commit, const git::Reference &ref,
+                            bool detach, const QString &reason, const QStringList &conflicts);
 
   void startLogTimer();
   bool suspendLogTimer();
@@ -446,16 +462,23 @@ private:
   ReferenceWidget *mRefs;
   PathspecWidget *mPathspec;
   QString mSubtreePathFilter, mBeforeSubtreePathspec;
-  CommitList *mCommits;
+  CommitList *mCommits = nullptr;
+  QString mWorkspaceHeadRef;
   DetailView *mDetails;
   QWidget *mSideBar;
   QPointer<QWidget> mNavigation;
   QWidget *mChanges = nullptr;
+  QWidget *mRecoveryBar = nullptr;
+  QLabel *mRecoveryLabel = nullptr;
+  QPushButton *mRecoveryContinue = nullptr;
+  QPushButton *mRecoveryAbort = nullptr;
   WorkspaceLayout mWorkspaceLayout = WorkingTreeLayout;
   bool mWorkspaceReady = false;
   bool mFocusCommitRequested = false;
   bool mUndoLastCommitBusy = false;
   bool mSelectiveStashBusy = false;
+  bool mDiscardBusy = false;
+  bool mSpecialNavigationContext = false;
   void saveSelectedStash(const git::SelectiveStashSnapshot &snapshot, const QString &message);
   void saveWorkspaceState() const;
 

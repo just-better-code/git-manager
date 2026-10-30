@@ -19,6 +19,8 @@ jobs:
     name: Ubuntu 26.04 — build, test and package
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    outputs:
+      verified-package-artifact: ${{ steps.package-artifact.outputs.artifact-id }}
     defaults:
       run:
         shell: bash
@@ -63,25 +65,35 @@ jobs:
           cmake --build build/release --parallel "$BUILD_JOBS" --target \
             gittyup test_GitFlow test_GitFlowSequentialRecovery test_FlowToolbar \
             test_FlowFinishOptions test_GitFlowRemoteStart test_DiscardSelection \
-            test_SettingsDialog test_DiffChecks test_ToolbarMenus test_CommandIcons test_Workspace
+            test_SettingsDialog test_DiffChecks test_ToolbarMenus test_CommandIcons test_Workspace \
+            test_OperationErrors test_LogErrorDialogs test_BranchNaming test_ClipboardActions test_ConflictSolver \
+            test_FilePresentation test_CommitWorkflow test_CommitGraphPicker test_MergeTarget \
+            test_CommitPublication test_BranchTracking test_InteractiveRebase test_NativeHistoryRoutes \
+            test_SubtreeWorkflow test_SplitCheckpointGc test_SideBySideDiff test_commitMessageTemplate
 
       - name: Verify Git Flow, file operations and controls
         run: |
           ctest --test-dir build/release --parallel "$BUILD_JOBS" \
-            --output-on-failure --no-tests=error --timeout 180 \
+            --output-on-failure --no-tests=error --timeout 300 \
             --output-junit "$GITHUB_WORKSPACE/build/ci-results.xml" \
-            -R '^(GitFlow|GitFlowSequentialRecovery|FlowToolbar|FlowFinishOptions|GitFlowRemoteStart|DiscardSelection|SettingsDialog|DiffChecks|ToolbarMenus|CommandIcons)$'
+            -R '^(GitFlow|GitFlowSequentialRecovery|FlowToolbar|FlowFinishOptions|GitFlowRemoteStart|DiscardSelection|SettingsDialog|DiffChecks|ToolbarMenus|CommandIcons|OperationErrors|LogErrorDialogs|BranchNaming|ClipboardActions|ConflictSolver|FilePresentation|CommitWorkflow|CommitGraphPicker|MergeTarget|CommitPublication|BranchTracking|InteractiveRebase|NativeHistoryRoutes|SubtreeWorkflow|SplitCheckpointGc|commitMessageTemplate)$'
 
       - name: Verify Main and History workspaces
         run: |
+          mkdir -p "$GIT_MANAGER_SCREENSHOT_DIR"
           if ! build/release/test/Workspace \
             fileFiltersKeepPresentationSeparateFromStaging historyMetadataFitsNarrowPanel \
             conflictResolutionIsAccessibleFromSideBySideDefault perspectivesKeepFilesGraphAndChangesVisible \
+            flowRecoveryUsesJournalWhileDetached flowSupportStartsFromSelectedTag \
+            flowDialogSelectsCurrentTopicBranch commitDialogUsesNativeStagedContentAndRetainsDraft \
+            largeComparisonPreservesRendererAndCancelsStaleResults forcedTrackedComparisonKeepsIndexAndWorkingSides \
             -o build/ci-workspace.txt,txt; then
             cat build/ci-workspace.txt
             exit 1
           fi
           cat build/ci-workspace.txt
+          build/release/test/SideBySideDiff actionCenteredInLongInsertion \
+            canonicalBlockActionsFollowSourceAndTarget centerCannotResizeAndSidesRemainEqual
 
       - name: Build and verify Ubuntu package
         run: |
@@ -93,6 +105,7 @@ jobs:
           cp build/release/Version.txt build/packages/Version.txt
 
       - name: Upload verified Ubuntu package
+        id: package-artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: git-manager-ubuntu-26.04-amd64-${{ github.sha }}
@@ -112,3 +125,47 @@ jobs:
             build/verification/ci/
           if-no-files-found: ignore
           retention-days: 14
+
+  release-contract:
+    name: Release validation and retry contracts
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Verify release contracts without network writes
+        run: node --test scripts/test-release.mjs
+
+  release:
+    name: Tag and publish the verified main commit
+    needs: [ubuntu, release-contract]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: git-manager-release
+      cancel-in-progress: false
+    steps:
+      - name: Checkout the successful commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Download the exact verified package artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.ubuntu.outputs.verified-package-artifact }}
+          path: release-artifact
+      - name: Create immutable tag and publish verified assets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/publish-release.mjs release-artifact

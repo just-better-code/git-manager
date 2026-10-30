@@ -160,6 +160,12 @@ test(NAME BranchTracking)
 test(NAME WorkingFileOperations)
 test(NAME CommitWorkflow)
 test(NAME WorkingTreeFiles)
+test(NAME OperationErrors)
+test(NAME LogErrorDialogs)
+test(NAME ClipboardActions)
+test(NAME ConflictSolver)
+test(NAME FilePresentation)
+test(NAME SplitCheckpointGc)
 test(NAME Languages)
 
 # Test case not compatible with Windows

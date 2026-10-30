@@ -141,6 +141,7 @@ public:
 
   struct Head { QString name; Id target; };
   Result heads(Callbacks *callbacks, QList<Head> &heads);
+  bool lastAdvertisedHeads(QStringList &qualifiedNames) const;
   QStringList fetchRefspecs() const;
   QStringList historyRefspecs() const;
   Result rememberFetchRefspecs(const QString &expectedUrl, const QStringList &expected,

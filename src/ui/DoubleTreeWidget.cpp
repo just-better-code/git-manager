@@ -9,6 +9,7 @@
 
 #include "ContextMenuButton.h"
 #include "DoubleTreeWidget.h"
+#include "ConflictSolverDialog.h"
 #include "BlameEditor.h"
 #include "DiffTreeModel.h"
 #include "FileContextMenu.h"
@@ -45,6 +46,15 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPointer>
+#include <QPlainTextEdit>
+#include <QFontDatabase>
+#include <QDateTime>
+#include <git2/blob.h>
+#include <git2/oid.h>
+#include <git2/repository.h>
+#ifdef Q_OS_LINUX
+#include <sys/stat.h>
+#endif
 #include <qnamespace.h>
 #include <qtreeview.h>
 
@@ -93,6 +103,27 @@ QByteArray patchSignature(const git::Patch &patch) {
 struct BlockPreparation {
   git::IndexEditorResult state;
   QByteArray signature;
+};
+
+QString fileStamp(const QString &path) {
+#ifdef Q_OS_LINUX
+  struct stat info;
+  if (::stat(QFile::encodeName(path).constData(), &info) != 0) return QStringLiteral("missing");
+  return QStringLiteral("%1:%2:%3:%4:%5:%6:%7")
+      .arg(info.st_dev).arg(info.st_ino).arg(info.st_size)
+      .arg(info.st_mtim.tv_sec).arg(info.st_mtim.tv_nsec)
+      .arg(info.st_ctim.tv_sec).arg(info.st_ctim.tv_nsec);
+#else
+  const QFileInfo info(path);
+  return QString::number(info.exists()) + ':' + QString::number(info.size()) + ':' +
+      QString::number(info.lastModified().toMSecsSinceEpoch()) + ':' +
+      QString::number(info.metadataChangeTime().toMSecsSinceEpoch());
+#endif
+}
+
+struct ForcedComparison {
+  git::Patch patch;
+  QString unified, error;
 };
 
 } // namespace
@@ -243,6 +274,9 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
   mDiffNotice->setObjectName("DiffNotice");
   mDiffNotice->setEnabled(false);
   mDiffNotice->setVisible(false);
+  mForceCompare = tools->addAction(tr("Force Compare"));
+  mForceCompare->setObjectName("ForceCompare");
+  mForceCompare->setVisible(false);
 
   auto updateDisplay = [this] {
     QSettings settings;
@@ -293,6 +327,27 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
     dialog->open();
   });
   mFileView->addWidget(mSideBySide);
+  mLimitedUnified = new QPlainTextEdit(mFileView);
+  mLimitedUnified->setObjectName("LimitedUnifiedComparison");
+  mLimitedUnified->setReadOnly(true);
+  mLimitedUnified->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+  mFileView->addWidget(mLimitedUnified);
+  connect(mDiffView, &DiffView::forceCompareRequested, this,
+      [this](const QString &path, bool staged) {
+    // Leave FileWidget's click handler before changing its owning selection.
+    QTimer::singleShot(0, this, [this, path, staged] {
+      auto tree = staged ? stagedFiles : unstagedFiles;
+      const auto matches = tree->model()->match(tree->model()->index(0, 0),
+          Qt::EditRole, path, 1, Qt::MatchFixedString | Qt::MatchRecursive);
+      if (matches.isEmpty()) return;
+      stagedFiles->deselectAll();
+      unstagedFiles->deselectAll();
+      tree->selectionModel()->setCurrentIndex(matches.first(),
+          QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+      loadEditorContent(selectedIndices());
+      if (mForceCompare->isVisible()) mForceCompare->trigger();
+    });
+  });
   mFileView->setCurrentIndex(mRequestedView);
   mFileView->show();
   auto fileViewLayout = new QVBoxLayout;
@@ -459,6 +514,22 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
   connect(unstagedFiles, &TreeView::collapseCountChanged, this,
           &DoubleTreeWidget::collapseCountChanged);
 
+  for (auto tree : {stagedFiles, unstagedFiles}) {
+    connect(tree, &QTreeView::doubleClicked, this, [this, tree, repo](const QModelIndex &index) {
+      if (!mDiffTreeModel->isWorkingTree()) return;
+      auto proxy = static_cast<TreeProxy *>(tree->model());
+      auto source = proxy->mapToSource(index.siblingAtColumn(0));
+      auto node = static_cast<Node *>(source.internalPointer());
+      if (!node || node->patchIndex() < 0 || !mDiff.patch(node->patchIndex()).isConflicted()) return;
+      auto dialog = new ConflictSolverDialog(repo, node->path(true), window());
+      dialog->setAttribute(Qt::WA_DeleteOnClose);
+      connect(dialog, &ConflictSolverDialog::resolved, this, [this] {
+        if (auto view = RepoView::parentView(this)) view->refresh();
+      });
+      dialog->open();
+    });
+  }
+
   connect(collapseButtonStagedFiles, &StatePushButton::clicked, this,
           &DoubleTreeWidget::toggleCollapseStagedFiles);
   connect(collapseButtonUnstagedFiles, &StatePushButton::clicked, this,
@@ -477,6 +548,11 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
 }
 
 DoubleTreeWidget::~DoubleTreeWidget() {
+  // The comparison toolbar is reparented into the workspace and may already
+  // have been destroyed. Cancel workers without touching its actions here.
+  ++mCompareGeneration;
+  if (mCompareCancelled) mCompareCancelled->store(true);
+  disconnect(mForceConnection);
   ++mBlockGeneration;
   for (auto child : findChildren<QObject *>())
     disconnect(child, nullptr, this, nullptr);
@@ -587,6 +663,7 @@ QString DoubleTreeWidget::selectedFile() const {
 }
 
 void DoubleTreeWidget::setLoading() {
+  cancelForcedComparison();
   resetBlockTransfer();
   ++mInventoryGeneration;
   mWorkdirPatch = git::Patch();
@@ -722,6 +799,7 @@ void DoubleTreeWidget::findPrevious() {
 }
 
 void DoubleTreeWidget::cancelBackgroundTasks() {
+  cancelForcedComparison();
   ++mInventoryGeneration;
   resetBlockTransfer();
   mEditor->cancelBlame();
@@ -908,7 +986,144 @@ void DoubleTreeWidget::transferBlock(int block) {
   }));
 }
 
+void DoubleTreeWidget::cancelForcedComparison() {
+  ++mCompareGeneration;
+  if (mCompareCancelled) mCompareCancelled->store(true);
+  mCompareCancelled.reset();
+  disconnect(mForceConnection);
+  if (mForceCompare) {
+    mForceCompare->setVisible(false);
+    mForceCompare->setText(tr("Force Compare"));
+  }
+}
+
+void DoubleTreeWidget::forceComparison(const git::Patch &native,
+                                      const git::Id &oldId,
+                                      const QString &name, bool working) {
+  const auto generation = mCompareGeneration;
+  if (mCompareCancelled) mCompareCancelled->store(true);
+  const auto cancelled = std::make_shared<std::atomic_bool>(false);
+  mCompareCancelled = cancelled;
+  const auto repo = RepoView::parentView(this)->repo();
+  const QString gitdir = repo.dir().path();
+  const QString path = repo.workdir().filePath(name);
+  const QString indexPath = repo.dir().filePath("index");
+  const QString indexStamp = fileStamp(indexPath), workStamp = fileStamp(path);
+  const auto head = repo.head().isValid() ? repo.head().target().id() : git::Id();
+  const bool ignore = mIgnoreWhitespace->isChecked();
+  const bool unified = mRequestedView == Diff;
+  mForceCompare->setText(tr("Cancel Comparison"));
+  disconnect(mForceConnection);
+  mForceConnection = connect(mForceCompare, &QAction::triggered, this, [this] {
+    // Invalidate the worker before recreating the bounded placeholder.
+    loadEditorContent(selectedIndices());
+  });
+  if (unified) mLimitedUnified->setPlainText(tr("Comparing %1…").arg(name));
+  else mSideBySide->setMessage(tr("Comparing %1…").arg(name));
+  auto watcher = new QFutureWatcher<ForcedComparison>(this);
+  connect(watcher, &QFutureWatcherBase::finished, this,
+      [this, watcher, generation, cancelled, indexPath, indexStamp, path, workStamp,
+       head, unified, working] {
+    const auto result = watcher->result();
+    watcher->deleteLater();
+    if (cancelled->load() || generation != mCompareGeneration) return;
+    const auto repo = RepoView::parentView(this)->repo();
+    const auto currentHead = repo.head().isValid() ? repo.head().target().id() : git::Id();
+    if (currentHead != head || fileStamp(indexPath) != indexStamp ||
+        (working && fileStamp(path) != workStamp)) {
+      loadEditorContent(selectedIndices());
+      return;
+    }
+    disconnect(mForceConnection);
+    mForceCompare->setVisible(false);
+    mCompareCancelled.reset();
+    mDiffNotice->setText(tr("Forced comparison — read-only"));
+    mDiffNotice->setVisible(true);
+    if (!result.error.isEmpty()) {
+      if (unified) mLimitedUnified->setPlainText(result.error);
+      else mSideBySide->setMessage(result.error);
+      MainWindow::showOperationError(this, tr("Compare file"), result.error, repo.workdir().path());
+    } else if (unified) {
+      mLimitedUnified->setPlainText(result.unified);
+    } else {
+      // A forced display never inherits canonical write snapshots from an
+      // earlier selection. Normal comparisons prepare those independently.
+      mSideBySide->setHighlightWords(mHighlightWords->isChecked());
+      mSideBySide->setContextLines(mContextLines);
+      mSideBySide->setPatch(result.patch);
+    }
+  });
+  watcher->setFuture(QtConcurrent::run([native, oldId, gitdir, path, ignore, unified, cancelled] {
+    ForcedComparison result;
+    QByteArray before, after;
+    // Open an isolated native handle: repository-backed GUI objects and their
+    // caches must not be used by the comparison worker.
+    git_repository *raw = nullptr;
+    if (!oldId.isNull()) {
+      git_blob *blob = nullptr;
+      git_oid oid;
+      git_oid_fromstr(&oid, oldId.toString().toLatin1().constData());
+      const int opened = git_repository_open(&raw, gitdir.toUtf8().constData());
+      if (opened < 0 || git_blob_lookup(&blob, raw, &oid) < 0) {
+        if (raw) git_repository_free(raw);
+        result.error = QObject::tr("Unable to read the original file for comparison.");
+        return result;
+      }
+      before = QByteArray(static_cast<const char *>(git_blob_rawcontent(blob)), git_blob_rawsize(blob));
+      git_blob_free(blob);
+      git_repository_free(raw);
+    }
+    if (cancelled->load()) return result;
+    if (native.isUntracked()) {
+      QFile file(path);
+      if (!file.open(QIODevice::ReadOnly)) { result.error = file.errorString(); return result; }
+      while (!file.atEnd() && !cancelled->load()) {
+        after += file.read(256 * 1024);
+        if (file.error() != QFileDevice::NoError) { result.error = file.errorString(); return result; }
+      }
+    } else {
+      // Reconstruct exactly the selected native HEAD/Index/Working postimage,
+      // including clean filters, instead of reading today's worktree for every
+      // comparison. This is the same canonical source used by forDisplay().
+      auto lines = before.split('\n');
+      for (int i = 0; i + 1 < lines.size(); ++i) lines[i].append('\n');
+      int position = 0;
+      for (int h = 0; h < native.count() && !cancelled->load(); ++h) {
+        const auto header = native.header_struct(h);
+        const int start = header->old_start - (header->old_lines ? 1 : 0);
+        while (position < start && position < lines.size()) after += lines[position++];
+        for (int l = 0; l < native.lineCount(h); ++l) {
+          const char kind = native.lineOrigin(h, l);
+          if (kind == ' ' || kind == '+') after += native.lineContent(h, l);
+          if (kind == ' ' || kind == '-') ++position;
+        }
+      }
+      while (position < lines.size() && !cancelled->load()) after += lines[position++];
+    }
+    if (cancelled->load()) return result;
+    result.patch = git::Patch::fromBuffers(before, after, native.name(git::Diff::OldFile),
+                                          native.name(), -1, ignore);
+    if (!result.patch.isValid()) result.error = QObject::tr("Unable to generate comparison.");
+    else if (result.patch.isBinary()) result.error = QObject::tr("Binary content detected. Use Unified/Image view to inspect this file.");
+    else if (unified) {
+      result.unified = QStringLiteral("--- %1\n+++ %2\n")
+          .arg(native.name(git::Diff::OldFile), native.name());
+      for (int h = 0; h < result.patch.count() && !cancelled->load(); ++h) {
+        result.unified += QString::fromUtf8(result.patch.header(h));
+        for (int l = 0; l < result.patch.lineCount(h); ++l) {
+          const char origin = result.patch.lineOrigin(h, l);
+          if (origin == ' ' || origin == '+' || origin == '-')
+            result.unified += QLatin1Char(origin);
+          result.unified += QString::fromUtf8(result.patch.lineContent(h, l));
+        }
+      }
+    }
+    return result;
+  }));
+}
+
 void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
+  cancelForcedComparison();
   resetBlockTransfer();
   mSideBySide->setRevertEnabled(false);
   mWorkdirPatch = git::Patch();
@@ -935,10 +1150,15 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
     if (paths.size() == 1) name = indexes.first().data(Qt::EditRole).toString();
   }
 
+  const auto selectedRepo = RepoView::parentView(this)->repo();
+  const auto selectionHead = selectedRepo.head().isValid()
+      ? selectedRepo.head().target().id() : git::Id();
+  const auto selectionIndex = fileStamp(selectedRepo.dir().filePath("index"));
+  const auto selectionWork = fileStamp(selectedRepo.workdir().filePath(name));
   git::Diff comparison = mDiff;
   bool workingComparison = false;
   bool indexComparison = false;
-  if (mRequestedView == 2 && mDiff.isValid() && mDiff.isStatusDiff() && paths.size() == 1) {
+  if (mRequestedView != Blame && mDiff.isValid() && mDiff.isStatusDiff() && paths.size() == 1) {
     auto repo = RepoView::parentView(this)->repo();
     bool staged = indexes.first().data(Qt::CheckStateRole).toInt() == Qt::Checked;
     auto head = repo.head().isValid() ? repo.head().target() : git::Commit();
@@ -953,9 +1173,43 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
       comparison = repo.diffIndexToWorkdir(git::Index(), nullptr, false, {name});
   }
   int patchIndex = comparison.isValid() ? comparison.indexOf(name) : -1;
-  auto patch = mRequestedView == 2 && patchIndex >= 0 ? comparison.patch(patchIndex) : git::Patch();
+  auto patch = mRequestedView != Blame && patchIndex >= 0 ? comparison.patch(patchIndex) : git::Patch();
   int actualView = mRequestedView;
   QString notice, error;
+  const auto stats = patch.isValid() ? patch.lineStats() : git::Patch::LineStats{0, 0};
+  const auto size = patch.isValid() && patch.isUntracked()
+      ? QFileInfo(RepoView::parentView(this)->repo().workdir().filePath(name)).size() : 0;
+  const bool limited = patch.isValid() && !patch.isBinary() && !patch.isConflicted() &&
+      paths.size() == 1 && ((patch.isUntracked() && size > 1024 * 1024) ||
+                          (!patch.isUntracked() && qint64(stats.additions) + stats.deletions > 10000));
+  if (limited) {
+    const QString sides = workingComparison ? tr("Index vs. Working Tree")
+        : indexComparison ? tr("HEAD vs. Index")
+        : mDiff.isStatusDiff() ? tr("HEAD vs. Working Tree") : tr("Selected revisions");
+    const QString reason = patch.isUntracked()
+        ? tr("File length: %L1 bytes. The automatic comparison limit is 1 MiB.").arg(size)
+        : tr("%L1 changed lines. The automatic comparison limit is 10,000 lines.")
+              .arg(qint64(stats.additions) + stats.deletions);
+    const QString message = tr("%1 — %2\n\n%3\nChoose Force Compare to load this file. The forced comparison is read-only.")
+        .arg(name, sides, reason);
+    if (actualView == 2) mSideBySide->setMessage(message);
+    else { mLimitedUnified->setPlainText(message); mFileView->setCurrentWidget(mLimitedUnified); }
+    mForceCompare->setVisible(true);
+    const auto oldId = comparison.id(patchIndex, git::Diff::OldFile);
+    const bool readsWorking = workingComparison || patch.isUntracked() ||
+        (mDiff.isStatusDiff() && mComparison == 3);
+    mForceConnection = connect(mForceCompare, &QAction::triggered, this,
+        [this, patch, oldId, name, readsWorking, selectionHead, selectionIndex, selectionWork] {
+      const auto repo = RepoView::parentView(this)->repo();
+      const auto head = repo.head().isValid() ? repo.head().target().id() : git::Id();
+      if (head != selectionHead || fileStamp(repo.dir().filePath("index")) != selectionIndex ||
+          (readsWorking && fileStamp(repo.workdir().filePath(name)) != selectionWork)) {
+        loadEditorContent(selectedIndices());
+        return;
+      }
+      forceComparison(patch, oldId, name, readsWorking);
+    });
+  }
   if (mRequestedView == 2) {
     auto selectedNode = indexes.isEmpty() ? nullptr : indexes.first().data(Qt::UserRole).value<Node *>();
     if (paths.size() > 1 || (selectedNode && selectedNode->hasChildren())) {
@@ -965,14 +1219,11 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
       auto repo = RepoView::parentView(this)->repo();
       if (patch.isConflicted()) {
         actualView = Diff;
-        notice = tr("Conflict resolution — Unified view");
+        notice = tr("Conflict — double-click the file to open Conflict Solver");
       } else if (repo.lookupSubmodule(name).isValid()) {
         actualView = Diff;
         notice = tr("Submodule changes — Unified view");
-      } else if (patch.isUntracked() && QFileInfo(repo.workdir().filePath(name)).size() > 1024 * 1024) {
-        actualView = Diff;
-        notice = tr("Large untracked file — Unified view");
-      } else {
+      } else if (!limited) {
         patch = patch.forDisplay(-1,
                                   mIgnoreWhitespace->isChecked(), &error);
         if (patch.isValid() && patch.isBinary()) {
@@ -982,7 +1233,7 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
       }
     }
   }
-  if (actualView == 2) {
+  if (actualView == 2 && !limited) {
     const bool allowWrites = RepoView::parentView(this)->workspaceLayout() == RepoView::WorkingTreeLayout;
     mSideBySide->setHighlightWords(mHighlightWords->isChecked());
     mSideBySide->setContextLines(mContextLines);
@@ -1006,9 +1257,15 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
     }
     if (!patch.isValid() && paths.size() == 1 && !name.isEmpty() && error.isEmpty())
       mSideBySide->setMessage(tr("%1 — No changes in the selected comparison").arg(name));
-    if (!error.isEmpty()) mSideBySide->setMessage(tr("Unable to compare %1: %2").arg(name, error));
+    if (!error.isEmpty()) {
+      const auto reason = tr("Unable to compare %1: %2").arg(name, error);
+      mSideBySide->setMessage(reason);
+      MainWindow::showOperationError(this, tr("Compare file"), reason,
+          RepoView::parentView(this)->repo().workdir().path());
+    }
   }
-  mFileView->setCurrentIndex(actualView);
+  if (limited && actualView == Diff) mFileView->setCurrentWidget(mLimitedUnified);
+  else mFileView->setCurrentIndex(actualView);
   mViewActions.value(actualView)->setChecked(true);
   mDiffContext->setEnabled(actualView == 2);
   mIgnoreWhitespace->setEnabled(actualView == 2);
@@ -1019,8 +1276,8 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
   mDiffTitle->setText(name.isEmpty() ? tr("Changes") : QFileInfo(name).fileName());
   mDiffTitle->setToolTip(name + (notice.isEmpty() ? QString() : " — " + notice));
 
-  mDiffView->enable(actualView == Diff);
-  if (actualView == Diff) mDiffView->updateFiles();
+  mDiffView->enable(actualView == Diff && !limited);
+  if (actualView == Diff && !limited) mDiffView->updateFiles();
 }
 
 void DoubleTreeWidget::navigateChange(bool previous) {
@@ -1132,12 +1389,14 @@ void DoubleTreeWidget::refreshFileFilters(bool rememberSelection) {
   mInventoryNotice->show();
   const QString workdir = RepoView::parentView(this)->repo().workdir().path();
   auto watcher = new QFutureWatcher<git::WorkingTreeInventory>(this);
-  connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation] {
+  connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, workdir] {
     const auto result = watcher->result();
     watcher->deleteLater();
     if (generation != mInventoryGeneration) return;
     mInventoryNotice->setText(result.error);
     mInventoryNotice->setVisible(!result.error.isEmpty());
+    if (!result.error.isEmpty())
+      MainWindow::showOperationError(this, tr("Read working files"), result.error, workdir);
     mIgnoreSelectionChange = true;
     mDiffTreeModel->setInventory(result.files);
     mIgnoreSelectionChange = false;

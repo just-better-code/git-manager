@@ -14,6 +14,7 @@
 #include "log/LogEntry.h"
 #include "log/LogView.h"
 #include "ui/ExpandButton.h"
+#include "ui/MainWindow.h"
 #include "ui/RemoteCallbacks.h"
 #include <QApplication>
 #include <QCheckBox>
@@ -252,6 +253,12 @@ public:
 
     mLogRoot = new LogEntry(this);
     mLogView = new LogView(mLogRoot, this);
+    const QPointer<LogView> output = mLogView;
+    MainWindow::observeOperationLog(mLogRoot, QString(), window(), [output] {
+      if (!output) return;
+      output->window()->show(); output->window()->raise(); output->window()->activateWindow();
+      output->setFocus(Qt::ShortcutFocusReason);
+    });
     connect(mLogView, &LogView::operationCanceled, this, &ClonePage::cancel);
 
     QVBoxLayout *layout = new QVBoxLayout(this);
@@ -264,11 +271,17 @@ public:
     return mSucceeded;
   }
 
+  void reportFailure(const QString &action, const QString &path, const QString &detail) {
+    mLogRoot->setProperty("repositoryPath", path);
+    error(mLogRoot->addEntry(path, action), action, path, detail);
+  }
+
   void initializePage() override {
     mSucceeded = false;
     QString url = field("url").toString().trimmed();
     QString name = field("name").toString().trimmed();
     QString path = QDir(field("path").toString().trimmed()).filePath(name);
+    mLogRoot->setProperty("repositoryPath", path);
     bool bare = field("bare").toBool();
     int depth = field("shallow").toBool() ? field("depth").toInt() : 0;
     LogEntry *entry = mLogRoot->addEntry(url, tr("Clone"));
@@ -280,7 +293,7 @@ public:
 
               git::Result result = mWatcher->result();
               if (mCallbacks->isCanceled()) {
-                error(entry, tr("clone"), path, tr("Clone canceled."));
+                entry->addEntry(LogEntry::Entry, tr("Clone canceled."));
               } else if (!result) {
                 error(entry, tr("clone"), path, result.errorString());
               } else {
@@ -316,9 +329,8 @@ private:
   }
 
   void error(LogEntry *entry, const QString &action, const QString &name,
-             const QString &defaultError) {
+             const QString &detail) {
     QString text = tr("Failed to %1 into '%2' - %3");
-    QString detail = git::Repository::lastError(defaultError);
     entry->addEntry(LogEntry::Error, text.arg(action, name, detail));
   }
 
@@ -364,9 +376,12 @@ void CloneDialog::accept() {
       (mKind == Init && git::Repository::init(path, bare).isValid())) {
     QSettings().setValue(kPathKey, field("path"));
     QDialog::accept();
+    return;
   }
 
-  // FIXME: Report error.
+  if (auto progress = findChild<ClonePage *>())
+    progress->reportFailure(mKind == Init ? tr("initialize repository") : tr("open cloned repository"),
+        path, git::Repository::lastError(tr("The repository could not be opened.")));
 }
 
 QString CloneDialog::path() const {

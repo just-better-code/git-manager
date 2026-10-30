@@ -9,14 +9,20 @@
 #include "ui/GitFlowDialog.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
+#include "ui/ReferenceView.h"
 #include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QFile>
 #include <QLineEdit>
+#include <QLabel>
+#include <QMenu>
+#include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QTimer>
 
 class TestBranchNaming : public QObject {
   Q_OBJECT
@@ -197,14 +203,101 @@ private slots:
     screenshot(dialog, "normalized-flow-start.png");
     run->click();
     QTRY_COMPARE_WITH_TIMEOUT(git(fixture.root, {"branch", "--show-current"}), (configuredPrefix + "demo_topic").toUtf8(), 30000);
-    QTRY_VERIFY_WITH_TIMEOUT(run->isEnabled(), 30000);
-    operation->setCurrentIndex(operation->findData("finish"));
-    name->setEditText(" existing ref ");
-    QCOMPARE(name->currentText(), QString(" existing ref "));
-    QCOMPARE(prefix->text(), configuredPrefix);
+    QTRY_VERIFY_WITH_TIMEOUT(dialog.isNull(), 30000);
+    dialog = new GitFlowDialog(view);
+    dialog->selectOperation("feature", "finish");
+    dialog->show();
+    auto existingName = dialog->findChild<QComboBox *>("FlowBranchName"); QVERIFY(existingName);
+    existingName->setEditText(" existing ref ");
+    QCOMPARE(existingName->currentText(), QString(" existing ref "));
+    QCOMPARE(dialog->findChild<QLineEdit *>("FlowFeaturePrefix")->text(), configuredPrefix);
     dialog->close();
     window->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void renameCurrentPreservesTrackingAndStaging() {
+    Fixture f;
+    configure(false);
+    git(f.root, {"branch", "upstream"});
+    git(f.root, {"branch", "--set-upstream-to=upstream", "main"});
+    QFile file(QDir(f.root).filePath("draft.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly)); file.write("draft\n"); file.close();
+    git(f.root, {"add", "draft.txt"});
+    const auto tree = git(f.root, {"write-tree"});
+    const auto head = git(f.root, {"rev-parse", "HEAD"});
+    QPointer<RenameBranchDialog> dialog = new RenameBranchDialog(f.repo, f.repo->head());
+    dialog->show(); QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    dialog->findChild<QLineEdit *>("RenameBranchName")->setText("feature/renamed-current");
+    QTest::mouseClick(dialog->findChild<QPushButton *>("RenameBranch"), Qt::LeftButton);
+    QTRY_VERIFY(dialog.isNull() || !dialog->isVisible());
+    QCOMPARE(git(f.root, {"branch", "--show-current"}), QByteArray("feature/renamed-current"));
+    QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head);
+    QCOMPARE(git(f.root, {"write-tree"}), tree);
+    QCOMPARE(git(f.root, {"rev-parse", "--symbolic-full-name", "@{upstream}"}), QByteArray("refs/heads/upstream"));
+    QVERIFY(!f.repo->lookupBranch("main", GIT_BRANCH_LOCAL).isValid());
+  }
+  void renameFailureRemainsVisible() {
+    Fixture f; configure(false);
+    QPointer<RenameBranchDialog> dialog = new RenameBranchDialog(f.repo, f.repo->head());
+    dialog->show(); QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    dialog->findChild<QLineEdit *>("RenameBranchName")->setText("renamed");
+    QFile lock(f.repo->dir().filePath("refs/heads/main.lock"));
+    QVERIFY(lock.open(QIODevice::WriteOnly)); lock.close();
+    QTest::mouseClick(dialog->findChild<QPushButton *>("RenameBranch"), Qt::LeftButton);
+    QVERIFY(dialog && dialog->isVisible());
+    auto error = dialog->findChild<QLabel *>("RenameBranchError");
+    QVERIFY(error && error->isVisible() && !error->text().isEmpty());
+    QTRY_VERIFY(dialog->findChild<QMessageBox *>("GitOperationErrorDialog"));
+    auto failure = dialog->findChild<QMessageBox *>("GitOperationErrorDialog");
+    QVERIFY(failure->isVisible());
+    QVERIFY(failure->informativeText().contains(error->text()));
+    QVERIFY(failure->detailedText().contains(f.root));
+    failure->accept();
+    QCOMPARE(git(f.root, {"branch", "--show-current"}), QByteArray("main"));
+    QVERIFY(!f.repo->lookupBranch("renamed", GIT_BRANCH_LOCAL).isValid());
+    QVERIFY(lock.remove());
+    QTest::mouseClick(dialog->findChild<QPushButton *>("RenameBranch"), Qt::LeftButton);
+    QTRY_VERIFY(dialog.isNull() || !dialog->isVisible());
+    QCOMPARE(git(f.root, {"branch", "--show-current"}), QByteArray("renamed"));
+  }
+  void currentBranchContextMenuOpensRename() {
+    Fixture f;
+    QPointer<MainWindow> window = new MainWindow(f.repo);
+    window->show(); QVERIFY(QTest::qWaitForWindowExposed(window));
+    Test::refresh(window->currentView(), false);
+    ReferenceView *refs = nullptr;
+    for (auto candidate : window->findChildren<ReferenceView *>())
+      if (!candidate->isPopup() && candidate->isVisible()) { refs = candidate; break; }
+    QVERIFY(refs);
+    const auto findHead = [&](const auto &self, const QModelIndex &parent) -> QModelIndex {
+      for (int row = 0; row < refs->model()->rowCount(parent); ++row) {
+        const auto index = refs->model()->index(row, 0, parent);
+        const auto ref = index.data(Qt::UserRole).value<git::Reference>();
+        if (ref.isValid() && ref.isLocalBranch() && ref.isHead()) return index;
+        const auto child = self(self, index); if (child.isValid()) return child;
+      }
+      return {};
+    };
+    QTRY_VERIFY(findHead(findHead, {}).isValid());
+    const auto index = findHead(findHead, {});
+    refs->expandAll(); refs->scrollTo(index);
+    bool enabled = false;
+    QTimer::singleShot(0, [&] {
+      auto menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+      if (!menu) return;
+      for (auto action : menu->actions()) if (action->objectName() == "branch.rename") {
+        enabled = action->isEnabled(); action->trigger(); break;
+      }
+      menu->close();
+    });
+    const auto point = refs->visualRect(index).center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, point, refs->viewport()->mapToGlobal(point));
+    QApplication::sendEvent(refs->viewport(), &event);
+    QVERIFY(enabled);
+    auto dialog = window->currentView()->findChild<RenameBranchDialog *>();
+    QVERIFY(dialog && dialog->isVisible());
+    QCOMPARE(dialog->name(), QString("main"));
+    delete window;
   }
 };
 TEST_MAIN(TestBranchNaming)

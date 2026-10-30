@@ -35,6 +35,7 @@ private:
   operator git_annotated_commit *() const;
 
   git_repository *repo;
+  QSharedPointer<Repository> mOwner;
   QSharedPointer<git_annotated_commit> d;
 
   friend class Commit;

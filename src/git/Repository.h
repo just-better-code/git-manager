@@ -302,6 +302,7 @@ private:
 
   static QMap<git_repository *, QWeakPointer<Data>> registry;
 
+  friend class AnnotatedCommit;
   friend class Branch;
   friend class Commit;
   friend class Config;

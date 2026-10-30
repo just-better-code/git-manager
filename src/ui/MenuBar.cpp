@@ -16,6 +16,7 @@
 #include "HotkeyManager.h"
 #include "MainWindow.h"
 #include "RepoView.h"
+#include "ReferenceView.h"
 #include "RemoteActions.h"
 #include "GitFlowDialog.h"
 #include "Icons.h"
@@ -57,6 +58,17 @@
 #include <QTextEdit>
 
 namespace {
+
+QString selectedObjectText(QWidget *widget) {
+  if (auto refs = qobject_cast<ReferenceView *>(widget)) {
+    const auto ref = refs->currentReference();
+    if (ref.isValid() && (ref.isLocalBranch() || ref.isRemoteBranch())) return ref.name();
+  } else if (auto commits = qobject_cast<CommitList *>(widget)) {
+    const auto commit = commits->currentIndex().data(CommitList::CommitRole).value<git::Commit>();
+    if (commit.isValid()) return commit.id().toString();
+  }
+  return {};
+}
 
 void openCloneDialog(CloneDialog::Kind kind) {
   CloneDialog *dialog = new CloneDialog(kind);
@@ -401,6 +413,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   });
 
   mCopy = edit->addAction(tr("Copy"));
+  mCopy->setObjectName("command.copy");
   copyHotkey.use(mCopy);
   connect(mCopy, &QAction::triggered, [] {
     QWidget *widget = QApplication::focusWidget();
@@ -412,6 +425,9 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
       editor->copy();
     } else if (LogView *logView = qobject_cast<LogView *>(widget)) {
       logView->copy();
+    } else {
+      const auto text = selectedObjectText(widget);
+      if (!text.isEmpty()) QApplication::clipboard()->setText(text);
     }
   });
 
@@ -601,6 +617,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   connect(mCommit, &QAction::triggered, [this] { view()->commit(); });
 
   mAmendCommit = repository->addAction(Icons::get("command-amend"), tr("Amend Commit"));
+  mAmendCommit->setObjectName("command.amend");
   amendCommitHotkey.use(mAmendCommit);
   connect(mAmendCommit, &QAction::triggered, [this] { view()->amendCommit(); });
 
@@ -1293,6 +1310,8 @@ void MenuBar::updateCutCopyPaste() {
   } else if (LogView *logView = qobject_cast<LogView *>(widget)) {
     (void)logView; // unused
     mCopy->setEnabled(true);
+  } else {
+    mCopy->setEnabled(!selectedObjectText(widget).isEmpty());
   }
 }
 

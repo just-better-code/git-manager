@@ -6,6 +6,10 @@
 #include <QLineEdit>
 #include <QTextEdit>
 #include <QListWidget>
+#include <QComboBox>
+#include <QMenu>
+#include <QSettings>
+#include <QScopeGuard>
 
 class TestCommitMessageTemplate : public QObject {
   Q_OBJECT
@@ -16,7 +20,57 @@ private slots:
   void testMoveDown();
   void testRemove();
   void testRemoveNoItemAvailable();
+  void testExamplesAreExplicitAndPreserveOwnTemplates();
+  void testExampleEditorRequiresAddAndKeepsExistingName();
 };
+
+void TestCommitMessageTemplate::testExamplesAreExplicitAndPreserveOwnTemplates() {
+  QSettings settings; settings.beginGroup("templates");
+  QMap<QString, QVariant> saved;
+  for (const auto &key : settings.allKeys()) saved[key] = settings.value(key);
+  const auto restore = qScopeGuard([saved] {
+    QSettings settings; settings.beginGroup("templates"); settings.remove("");
+    for (auto it = saved.cbegin(); it != saved.cend(); ++it) settings.setValue(it.key(), it.value());
+  });
+  settings.remove(""); settings.setValue("Own template", "Own %|subject\\nBody"); settings.endGroup();
+  TemplateButton button;
+  int applied = 0; QString value;
+  connect(&button, &TemplateButton::templateChanged, this, [&](QString &text) { ++applied; value = text; });
+  QCOMPARE(applied, 0);
+  QCOMPARE(button.templates().size(), 1);
+  QCOMPARE(button.templates().first().name, QString("Own template"));
+  QCOMPARE(button.templates().first().value, QString("Own %|subject\nBody"));
+  auto examples = static_cast<QToolButton *>(&button)->menu()->findChild<QMenu *>("CommitTemplateExamples"); QVERIFY(examples);
+  const auto presets = TemplateButton::standardTemplates();
+  QVERIFY(presets.first().value.isEmpty()); QVERIFY(presets.size() >= 7);
+  examples->findChild<QAction *>("CommitTemplateExample0")->trigger();
+  QCOMPARE(applied, 1); QVERIFY(value.isEmpty());
+  examples->findChild<QAction *>("CommitTemplateExample2")->trigger();
+  QCOMPARE(applied, 2); QCOMPARE(value, presets[2].value); QVERIFY(value.startsWith("feat: %|"));
+  QCOMPARE(button.templates().size(), 1);
+  QCOMPARE(QSettings().value("templates/Own template").toString(), QString("Own %|subject\\nBody"));
+}
+
+void TestCommitMessageTemplate::testExampleEditorRequiresAddAndKeepsExistingName() {
+  const auto example = TemplateButton::standardTemplates()[2];
+  QList<TemplateButton::Template> templates{{example.name, "Own content"}};
+  {
+    TemplateDialog dialog(templates);
+    auto picker = dialog.findChild<QComboBox *>("CommitTemplateExamplePicker"); QVERIFY(picker);
+    picker->setCurrentIndex(3);
+    QCOMPARE(dialog.mTemplate->toPlainText(), example.value);
+    QVERIFY(dialog.mName->text() != example.name);
+    QCOMPARE(dialog.mNew.size(), 1); QCOMPARE(templates.first().value, QString("Own content"));
+    dialog.addTemplate();
+    QCOMPARE(dialog.mNew.size(), 2); QCOMPARE(dialog.mNew.first().value, QString("Own content"));
+    dialog.reject();
+  }
+  QCOMPARE(templates.size(), 1); QCOMPARE(templates.first().value, QString("Own content"));
+  TemplateDialog dialog(templates);
+  dialog.findChild<QComboBox *>("CommitTemplateExamplePicker")->setCurrentIndex(3);
+  dialog.addTemplate(); dialog.applyTemplates();
+  QCOMPARE(templates.size(), 2); QCOMPARE(templates[1].value, example.value);
+}
 
 void TestCommitMessageTemplate::testImportExport() {
   QList<TemplateButton::Template> templates;

@@ -18,7 +18,7 @@ class CommitGraphPicker : public QWidget {
 public:
   explicit CommitGraphPicker(const git::Repository &repo, QWidget *parent = nullptr);
   ~CommitGraphPicker() override;
-  git::Commit target() const { return mTarget; }
+  git::Commit target() const;
   git::Reference reference() const { return mReference; }
   void setCommit(const git::Commit &commit);
   void setReference(const git::Reference &reference);

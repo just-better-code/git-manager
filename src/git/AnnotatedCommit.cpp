@@ -19,7 +19,8 @@ AnnotatedCommit::AnnotatedCommit() {}
 
 AnnotatedCommit::AnnotatedCommit(git_annotated_commit *commit,
                                  git_repository *repo)
-    : repo(repo), d(commit, git_annotated_commit_free) {}
+    : repo(repo), mOwner(repo ? new Repository(repo) : nullptr),
+      d(commit, git_annotated_commit_free) {}
 
 AnnotatedCommit::operator git_annotated_commit *() const { return d.data(); }
 

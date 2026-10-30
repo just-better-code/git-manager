@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "RemoteHistoryDialog.h"
+#include "MainWindow.h"
 #include "RepoView.h"
 #include <QCheckBox>
 #include <QComboBox>
@@ -99,6 +100,10 @@ void RemoteHistoryDialog::loadHeads() {
     self->mLoading = false;
     if (!result) {
       self->mStatus->setText(result.errorString(tr("Could not read remote branches. Try again after the current operation finishes.")));
+      // Asynchronous failures already have an Error log entry, presented by
+      // the common handler. The busy/unavailable preflight has no log entry.
+      if (result.error() == GIT_ELOCKED)
+        MainWindow::showOperationError(self, tr("Read Remote Branches"), self->mStatus->text(), self->mRepo.workdir().path());
       self->updateControls();
       return;
     }

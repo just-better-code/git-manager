@@ -225,18 +225,11 @@ if(APPLE
 endif()
 
 if(UNIX AND NOT APPLE)
-  foreach(icon 16 32 64 128 256 512)
-    install(
-      FILES ${RSRC_DIR}/linux/icons/git-manager-${icon}.png
-      DESTINATION share/icons/hicolor/${icon}x${icon}/apps
-      COMPONENT ${GITTYUP_NAME}
-      RENAME ${GITTYUP_IDENTIFIER}.png)
-  endforeach()
   install(
-    FILES ${RSRC_DIR}/linux/git-manager.svg
-    DESTINATION share/icons/hicolor/scalable/apps
+    FILES ${RSRC_DIR}/git-manager.png
+    DESTINATION share/icons/hicolor/512x512/apps
     COMPONENT ${GITTYUP_NAME}
-    RENAME ${GITTYUP_IDENTIFIER}.svg)
+    RENAME ${GITTYUP_IDENTIFIER}.app.png)
 endif()
 
 # Sign bundle on macOS.

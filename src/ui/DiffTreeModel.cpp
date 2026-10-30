@@ -9,6 +9,7 @@
 
 #include <array>
 #include "DiffTreeModel.h"
+#include "FileState.h"
 #include "conf/Settings.h"
 #include "git/Blob.h"
 #include "git/Diff.h"
@@ -272,6 +273,8 @@ QVariant DiffTreeModel::data(const QModelIndex &index, int role) const {
 
     case Qt::ToolTipRole: {
       QString text = node->path();
+      const auto state = fileStateText(index);
+      if (!state.isEmpty()) text += '\n' + state;
       if (data(index, AssumeUnchangedRole).toBool()) text += tr("\nAssume unchanged");
       if (data(index, SkipWorktreeRole).toBool()) text += tr("\nSkip worktree");
       if (data(index, CategoryRole).toInt() == Ignored) text += tr("\nIgnored (read only)");
@@ -477,7 +480,7 @@ QVariant DiffTreeModel::getDisplayRole(const QModelIndex &index) const {
       case 1:
         return fileInfo.path();
       default:
-        return ""; // State
+        return fileStateText(index);
     }
   }
   return node->name();

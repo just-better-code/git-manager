@@ -13,6 +13,7 @@
 #include "git/Repository.h"
 #include <QMainWindow>
 #include <QPointer>
+#include <functional>
 
 class RepoView;
 class TabWidget;
@@ -21,6 +22,8 @@ class MenuBar;
 class QStackedWidget;
 class QSplitter;
 class QLabel;
+class LogEntry;
+class QMessageBox;
 
 namespace git {
 class Submodule;
@@ -45,6 +48,12 @@ public:
   void showOutputWindow();
   void attachOutput();
   void focusOutput();
+  void observeOperationLog(LogEntry *root, const git::Repository &repo,
+                           QWidget *owner);
+  static void observeOperationLog(LogEntry *root, const QString &repository,
+                                  QWidget *presenter, std::function<void()> showOutput);
+  static void showOperationError(QWidget *presenter, const QString &operation,
+                                 const QString &reason, const QString &repository = {});
   bool isOutputDetached() const;
   void setPanelMaximized(bool maximized);
   bool isPanelMaximized() const { return !mMaximizedPanel.isNull(); }

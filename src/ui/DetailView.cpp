@@ -53,6 +53,7 @@
 #include <QVBoxLayout>
 #include <QWindow>
 #include <QtConcurrent>
+#include <functional>
 
 namespace {
 
@@ -100,6 +101,25 @@ protected:
     QSize size = QTextEdit::viewportSizeHint();
     int height = document()->documentLayout()->documentSize().height();
     return QSize(size.width(), qMin(height, 5 * fontMetrics().lineSpacing()));
+  }
+};
+
+class CommitFilesProxy : public TreeProxy {
+public:
+  CommitFilesProxy(QAbstractItemModel *model, QObject *parent) : TreeProxy(false, model, parent) {}
+  QStringList paths;
+  std::function<void()> staged;
+  void setPaths(const QStringList &value) { paths = value; invalidate(); }
+  bool setData(const QModelIndex &index, const QVariant &value, int role) override {
+    const auto result = TreeProxy::setData(index, value, role, false);
+    if (result && role == Qt::CheckStateRole && staged) staged();
+    return result;
+  }
+protected:
+  bool filterAcceptsRow(int row, const QModelIndex &parent) const override {
+    const auto index = sourceModel()->index(row, 0, parent);
+    return !sourceModel()->hasChildren(index) &&
+        (paths.isEmpty() || paths.contains(index.data(Qt::EditRole).toString()));
   }
 };
 
@@ -459,14 +479,14 @@ DetailView::DetailView(const git::Repository &repo, QWidget *parent)
   mCommitFiles = new DiffTreeModel(repo, mCommitDialog);
   mCommitFiles->enableListView(true);
   auto files = new TreeView(mCommitDialog, "CommitFiles");
-  auto proxy = new TreeProxy(false, mCommitFiles, files);
+  auto proxy = new CommitFilesProxy(mCommitFiles, files);
   proxy->setRecursiveFilteringEnabled(true);
   proxy->enableFilter(false);
   files->setModel(proxy);
   files->updateView();
   files->setRootIsDecorated(false);
   files->setSelectionBehavior(QAbstractItemView::SelectRows);
-  files->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+  files->header()->setSectionResizeMode(QHeaderView::Interactive);
   files->header()->setStretchLastSection(true);
   dialogLayout->addWidget(files, 2);
   mAuthorLabel = new QLabel(mCommitDialog);
@@ -475,6 +495,7 @@ DetailView::DetailView(const git::Repository &repo, QWidget *parent)
   updateAuthor();
   dialogLayout->addWidget(mAuthorLabel);
   mCommitEditor = new CommitEditor(repo, mCommitDialog);
+  proxy->staged = [this] { mCommitEditor->refreshCommitReview(); };
   connect(mCommitEditor, &CommitEditor::amendChanged, this, &DetailView::updateAuthor);
   dialogLayout->addWidget(mCommitEditor, 1);
   connect(RepoView::parentView(this), &RepoView::commitCreated, this, [this] {
@@ -502,6 +523,14 @@ void DetailView::focusCommitEditor() {
 void DetailView::commit(bool force) {
   Q_UNUSED(force)
   focusCommitEditor();
+}
+
+void DetailView::beginAmend() { mCommitEditor->beginAmend(); updateCommitDialog(); }
+
+bool DetailView::beginSelectedCommit(const QStringList &paths) {
+  if (!mCommitEditor->beginSelectedCommit(paths)) return false;
+  updateCommitDialog();
+  return true;
 }
 
 bool DetailView::isCommitEnabled() const {
@@ -577,9 +606,17 @@ void DetailView::updateCommitDialog() {
   // The composer always edits the index, including when a clean repository
   // has no Working Tree row and the graph remains on a historical commit.
   const auto status = RepoView::parentView(this)->workingTreeDiff();
+  // The status worker owns a separate Index wrapper. Native selected staging
+  // must refresh that exact wrapper before rendering its cached stage states.
+  if (status.isValid() && status.index().isValid() && !status.index().reload()) {
+    mCommitEditor->setDiff(git::Diff());
+    mCommitFiles->setDiff(git::Diff());
+    return;
+  }
   mCommitEditor->setDiff(status);
   mCommitFiles->setDiff(status);
   if (auto files = mCommitDialog->findChild<TreeView *>("CommitFiles")) {
+    static_cast<CommitFilesProxy *>(files->model())->setPaths(mCommitEditor->commitPaths());
     files->updateView();
     files->expandAll();
   }

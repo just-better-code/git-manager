@@ -63,6 +63,8 @@ public:
   // commit
   void commit(bool force = false);
   void focusCommitEditor();
+  void beginAmend();
+  bool beginSelectedCommit(const QStringList &paths);
   void updateCommitDialog();
   bool isCommitEnabled() const;
   bool isRebaseContinueVisible() const;

@@ -14,6 +14,7 @@ public:
   };
   static const QString cursorPositionString;
   static const QString filesPosition;
+  static QList<Template> standardTemplates();
 
   TemplateButton(QWidget *parent = nullptr);
   QMenu *menu() const;

@@ -57,6 +57,70 @@ private slots:
     QVERIFY(git::GitFlow::operationArguments("support", "start", "1.x", options).isEmpty());
   }
   void explicitFetchMergeAndRemoteCleanup_data() { featureRoundTrip_data(); }
+  void fetchedFeatureConflictResumesParentAfterReopen_data() {
+    QTest::addColumn<bool>("abort");
+    QTest::newRow("continue") << false; QTest::newRow("abort") << true;
+  }
+  void fetchedRebaseRefusesPublishedRewriteBeforeLocalRefChanges() {
+    if (git::GitFlow::version().isEmpty()) QSKIP("Run scripts/setup-git-flow.sh first");
+    QTemporaryDir local, remote, peer; init(local.path());
+    git(remote.path(), {"init", "--bare", "-b", "main"}); git(local.path(), {"remote", "add", "team", remote.path()});
+    git::GitFlow flow(local.path()); QVERIFY(run(flow, git::GitFlow::initializeArguments(true, "main", "main", {}), "team"));
+    git(local.path(), {"push", "team", "--all"});
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "start", "published", {})));
+    write(local.path(), "feature.txt", "published\n"); git(local.path(), {"add", "."}); git(local.path(), {"commit", "-m", "Published feature"});
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "publish", "published", {})));
+    git(peer.path(), {"clone", remote.path(), "."});
+    write(peer.path(), "parent.txt", "remote parent\n"); git(peer.path(), {"add", "."});
+    git(peer.path(), {"-c", "user.name=Remote", "-c", "user.email=remote@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "Parent"}); git(peer.path(), {"push"});
+    const auto refs = git(local.path(), {"for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"});
+    const auto index = git(local.path(), {"ls-files", "--stage"});
+    git::GitFlow::Options options; options.updateFetch = git::GitFlow::Options::Enabled; options.updateStrategy = git::GitFlow::Options::RebaseStrategy;
+    QString output; connect(&flow, &git::GitFlow::output, &flow, [&output](const QString &text) { output += text; });
+    QVERIFY(!run(flow, git::GitFlow::operationArguments("feature", "update", "published", options)));
+    QVERIFY(output.contains("Select 'Merge the parent branch'"));
+    QCOMPARE(git(local.path(), {"for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"}), refs);
+    QCOMPARE(git(local.path(), {"ls-files", "--stage"}), index);
+    QCOMPARE(git(local.path(), {"status", "--porcelain"}), QByteArray());
+    QVERIFY(!flow.recovery().active);
+  }
+  void fetchedFeatureConflictResumesParentAfterReopen() {
+    if (git::GitFlow::version().isEmpty()) QSKIP("Run scripts/setup-git-flow.sh first");
+    QFETCH(bool, abort); QTemporaryDir local, remote, peer;
+    init(local.path()); git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(local.path(), {"remote", "add", "team", remote.path()});
+    git::GitFlow flow(local.path());
+    QVERIFY(run(flow, git::GitFlow::initializeArguments(true, "main", "main", {}), "team"));
+    git(local.path(), {"push", "team", "--all"});
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "start", "recovery", {})));
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "publish", "recovery", {})));
+    git(peer.path(), {"clone", "--branch", "feature/recovery", remote.path(), "."});
+    git(peer.path(), {"config", "user.name", "Remote Test"}); git(peer.path(), {"config", "user.email", "remote@example.invalid"});
+    write(peer.path(), "file.txt", "remote\n"); git(peer.path(), {"add", "."});
+    git(peer.path(), {"-c", "commit.gpgsign=false", "commit", "-m", "Remote"}); git(peer.path(), {"push"});
+    const auto upstream = git(peer.path(), {"rev-parse", "HEAD"});
+    git(peer.path(), {"checkout", "main"}); write(peer.path(), "parent.txt", "parent\n"); git(peer.path(), {"add", "."});
+    git(peer.path(), {"-c", "commit.gpgsign=false", "commit", "-m", "Parent"}); git(peer.path(), {"push"});
+    const auto parent = git(peer.path(), {"rev-parse", "HEAD"});
+    write(local.path(), "file.txt", "local\n"); git(local.path(), {"add", "."}); git(local.path(), {"commit", "-m", "Local"});
+    const auto before = git(local.path(), {"rev-parse", "HEAD"});
+    git::GitFlow::Options options; options.updateFetch = git::GitFlow::Options::Enabled;
+    options.updateStrategy = git::GitFlow::Options::MergeStrategy;
+    QVERIFY(!run(flow, git::GitFlow::operationArguments("feature", "update", "recovery", options)));
+    QCOMPARE(flow.recovery().currentStep, QString("upstream_merge"));
+    git::GitFlow reopened(local.path()); QVERIFY(reopened.recovery().active);
+    if (!abort) { write(local.path(), "file.txt", "resolved\n"); git(local.path(), {"add", "file.txt"}); }
+    QVERIFY(run(reopened, reopened.recoveryArguments(abort)));
+    QVERIFY(!reopened.recovery().active);
+    if (abort) QCOMPARE(git(local.path(), {"rev-parse", "HEAD"}), before);
+    else {
+      git(local.path(), {"merge-base", "--is-ancestor", QString::fromLatin1(upstream), "HEAD"});
+      git(local.path(), {"merge-base", "--is-ancestor", QString::fromLatin1(parent), "HEAD"});
+      QCOMPARE(git(local.path(), {"show", "HEAD:parent.txt"}), QByteArray("parent"));
+      QCOMPARE(git(local.path(), {"show", "HEAD:file.txt"}), QByteArray("resolved"));
+      git(local.path(), {"push"});
+    }
+  }
   void explicitFetchMergeAndRemoteCleanup() {
     if (git::GitFlow::version().isEmpty()) QSKIP("Run scripts/setup-git-flow.sh first");
     QFETCH(bool, light); QTemporaryDir directory, remote, peer;
@@ -81,8 +145,14 @@ private slots:
     write(peer.path(), "remote-parent.txt", "fetched remote parent\n"); git(peer.path(), {"add", "."});
     git(peer.path(), {"-c", "commit.gpgsign=false", "commit", "-m", "Remote parent advance"}); git(peer.path(), {"push"});
     const auto remoteAdvance = git(peer.path(), {"rev-parse", "HEAD"});
+    git(peer.path(), {"checkout", "feature/review"});
+    write(peer.path(), "remote-feature.txt", "remote feature\n"); git(peer.path(), {"add", "."});
+    git(peer.path(), {"commit", "-m", "Remote feature advance"}); git(peer.path(), {"push"});
+    const auto remoteFeature = git(peer.path(), {"rev-parse", "HEAD"});
     git(remote.path(), {"update-ref", "refs/heads/fetch-proof", QString::fromLatin1(base)});
     git(directory.path(), {"checkout", "feature/review"});
+    write(directory.path(), "local-feature.txt", "local feature\n"); git(directory.path(), {"add", "."});
+    git(directory.path(), {"commit", "-m", "Local feature divergence"});
     git(directory.path(), {"config", "gitflow.branch.feature.downstreamstrategy", "rebase"});
     options.updateFetch = git::GitFlow::Options::Enabled; options.updateStrategy = git::GitFlow::Options::MergeStrategy;
     QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "update", "review", options)));
@@ -91,6 +161,8 @@ private slots:
     QCOMPARE(git(directory.path(), {"config", "gitflow.branch.feature.downstreamstrategy"}), QByteArray("rebase"));
     QCOMPARE(git(directory.path(), {"show", "HEAD:parent.txt"}), QByteArray("parent"));
     QCOMPARE(git(directory.path(), {"show", "HEAD:remote-parent.txt"}), QByteArray("fetched remote parent"));
+    QCOMPARE(git(directory.path(), {"show", "HEAD:remote-feature.txt"}), QByteArray("remote feature"));
+    git(directory.path(), {"merge-base", "--is-ancestor", QString::fromLatin1(remoteFeature), "HEAD"});
     QCOMPARE(git(directory.path(), {"rev-parse", parent}), remoteAdvance);
     const auto remoteParent = git(remote.path(), {"rev-parse", parent});
     options.keep = false; options.finishFetch = git::GitFlow::Options::Enabled; options.deleteRemote = true;
@@ -103,7 +175,7 @@ private slots:
     QVERIFY(!flow.recovery().active);
     QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "start", "offline", {})));
     const auto before = git(directory.path(), {"rev-parse", "HEAD"});
-    git(directory.path(), {"push", "team", parent}); git(peer.path(), {"pull", "--ff-only"});
+    git(directory.path(), {"push", "team", parent}); git(peer.path(), {"checkout", parent}); git(peer.path(), {"pull", "--ff-only"});
     write(peer.path(), "remote-parent.txt", "second remote parent\n"); git(peer.path(), {"-c", "commit.gpgsign=false", "commit", "-am", "Remote advances again"}); git(peer.path(), {"push"});
     QTemporaryDir linked; const auto linkedPath = linked.filePath("parent");
     git(directory.path(), {"worktree", "add", linkedPath, parent});

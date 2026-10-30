@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "SideBySideDiff.h"
 #include "DiffEditor.h"
+#include "Icons.h"
 #include <QPainter>
 #include <QPainterPath>
 #include <functional>
@@ -237,6 +238,15 @@ void SideBySideDiff::resizeEvent(QResizeEvent *event) {
 void SideBySideDiff::updateRevertButtons() {
   // Allocate only viewport controls, not a widget for every change in a large
   // file. Reuse them while scrolling; each button keeps its current block ID.
+  const auto position = [this](QToolButton *button, int x, qreal top, qreal bottom) {
+    // Center in the visible part of the target span, including zero-height
+    // boundaries; a long block must retain a reachable action when scrolled.
+    const qreal first = qBound(qreal(0), qMin(top, bottom), qreal(mConnections->height()));
+    const qreal last = qBound(qreal(0), qMax(top, bottom), qreal(mConnections->height()));
+    const int y = qBound(0, qRound((first + last - button->height()) / 2),
+                         qMax(0, mConnections->height() - button->height()));
+    button->move(x, y);
+  };
   int transfers = 0;
   if (mTransferMode != NoTransfer && !mSyncingScroll) {
     for (int i = 0; i < mBlocks.size(); ++i) {
@@ -261,8 +271,10 @@ void SideBySideDiff::updateRevertButtons() {
       }
       auto button = mTransferButtons[transfers++];
       button->setObjectName(stage ? "StageDiffBlock" : "UnstageDiffBlock");
-      button->setText(QString::fromUtf8(stage ? (block.newCount ? "←" : "×")
-                                             : (block.oldCount ? "→" : "×")));
+      const bool hasSource = stage ? block.newCount > 0 : block.oldCount > 0;
+      button->setText(hasSource ? QString() : QString::fromUtf8("×"));
+      button->setIcon(hasSource ? Icons::get(stage ? "chevron-left" : "chevron-right") : QIcon());
+      button->setIconSize(QSize(16, 16));
       const auto description = stage
           ? (block.newCount ? tr("Stage this block: copy Working Tree changes into Index")
                             : tr("Stage removal: remove these lines from Index to match Working Tree"))
@@ -272,7 +284,7 @@ void SideBySideDiff::updateRevertButtons() {
       button->setToolTip(mTransferEnabled ? description : description + "\n" + mTransferDisabledReason);
       button->setEnabled(mTransferEnabled);
       button->setProperty("changeBlock", i);
-      button->move(stage ? 2 : mConnections->width() - 19, qMax(0, int(top)));
+      position(button, stage ? 2 : mConnections->width() - 19, top, bottom);
       button->show();
     }
   }
@@ -297,14 +309,16 @@ void SideBySideDiff::updateRevertButtons() {
         mRevertButtons << button;
       }
       auto button = mRevertButtons[used++];
-      button->setText(QString::fromUtf8(block.oldCount ? "→" : "×"));
+      button->setText(block.oldCount ? QString() : QString::fromUtf8("×"));
+      button->setIcon(block.oldCount ? Icons::get("chevron-right") : QIcon());
+      button->setIconSize(QSize(16, 16));
       const auto description = block.oldCount
           ? tr("Discard this block: restore Working Tree from Index")
           : tr("Discard insertion: remove these added lines from Working Tree");
       button->setToolTip(description);
       button->setAccessibleName(description);
       button->setProperty("changeBlock", i);
-      button->move(mConnections->width() - 19, qMax(0, int(top)));
+      position(button, mConnections->width() - 19, top, bottom);
       button->show();
     }
   }
@@ -603,6 +617,12 @@ void SideBySideDiff::paintConnections(QPainter &painter, const QRect &rect) {
 void SideBySideDiff::setMessage(const QString &message) {
   mRows.clear();
   mBlocks.clear();
+  mOldSource.clear();
+  mNewSource.clear();
+  mExpanded.clear();
+  mCurrentChange = -1;
+  mRevertEnabled = false;
+  mTransferMode = NoTransfer;
   render();
   mTitle->setText(message);
   mNew->setPlainText(message);

@@ -12,7 +12,6 @@
 #include "git/Id.h"
 #include "git/Repository.h"
 #include "ui/MainWindow.h"
-#include "ui/Icons.h"
 #include "ui/MenuBar.h"
 #include "ui/RepoView.h"
 #include "ui/TabWidget.h"
@@ -25,6 +24,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QIcon>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QNetworkProxyFactory>
@@ -254,7 +254,8 @@ Application::Application(int &argc, char **argv, bool haltOnParseError)
   defaultFilter = SetUnhandledExceptionFilter(&exceptionFilter);
 
 #elif defined(Q_OS_LINUX)
-  setWindowIcon(Icons::get("git-fork"));
+  setWindowIcon(QIcon::fromTheme(QStringLiteral(GITTYUP_IDENTIFIER ".app"),
+                                QIcon(":/git-manager.png")));
 #endif
 
   // Set path to emoji description file.

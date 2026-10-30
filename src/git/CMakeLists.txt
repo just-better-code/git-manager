@@ -5,10 +5,14 @@ add_library(
   BisectWorkflow.cpp
   Blob.cpp
   Branch.cpp
+  BranchCleanup.cpp
   Command.cpp
   Commit.cpp
+  CommitScope.cpp
+  ConflictSolverState.cpp
   Config.cpp
   Diff.cpp
+  DiscardWorkflow.cpp
   Filter.cpp
   FilterList.cpp
   GitFlow.cpp

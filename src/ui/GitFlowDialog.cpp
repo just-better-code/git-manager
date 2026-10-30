@@ -1,9 +1,11 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "GitFlowDialog.h"
+#include "MainWindow.h"
 #include "RepoView.h"
 #include "BranchNameInput.h"
 #include "Icons.h"
 #include "git/Config.h"
+#include "git/Index.h"
 #include "git/GitFlowContext.h"
 #include <QCheckBox>
 #include <QComboBox>
@@ -54,7 +56,6 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
     : QDialog(view), mView(view), mFlow(view->repo().workdir().path(), this) {
   setObjectName("GitFlowDialog");
   setWindowTitle(tr("Git Flow"));
-  setWindowIcon(Icons::flow("start"));
   setWindowModality(Qt::WindowModal);
   setAttribute(Qt::WA_DeleteOnClose);
   setMinimumWidth(520);
@@ -153,6 +154,7 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
          (mDevelop->text().trimmed().isEmpty() || mMain->text() == mDevelop->text()))) {
       mStatus->setText(tr("Choose distinct, non-empty production and development branches."));
       mStatus->show();
+      MainWindow::showOperationError(this, tr("Configure Git Flow"), mStatus->text(), mView->repo().workdir().path());
       return;
     }
     auto naming = mFlow.configuration();
@@ -168,7 +170,13 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
         mMain->text().trimmed(), mDevelop->text().trimmed(), naming, naming.initialized);
     mControls->setEnabled(false);
     mInitialize->setEnabled(false);
-    if (!mFlow.run(args, mRemote->currentData().toString())) reload();
+    if (!mFlow.run(args, mRemote->currentData().toString())) {
+      reload();
+      if (mFlow.recovery().error.isEmpty() && mFlow.configuration().error.isEmpty() && !git::GitFlow::version().isEmpty())
+        MainWindow::showOperationError(this, tr("Configure Git Flow"),
+            mOutput->toPlainText().trimmed().isEmpty() ? tr("Git Flow could not start. Review the repository state and try again.")
+                                                     : mOutput->toPlainText().trimmed(), mView->repo().workdir().path());
+    }
   });
   auto operations = new QGroupBox(this);
   operations->setFlat(true);
@@ -381,13 +389,27 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
     mControls->setEnabled(true);
     mView->refresh();
     emit mView->repo().notifier()->stateChanged();
+    const auto pending = mFlow.recovery();
+    if (success && !pending.active && pending.error.isEmpty()) {
+      accept();
+      return;
+    }
     reload();
     if (!mFlow.recovery().active) {
       mStatus->setText(success ? tr("Git Flow completed. Repository refreshed.")
                                : tr("Git Flow stopped. Review the output for details."));
       mStatus->show();
     }
-    if (!success) mShowOutput->setChecked(true);
+    if (!success) {
+      mShowOutput->setChecked(true);
+      if (pending.error.isEmpty() && mFlow.configuration().error.isEmpty() && !git::GitFlow::version().isEmpty())
+        MainWindow::showOperationError(this, tr("Git Flow"),
+            mOutput->toPlainText().trimmed().isEmpty() ? tr("Git Flow stopped before completing the operation.")
+                                                     : mOutput->toPlainText().trimmed(), mView->repo().workdir().path());
+    }
+  });
+  connect(mView->repo().notifier(), &git::RepositoryNotifier::referenceUpdated, this, [this] {
+    if (!mFlow.isRunning() && mFlow.recovery().active) reload();
   });
   reload();
   const auto context = git::GitFlowContext::read(mView->repo().workdir().path());
@@ -407,12 +429,16 @@ void GitFlowDialog::reload() {
   mControls->setVisible(!pending.active && pending.error.isEmpty());
   mPages->setCurrentIndex(mConfiguration || !config.initialized ? 0 : 1);
   mRecoveryBox->setVisible(pending.active || !pending.error.isEmpty());
-  mContinue->setEnabled(available && pending.active && pending.error.isEmpty());
-  mAbort->setEnabled(mContinue->isEnabled());
+  auto gitIndex = mView->repo().index();
+  const bool ready = gitIndex.reload() && !gitIndex.hasConflicts();
+  mContinue->setEnabled(available && pending.active && pending.error.isEmpty() && ready);
+  mContinue->setToolTip(ready ? tr("Continue the pending Git Flow operation") : tr("Resolve and stage all conflicts before continuing"));
+  mAbort->setEnabled(available && pending.active && pending.error.isEmpty());
   mContinue->setText(pending.currentStep == "remote_cleanup" ? tr("Retry Remote Deletion") : tr("Continue"));
   mAbort->setText(pending.currentStep == "remote_cleanup" ? tr("Keep Remote Branch") : tr("Abort"));
   if (!pending.error.isEmpty()) {
     mRecoveryStatus->setText(pending.error);
+    MainWindow::showOperationError(this, tr("Read Git Flow recovery"), pending.error, mView->repo().workdir().path());
   } else if (pending.active) {
     QString label = pending.action == "update" ? tr("Integration") : tr("Finish %1").arg(pending.branch);
     QString description = tr("%1: %2 → %3 (%4). Close this dialog to resolve and stage the conflicted files, "
@@ -470,6 +496,8 @@ void GitFlowDialog::reload() {
   mStatus->setText(!config.error.isEmpty() ? config.error : !available
       ? tr("The Git Flow engine is unavailable. Reinstall the application to restore it.") : QString());
   mStatus->setVisible(!mStatus->text().isEmpty());
+  if (!mStatus->text().isEmpty())
+    MainWindow::showOperationError(this, tr("Read Git Flow configuration"), mStatus->text(), mView->repo().workdir().path());
   updateConfiguration();
   updateNames();
 }
@@ -522,7 +550,7 @@ void GitFlowDialog::updatePresentation() {
     mSummary->setText(tr("Resulting branch: %1").arg(branch)); mRun->setText(tr("Start"));
   } else if (operation == "update") {
     setWindowTitle(tr("Integrate %1").arg(parent)); mHeading->setText(tr("Integrate commits from '%1'").arg(parent));
-    mSummary->setText(tr("Merge or rebase commits from %1 into %2.").arg(parent, branch)); mRun->setText(tr("Integrate"));
+    mSummary->setText(tr("Merge or rebase commits from %1 into %2. With Fetch enabled, first merge the current branch's fetched upstream to preserve remote commits. Continue Integration resumes both steps after resolving conflicts.").arg(parent, branch)); mRun->setText(tr("Integrate"));
     mIntegrateMerge->setText(tr("Merge from '%1'").arg(parent)); mIntegrateRebase->setText(tr("Rebase current %1 onto '%2'").arg(topic, parent));
   } else if (operation == "finish") {
     setWindowTitle(tr("Finish %1").arg(label)); mHeading->setText(tr("Finish current %1").arg(topic));
@@ -533,7 +561,6 @@ void GitFlowDialog::updatePresentation() {
     setWindowTitle(operation == "track" ? tr("Track %1").arg(label) : tr("Publish %1").arg(label));
     mHeading->setText(windowTitle()); mSummary->setText(branch); mRun->setText(operation == "track" ? tr("Track") : tr("Publish"));
   }
-  setWindowIcon(Icons::flow(operation));
   mInitialize->hide();
 }
 
@@ -657,17 +684,23 @@ void GitFlowDialog::execute() {
   if (op == "start" && !git::Branch::isNameValid(name)) {
     mStatus->setText(tr("Enter a valid branch name."));
     mStatus->show();
+    MainWindow::showOperationError(this, windowTitle(), mStatus->text(), mView->repo().workdir().path());
     return;
   }
   if (op == "finish") {
     const auto error = git::GitFlow::finishOptionsError(options);
-    if (!error.isEmpty()) { mStatus->setText(error); mStatus->show(); return; }
+    if (!error.isEmpty()) {
+      mStatus->setText(error); mStatus->show();
+      MainWindow::showOperationError(this, windowTitle(), error, mView->repo().workdir().path());
+      return;
+    }
   }
   auto args = git::GitFlow::operationArguments(mTopic->currentData().toString(), op,
                                                name, options);
   if (args.isEmpty()) {
     mStatus->setText(tr("Enter a valid branch name."));
     mStatus->show();
+    MainWindow::showOperationError(this, windowTitle(), mStatus->text(), mView->repo().workdir().path());
     return;
   }
   if (op == "finish" || op == "abort" || op == "publish") {
@@ -692,7 +725,14 @@ void GitFlowDialog::launch(const QStringList &args) {
   mContinue->setEnabled(false);
   mAbort->setEnabled(false);
   mStatus->setText(tr("Running %1…").arg(windowTitle())); mStatus->show();
-  if (!mFlow.run(args)) reload();
+  if (!mFlow.run(args)) {
+    reload();
+    const auto pending = mFlow.recovery();
+    if (pending.error.isEmpty() && mFlow.configuration().error.isEmpty() && !git::GitFlow::version().isEmpty())
+      MainWindow::showOperationError(this, windowTitle(),
+          mOutput->toPlainText().trimmed().isEmpty() ? tr("Git Flow could not start. Review the repository state and try again.")
+                                                   : mOutput->toPlainText().trimmed(), mView->repo().workdir().path());
+  }
 }
 
 void GitFlowDialog::reject() {

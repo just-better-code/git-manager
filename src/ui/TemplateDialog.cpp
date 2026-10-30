@@ -12,6 +12,7 @@
 #include <QFileDialog>
 #include <QFile>
 #include <QTextStream>
+#include <QComboBox>
 
 namespace {
 const QString kTemplateFileExtension =
@@ -46,6 +47,15 @@ TemplateDialog::TemplateDialog(QList<TemplateButton::Template> &templates,
   hBox2->addWidget(mAdd);
 
   vBox = new QVBoxLayout();
+  auto examples = new QComboBox(this);
+  examples->setObjectName("CommitTemplateExamplePicker");
+  examples->addItem(tr("Choose an example…"));
+  const auto presets = TemplateButton::standardTemplates();
+  for (const auto &preset : presets) examples->addItem(preset.name);
+  vBox->addWidget(new QLabel(tr("Use an example"), this));
+  vBox->addWidget(examples);
+  auto hint = new QLabel(tr("Replace the text in brackets. Add saves the example as your own template; Cancel keeps your templates unchanged."), this);
+  hint->setWordWrap(true); vBox->addWidget(hint);
   vBox->addLayout(hBox);
   vBox->addWidget(lbl);
   vBox->addWidget(mTemplate);
@@ -131,6 +141,15 @@ TemplateDialog::TemplateDialog(QList<TemplateButton::Template> &templates,
           &TemplateDialog::showTemplate);
   connect(importButton, &QPushButton::pressed, [this] { importTemplates(); });
   connect(exportButton, &QPushButton::pressed, [this] { exportTemplates(); });
+  connect(examples, &QComboBox::currentIndexChanged, this, [this, presets](int index) {
+    if (index <= 0 || index > presets.size()) return;
+    const auto &preset = presets[index - 1];
+    QString name = preset.name;
+    for (int suffix = 2; !uniqueName(name); ++suffix)
+      name = preset.name + QString(" (%1)").arg(suffix);
+    mName->setText(name);
+    mTemplate->setPlainText(preset.value);
+  });
 }
 
 void TemplateDialog::addTemplate() {
@@ -318,7 +337,7 @@ void TemplateDialog::checkName(QString name) {
 }
 
 void TemplateDialog::showTemplate(int idx) {
-  if (mSupress)
+  if (mSupress || idx < 0 || idx >= mNew.size())
     return;
 
   // TODO: called before item is inserted?

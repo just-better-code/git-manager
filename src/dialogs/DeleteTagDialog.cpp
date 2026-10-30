@@ -62,7 +62,7 @@ DeleteTagDialog::DeleteTagDialog(const git::TagRef &tag, QWidget *parent)
                 entry->setBusy(false);
                 git::Result result = watcher->result();
                 if (callbacks->isCanceled()) {
-                  entry->addEntry(LogEntry::Error, tr("Push canceled."));
+                  entry->addEntry(LogEntry::Entry, tr("Push canceled."));
                 } else if (!result) {
                   QString err = result.errorString();
                   QString fmt = tr("Unable to push to %1 - %2");

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "SubtreeDialog.h"
+#include "MainWindow.h"
 #include "git/Repository.h"
 #include "git/Remote.h"
 #include <QCheckBox>
@@ -120,6 +121,8 @@ SubtreeDialog::SubtreeDialog(const git::Repository &repo, git::SubtreeWorkflow::
     }
     selectPrefix(mPrefix->currentText()); mDiscovering = false;
     mStatus->setText(result.error.isEmpty() ? tr("Choose the operation's exact folder, repository and branches, then review it before running.") : result.error);
+    if (!result.error.isEmpty())
+      MainWindow::showOperationError(this, tr("Discover subtrees"), result.error, mWorkdir);
     updateControls();
   });
   connect(&mWatcher, &QFutureWatcher<Workflow::Result>::finished, this, [this] {
@@ -136,9 +139,14 @@ SubtreeDialog::SubtreeDialog(const git::Repository &repo, git::SubtreeWorkflow::
         error->setAttribute(Qt::WA_DeleteOnClose); error->open();
       }
       if (mIntegration) emit integrationFinished(result.ok(), result.pending);
+      if (result.ok() && !result.pending) { accept(); return; }
       updateControls(); return;
     }
-    if (!result.ok()) { mStatus->setText(result.error); updateControls(); return; }
+    if (!result.ok()) {
+      mStatus->setText(result.error);
+      MainWindow::showOperationError(this, windowTitle(), result.error, mWorkdir);
+      updateControls(); return;
+    }
     const auto &s = result.snapshot; const auto &o = s.options;
     const auto summary = mIntegration
         ? tr("Folder: %1\nSource commit: %2\nImport history: %3\nMode: %4\n\nApply this source inside the selected folder? Conflicts are retained for resolution. No automatic push will be performed.")

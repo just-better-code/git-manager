@@ -10,6 +10,7 @@
 #include "ReferenceView.h"
 #include "Icons.h"
 #include "RepoView.h"
+#include "MainWindow.h"
 #include "TabBar.h"
 #include "dialogs/DeleteBranchDialog.h"
 #include "dialogs/DeleteTagDialog.h"
@@ -30,6 +31,16 @@
 #include <QTreeView>
 #include <QVBoxLayout>
 #include <QTimer>
+#include <QSignalBlocker>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFutureWatcher>
+#include <QLabel>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QTreeWidget>
+#include <QtConcurrent>
+#include "git/BranchCleanup.h"
 
 #include "ReferenceModel.h"
 
@@ -75,7 +86,7 @@ public:
     setStretchLastSection(true);
 
     mTabs = new TabBar(this);
-    connect(mTabs, &TabBar::currentChanged, [this, view](int tab) {
+    mTabConnection = connect(mTabs, &TabBar::currentChanged, this, [this, view](int tab) {
       if (mUnified) return;
       QAbstractItemModel *model = view->model();
       QModelIndex index = model->index(tab, 0);
@@ -114,6 +125,7 @@ public:
   }
 
   QLineEdit *field() const { return mField; }
+  ~Header() override { disconnect(mTabConnection); }
   QTabBar *tabs() const { return mTabs; }
   void setUnified(bool enabled) {
     mUnified = enabled;
@@ -137,13 +149,16 @@ private:
   QTabBar *mTabs;
   QWidget *mWidget;
   bool mUnified = false;
+  QMetaObject::Connection mTabConnection;
 };
 
 } // namespace
 
 ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
                              bool popup, QWidget *parent)
-    : QTreeView(parent), mPopup(popup) {
+    : QTreeView(parent), mPopup(popup), mRepo(repo) {
+  if (auto view = RepoView::parentView(this))
+    connect(view, &RepoView::checkoutSucceeded, this, &ReferenceView::checkedOut);
   qRegisterMetaType<git::SubtreeWorkflow::Record>();
   qRegisterMetaType<git::SubtreeWorkflow::Action>();
   // Constrain height.
@@ -172,7 +187,7 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
   model->setSourceModel(mSource);
   setModel(model);
 
-  connect(field, &QLineEdit::textChanged, [this, model](const QString &text) {
+  mDerivedConnections << connect(field, &QLineEdit::textChanged, this, [this, model](const QString &text) {
     model->setFilter(text);
     if (mHierarchical) {
       restoreExpansion();
@@ -183,7 +198,7 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
       setCurrentIndex(model->index(0, 0, root));
   });
 
-  connect(model, &QAbstractItemModel::modelReset, [this, tabs] {
+  mDerivedConnections << connect(model, &QAbstractItemModel::modelReset, this, [this, tabs] {
     if (mHierarchical) {
       setRootIndex(QModelIndex());
       setRootIsDecorated(true);
@@ -198,18 +213,36 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
     for (int i = 0; i < model->rowCount(); ++i)
       tabs->addTab(model->index(i, 0).data().toString());
   });
-  connect(this, &QTreeView::collapsed, this, [this](const QModelIndex &index) {
+  mDerivedConnections << connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this] {
+    mRestoreSelectionRef = currentIndex().data(QualifiedNameRole).toString();
+    mRestoreSelectionStash = currentIndex().data(StashIdRole).toString();
+    mRestoreSelectionSubtree = currentIndex().data(SubtreePrefixRole).toString();
+  });
+  mDerivedConnections << connect(model, &QAbstractItemModel::modelReset, this, [this, model] {
+    const int role = !mRestoreSelectionRef.isEmpty() ? QualifiedNameRole :
+        !mRestoreSelectionStash.isEmpty() ? StashIdRole : SubtreePrefixRole;
+    const auto key = !mRestoreSelectionRef.isEmpty() ? mRestoreSelectionRef :
+        !mRestoreSelectionStash.isEmpty() ? mRestoreSelectionStash : mRestoreSelectionSubtree;
+    if (key.isEmpty()) return;
+    const auto indexes = model->match(model->index(0, 0), role, key, 1,
+        Qt::MatchFixedString | Qt::MatchCaseSensitive | Qt::MatchRecursive);
+    if (!indexes.isEmpty()) {
+      const QSignalBlocker blocker(selectionModel());
+      setCurrentIndex(indexes.first());
+    }
+  });
+  mDerivedConnections << connect(this, &QTreeView::collapsed, this, [this](const QModelIndex &index) {
     if (mHierarchical && !mRestoringExpansion && static_cast<Header *>(this->header())->field()->text().isEmpty())
       mCollapsedPaths.insert(index.data(Qt::EditRole).toString());
   });
-  connect(this, &QTreeView::expanded, this, [this](const QModelIndex &index) {
+  mDerivedConnections << connect(this, &QTreeView::expanded, this, [this](const QModelIndex &index) {
     if (mHierarchical && !mRestoringExpansion && static_cast<Header *>(this->header())->field()->text().isEmpty())
       mCollapsedPaths.remove(index.data(Qt::EditRole).toString());
   });
 
   if (!popup) {
     // Checkout on double-click.
-    connect(this, &ReferenceView::doubleClicked,
+    mDerivedConnections << connect(this, &ReferenceView::doubleClicked, this,
             [this, repo](const QModelIndex &index) {
               if (repo.isBare())
                 return;
@@ -222,7 +255,7 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
   }
 
   // Keep focus on the field.
-  setFocusProxy(field);
+  if (popup) setFocusProxy(field);
 
   // Update model last.
   static_cast<ReferenceModel *>(mSource)->update();
@@ -230,6 +263,90 @@ ReferenceView::ReferenceView(const git::Repository &repo, Kinds kinds,
 
 void ReferenceView::setCommit(const git::Commit &commit) {
   static_cast<ReferenceModel *>(mSource)->setCommit(commit);
+}
+
+void ReferenceView::offerMissingUpstreamCleanup(const QString &remoteName, const QStringList &advertised, bool advertisementKnown) {
+  if (remoteName != "origin" || mPopup || property("cleanupReading").toBool() ||
+      findChild<QDialog *>("MissingUpstreamCleanup")) return;
+  setProperty("cleanupReading", true);
+  const auto directory = mRepo.workdir().path();
+  const auto expectedRemote = mRepo.lookupRemote(remoteName);
+  if (!expectedRemote.isValid()) { setProperty("cleanupReading", false); return; }
+  auto watcher = new QFutureWatcher<git::BranchCleanupResult>(this);
+  connect(watcher, &QFutureWatcher<git::BranchCleanupResult>::finished, this, [=] {
+    setProperty("cleanupReading", false);
+    const auto result = watcher->result(); watcher->deleteLater();
+    if (!result.error.isEmpty()) {
+      auto error = new QMessageBox(QMessageBox::Warning, tr("Missing upstream branches"), result.error, QMessageBox::Ok, this);
+      error->setAttribute(Qt::WA_DeleteOnClose); error->open(); return;
+    }
+    if (advertisementKnown)
+      static_cast<ReferenceModel *>(mSource)->setConfirmedMissingUpstreams(result.branches);
+    QStringList review;
+    for (const auto &branch : result.branches)
+      review << branch.name + '\t' + branch.oid + '\t' + branch.upstream + '\t' + branch.upstreamOid + '\t' + branch.warning + '\t' + QString::fromUtf8(branch.rawUrls) + '\t' + QString::fromUtf8(branch.fetchMappings);
+    review.sort();
+    const auto fingerprint = review.join('\n');
+    if (result.branches.isEmpty()) { mLastCleanupReview.clear(); return; }
+    if (fingerprint == mLastCleanupReview) return;
+    mLastCleanupReview = fingerprint;
+    auto dialog = new QDialog(this); dialog->setObjectName("MissingUpstreamCleanup");
+    dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setWindowTitle(tr("Remote branches deleted"));
+    dialog->setWindowModality(Qt::WindowModal); dialog->resize(850, 420);
+    auto layout = new QVBoxLayout(dialog);
+    auto explanation = new QLabel(tr("These branches were deleted from origin. Keep your local copies, or select merged local branches to delete. "
+        "Branches in use and unmerged work are protected."), dialog);
+    explanation->setWordWrap(true); layout->addWidget(explanation);
+    auto list = new QTreeWidget(dialog); list->setObjectName("MissingUpstreamBranches");
+    list->setHeaderLabels({tr("Local branch"), tr("Reason"), tr("Safety")});
+    for (const auto &branch : result.branches) {
+      auto item = new QTreeWidgetItem(list, {branch.name.mid(11), tr("Remote branch deleted"), branch.warning.isEmpty() ? tr("Merged; can be deleted") : branch.warning});
+      item->setToolTip(1, branch.upstream);
+      item->setData(0, Qt::UserRole, branch.name);
+      if (branch.warning.isEmpty()) { item->setFlags(item->flags() | Qt::ItemIsUserCheckable); item->setCheckState(0, Qt::Unchecked); }
+      else item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
+    }
+    for (int column = 0; column < 3; ++column) list->resizeColumnToContents(column);
+    layout->addWidget(list, 1);
+    auto status = new QLabel(dialog); status->setWordWrap(true); layout->addWidget(status);
+    auto buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, dialog);
+    buttons->button(QDialogButtonBox::Cancel)->setText(tr("Keep Local Branches"));
+    auto remove = buttons->addButton(tr("Delete Selected"), QDialogButtonBox::ActionRole);
+    remove->setObjectName("DeleteMissingUpstreamBranches"); remove->setEnabled(false);
+    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    connect(list, &QTreeWidget::itemChanged, dialog, [=] {
+      bool selected = false;
+      for (int row = 0; row < list->topLevelItemCount(); ++row) selected |= list->topLevelItem(row)->checkState(0) == Qt::Checked;
+      remove->setEnabled(selected);
+    });
+    connect(remove, &QPushButton::clicked, dialog, [=] {
+      QStringList failures;
+      for (int row = 0; row < list->topLevelItemCount(); ++row) {
+        auto item = list->topLevelItem(row);
+        if (item->checkState(0) != Qt::Checked) continue;
+        const auto name = item->data(0, Qt::UserRole).toString();
+        for (const auto &branch : result.branches) {
+          if (branch.name != name) continue;
+          const auto removed = git::BranchCleanup::remove(directory, branch);
+          if (removed.removed) {
+            item->setCheckState(0, Qt::Unchecked); item->setDisabled(true); item->setText(2, tr("Deleted"));
+            emit mRepo.notifier()->referenceRemoved(branch.name);
+          }
+          if (!removed.error.isEmpty()) failures << branch.name.mid(11) + ": " + removed.error;
+        }
+      }
+      if (failures.isEmpty()) dialog->accept();
+      else {
+        const auto reason = failures.join('\n');
+        status->setText(reason);
+        MainWindow::showOperationError(dialog, tr("Delete local branches"), reason, directory);
+      }
+    });
+    layout->addWidget(buttons); dialog->open();
+  });
+  watcher->setFuture(QtConcurrent::run([directory, remoteName, advertised, advertisementKnown] {
+    return git::BranchCleanup::inspect(directory, remoteName, advertised, advertisementKnown);
+  }));
 }
 
 void ReferenceView::setHierarchical(bool enabled) {
@@ -255,6 +372,10 @@ void ReferenceView::restoreExpansion() {
     }
   }
   mRestoringExpansion = false;
+}
+
+ReferenceView::~ReferenceView() {
+  for (const auto &connection : mDerivedConnections) disconnect(connection);
 }
 
 void ReferenceView::resetTabIndex() {
@@ -328,7 +449,6 @@ QString ReferenceView::kindString(const git::Reference &ref) {
 
 void ReferenceView::checkout(git::Reference &ref) {
   RepoView::parentView(this)->checkout(ref);
-  emit checkedOut();
 }
 
 void ReferenceView::showEvent(QShowEvent *event) {
@@ -391,12 +511,9 @@ void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
 
   if (ref.isLocalBranch()) {
     QAction *rename = menu.addAction(tr("Rename"), [this, ref] {
-      RepoView *view = RepoView::parentView(this);
-      ConfigDialog *dialog = view->configureSettings(ConfigDialog::Branches);
-      dialog->editBranch(ref.name());
+      RepoView::parentView(this)->promptToRenameBranch(git::Branch(ref));
     });
-
-    rename->setEnabled(!ref.isHead());
+    rename->setObjectName("branch.rename");
   }
 
   if (ref.isTag() || ref.isLocalBranch()) {

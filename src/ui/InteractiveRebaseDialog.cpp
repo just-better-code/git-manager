@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "InteractiveRebaseDialog.h"
+#include "MainWindow.h"
 #include "git/Repository.h"
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -132,7 +133,11 @@ void InteractiveRebaseDialog::complete() {
   mBusy = mWriting = false; mState = result.state;
   if (!result.output.isEmpty()) mOutput->appendPlainText(result.output);
   if (result.changed) emit repositoryChanged();
-  if (!result.ok()) mStatus->setText(result.error);
+  if (writing && result.ok() && !mState.active) { mQueued = false; accept(); return; }
+  if (!result.ok()) {
+    mStatus->setText(result.error);
+    MainWindow::showOperationError(this, tr("Interactive Rebase"), result.error, mWorkdir);
+  }
   else if (mState.active) {
     mStatus->setText(tr("%1 · %2 / %3 commands processed. %4 Close this dialog to stage files in the workspace, then reopen.")
         .arg(mState.branch).arg(mState.done).arg(mState.total).arg(mState.description));
@@ -210,14 +215,20 @@ void InteractiveRebaseDialog::prepareAction(const QString &action, const QString
 void InteractiveRebaseDialog::applyPreset() {
   if (mPreset.isEmpty() || mPresetApplied) return;
   mPresetApplied = true;
-  if (!QStringList{"edit", "split", "reword", "author", "squash"}.contains(mPreset)) { mStatus->setText(tr("Choose a supported history action.")); return; }
+  if (!QStringList{"edit", "split", "reword", "author", "squash"}.contains(mPreset)) {
+    mStatus->setText(tr("Choose a supported history action."));
+    MainWindow::showOperationError(this, tr("Prepare Interactive Rebase"), mStatus->text(), mWorkdir);
+    return;
+  }
   QSet<QString> ids(mPresetIds.begin(), mPresetIds.end());
   if (ids.isEmpty() && mTree->topLevelItemCount()) ids.insert(mTree->topLevelItem(0)->data(0, IdRole).toString());
   QList<int> rows;
   for (int row = 0; row < mTree->topLevelItemCount(); ++row)
     if (ids.contains(mTree->topLevelItem(row)->data(0, IdRole).toString())) rows << row;
   if (rows.size() != ids.size() || (mPreset == "squash" && (rows.size() < 2 || rows.last() - rows.first() + 1 != rows.size()))) {
-    mStatus->setText(tr("The selected commits must be present in this plan; Squash needs adjacent rows. Review or reorder the plan manually.")); return;
+    mStatus->setText(tr("The selected commits must be present in this plan; Squash needs adjacent rows. Review or reorder the plan manually."));
+    MainWindow::showOperationError(this, tr("Prepare Interactive Rebase"), mStatus->text(), mWorkdir);
+    return;
   }
   for (int index = 0; index < rows.size(); ++index) {
     auto item = mTree->topLevelItem(rows[index]);
