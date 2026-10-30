@@ -1,5 +1,11 @@
 # Вхідні репорти
 
+## B084 — Документні індикатори staging у списках файлів
+
+- Референс користувача 2026-10-30: `.reference/codex-clipboard-xyUC3I.png`. У верхньому unstaged списку жовтий контур документа; у нижньому staged — документ із позначкою. Замінити лише візуалізацію staging checkbox у Main і Commit, зберегти штатні Stage/Unstage через клік, клавіатуру, accessibility та окремий partial стан.
+- Виконавця запущено одразу. Власність: production і цільові UI-тести; збірка й коміт централізовані після freeze.
+- Доставлено 0.9.9: контур документа для Unstaged, документ із галочкою для Staged, мінус для Partial. Native check role/hit area збережені; Space канонізує column 0 й перевіряє checkability. Файлові tree/list delegates зберігають текстові стани, Commit hint оновлений. FilePresentation **5 pass**, без skips, після фінальної правки підказки цільовий сценарій повторно пройшов. Перевірені actual index blobs і незмінність Working bytes, Main/History/Commit screenshots переглянуті. Package verifier пройшов: `build/packages/git-manager_0.9.9_amd64.deb`, SHA-256 `bc15943ba1e9c2fe2cbda2be6fbc2b669dbf1bd221ca19726509ec83d0172607`. Особиста перевірка користувачем очікується.
+
 ## B083 — Кнопки не показують стан натиснення
 
 - Репорт користувача 2026-10-30: після регресії кнопки не мають видимого відгуку під час натиснення.

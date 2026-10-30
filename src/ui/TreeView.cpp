@@ -50,7 +50,9 @@ const QString kLabelFmt = "<p style='color: gray; font-weight: bold'>%1</p>";
 TreeView::TreeView(QWidget *parent, const QString &name)
     : QTreeView(parent), mName(name),
       mFileListDelegatePtr(std::make_unique<ViewDelegate>(this, true)),
-      mFileTreeDelegatePtr(std::make_unique<ViewDelegate>(this)) {
+      mFileTreeDelegatePtr(std::make_unique<ViewDelegate>(this)),
+      mDocumentListDelegatePtr(std::make_unique<ViewDelegate>(this, true, true)),
+      mDocumentTreeDelegatePtr(std::make_unique<ViewDelegate>(this, false, true)) {
   setObjectName(name);
   mHeaderSaveTimer.setSingleShot(true);
   mHeaderSaveTimer.setInterval(150);
@@ -144,10 +146,14 @@ void TreeView::updateView() {
   // Remove any previous delegate on the current column, get the new current
   // column, and set the delegate on that.
   setItemDelegateForColumn(mDelegateCol, nullptr);
+  setItemDelegateForColumn(0, nullptr);
   mDelegateCol = itemModel->columnCount() - 1;
   setItemDelegateForColumn(mDelegateCol, mDelegateCol
                                              ? mFileListDelegatePtr.get()
                                              : mFileTreeDelegatePtr.get());
+  if (mName == "Staged" || mName == "Unstaged" || mName == "CommitFiles")
+    setItemDelegateForColumn(0, mDelegateCol ? mDocumentListDelegatePtr.get()
+                                             : mDocumentTreeDelegatePtr.get());
 
   setHeaderHidden(mDelegateCol ? false : true);
   restoreFileColumns();
@@ -238,7 +244,10 @@ bool TreeView::eventFilter(QObject *obj, QEvent *event) {
  */
 void TreeView::keyPressEvent(QKeyEvent *event) {
   auto index = currentIndex();
-  if (index.isValid() && event->key() == Qt::Key_Space) {
+  if (index.isValid()) index = index.siblingAtColumn(0);
+  if (index.isValid() && event->key() == Qt::Key_Space &&
+      index.data(Qt::CheckStateRole).isValid() &&
+      (model()->flags(index) & Qt::ItemIsUserCheckable)) {
     auto checkState =
         static_cast<Qt::CheckState>(index.data(Qt::CheckStateRole).toInt());
     if (checkState == Qt::Checked)

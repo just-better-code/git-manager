@@ -9,8 +9,8 @@
  */
 class ViewDelegate : public QItemDelegate {
 public:
-  ViewDelegate(QObject *parent, bool multiColumn = false)
-      : QItemDelegate(parent), mMultiColumn(multiColumn) {}
+  ViewDelegate(QObject *parent, bool multiColumn = false, bool documentChecks = false)
+      : QItemDelegate(parent), mMultiColumn(multiColumn), mDocumentChecks(documentChecks) {}
 
   void paint(QPainter *painter, const QStyleOptionViewItem &option,
              const QModelIndex &index) const override;
@@ -18,8 +18,13 @@ public:
   QSize sizeHint(const QStyleOptionViewItem &option,
                  const QModelIndex &index) const override;
 
+protected:
+  void drawCheck(QPainter *painter, const QStyleOptionViewItem &option,
+                 const QRect &rect, Qt::CheckState state) const override;
+
 private:
   bool mMultiColumn = false;
+  bool mDocumentChecks = false;
 };
 
 #endif // VIEWDELEGATE_H
