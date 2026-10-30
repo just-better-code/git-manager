@@ -559,12 +559,6 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
             delete context; // Disconnect after the first error.
           });
 
-  // Automatically hide the log when the model changes.
-  connect(mLogView->model(), &QAbstractItemModel::rowsInserted, this,
-          &RepoView::startLogTimer);
-  connect(mLogView->model(), &QAbstractItemModel::dataChanged, this,
-          &RepoView::startLogTimer);
-
   addWidget(mDetailSplitter);
   addWidget(mChanges);
   addWidget(mLogView);
@@ -1727,7 +1721,10 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
   entry->setBusy(true);
   mWatcher->setFuture(
       QtConcurrent::run([this, remote, tags, submodules, prune, depth, refspecs] {
-        git::Result result = git::Remote(remote).fetch(mCallbacks, tags, prune, depth, refspecs);
+        // Ordinary origin fetches must clear deleted tracking refs even when
+        // the user's optional prune setting is disabled.
+        const bool pruneOrigin = remote.name() == "origin" && !depth && refspecs.isEmpty();
+        git::Result result = git::Remote(remote).fetch(mCallbacks, tags, prune || pruneOrigin, depth, refspecs);
 
         if (result && submodules) {
           // Scan for unmodified submodules on the fetch thread.
@@ -2482,32 +2479,94 @@ void RepoView::cherryPick(const git::Commit &commit) {
   this->commit(commit.author(), committer, msg, git::AnnotatedCommit(), parent);
 }
 
+namespace {
+void showPushError(RepoView *view, const QString &reason, const QString &details,
+                   bool configureRemote = false, const std::function<void()> &review = {},
+                   const std::function<void()> &forceReview = {});
+}
+
 void RepoView::promptToForcePush(const git::Remote &remote,
-                                 const git::Reference &src) {
-  // FIXME: Check if force is really required?
-
-  QString title = tr("Force Push to %1?").arg(remote.name());
-  QString text = tr("Are you sure you want to force push?");
-  QMessageBox *dialog = new QMessageBox(QMessageBox::Warning, title, text,
-                                        QMessageBox::Cancel, this);
-  dialog->setAttribute(Qt::WA_DeleteOnClose);
-
-  dialog->setInformativeText(
-      tr("The remote will lose any commits that are reachable only from "
-         "the overwritten reference. Dropped commits may be unexpectedly "
-         "reintroduced by clones that already contain those commits locally."));
-
-  QPushButton *accept =
-      dialog->addButton(tr("Force Push"), QMessageBox::AcceptRole);
-  connect(accept, &QPushButton::clicked, this,
-          [this, remote, src] { push(remote, src, QString(), false, true); });
-
-  dialog->open();
+                                 const git::Reference &src, const QString &target) {
+  const auto source = src.isValid() ? src : mRepo.head();
+  const auto configuredRemote = source.isValid() ? mRepo.gitConfig().value<QString>(QString("branch.%1.remote").arg(source.name())) : QString();
+  const auto selected = remote.isValid() ? mRepo.lookupRemote(remote.name())
+      : !configuredRemote.isEmpty() ? mRepo.lookupRemote(configuredRemote) : mRepo.defaultRemote();
+  const auto configuredTarget = source.isValid() ? mRepo.gitConfig().value<QString>(QString("branch.%1.merge").arg(source.name())) : QString();
+  const auto destination = !target.isEmpty() ? target : !configuredTarget.isEmpty() ? configuredTarget : source.qualifiedName();
+  if (!source.isValid() || !source.isLocalBranch() || !selected.isValid() ||
+      !destination.startsWith("refs/heads/") || !git::Reference::isNameValid(destination)) {
+    showPushError(this, tr("Choose a local branch and remote branch destination for Force With Lease."),
+                  tr("Force With Lease is available only for a selected local branch and a named remote branch."));
+    return;
+  }
+  const auto reviewed = git::Branch(source).upstream();
+  if (!reviewed.isValid() || configuredRemote != selected.name() || configuredTarget != destination) {
+    showPushError(this, tr("Fetch and review this branch's push destination first."),
+                  tr("Force With Lease requires a configured upstream for the selected remote branch. No push was attempted."));
+    return;
+  }
+  const auto reviewedId = reviewed.target().id();
+  const auto sourceId = source.target().id();
+  const auto pushUrl = selected.pushUrl();
+  const auto probe = mRepo.anonymousRemote(pushUrl);
+  auto watcher = new QFutureWatcher<QPair<int, QList<git::Remote::Head>>>();
+  auto callbacks = new RemoteCallbacks(RemoteCallbacks::Receive, nullptr, pushUrl, selected.name(), watcher, mRepo);
+  connect(watcher, &QFutureWatcher<QPair<int, QList<git::Remote::Head>>>::finished,
+          watcher, &QObject::deleteLater);
+  connect(this, &QObject::destroyed, watcher, [callbacks] { callbacks->setCanceled(true); });
+  connect(watcher, &QFutureWatcher<QPair<int, QList<git::Remote::Head>>>::finished, this,
+          [this, watcher, callbacks, source, sourceId, selected, destination, pushUrl, reviewedId] {
+    const auto result = watcher->result();
+    if (callbacks->isCanceled())
+      return;
+    if (result.first) {
+      showPushError(this, tr("Could not inspect the push destination."),
+                    tr("Fetch and review the remote branch, then retry Force With Lease."));
+      return;
+    }
+    git::Id expected;
+    for (const auto &head : result.second)
+      if ("refs/heads/" + head.name == destination) expected = head.target;
+    if (!expected.isValid()) {
+      showPushError(this, tr("The remote branch was not advertised."),
+                    tr("Fetch and review the destination before retrying. No push was attempted."));
+      return;
+    }
+    if (expected != reviewedId) {
+      showPushError(this, tr("The remote branch has changed since it was fetched."),
+                    tr("Fetch and review its new commits before retrying Force With Lease. No push was attempted."));
+      return;
+    }
+    auto dialog = new QMessageBox(QMessageBox::Warning, tr("Force With Lease?"),
+        tr("Replace %1 on %2 with %3?").arg(destination, selected.name(), source.qualifiedName()),
+        QMessageBox::Cancel, this);
+    dialog->setObjectName("PushLeaseReviewDialog");
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setInformativeText(tr("The remote currently points to %1. This may remove commits from the remote branch. Review its history before confirming. The push will stop if the remote changes.").arg(expected.toString()));
+    auto accept = dialog->addButton(tr("Force With Lease"), QMessageBox::AcceptRole);
+    connect(accept, &QPushButton::clicked, this, [this, selected, source, sourceId, destination, pushUrl, expected] {
+      const auto current = mRepo.lookupRef(source.qualifiedName());
+      const auto remoteNow = mRepo.lookupRemote(selected.name());
+      if (!current.isValid() || current.target().id() != sourceId || !remoteNow.isValid() || remoteNow.pushUrl() != pushUrl) {
+        showPushError(this, tr("The branch or remote changed during review."),
+                      tr("Review the current source and destination again. No push was attempted."));
+        return;
+      }
+      push(remoteNow, current, destination, false, true, false, {}, expected);
+    });
+    dialog->open();
+  });
+  watcher->setFuture(QtConcurrent::run([probe, callbacks] {
+    QList<git::Remote::Head> heads;
+    const auto result = git::Remote(probe).heads(callbacks, heads);
+    return qMakePair(result.error(), heads);
+  }));
 }
 
 namespace {
 void showPushError(RepoView *view, const QString &reason, const QString &details,
-                   bool configureRemote = false, const std::function<void()> &review = {}) {
+                   bool configureRemote, const std::function<void()> &review,
+                   const std::function<void()> &forceReview) {
   auto dialog = new QMessageBox(QMessageBox::Warning, RepoView::tr("Push failed"),
       reason, QMessageBox::Ok, view);
   dialog->setObjectName("PushErrorDialog");
@@ -2524,6 +2583,11 @@ void showPushError(RepoView *view, const QString &reason, const QString &details
     auto button = dialog->addButton(RepoView::tr("Fetch Remote for Review"), QMessageBox::ActionRole);
     button->setObjectName("FetchRejectedPushRemote");
     QObject::connect(button, &QPushButton::clicked, view, review);
+  }
+  if (forceReview) {
+    auto button = dialog->addButton(RepoView::tr("Review Force With Lease…"), QMessageBox::ActionRole);
+    button->setObjectName("ReviewRejectedPushLease");
+    QObject::connect(button, &QPushButton::clicked, view, forceReview);
   }
   dialog->open();
 }
@@ -2564,12 +2628,13 @@ QString configurePushedUpstream(const git::Repository &repository, const git::Re
 
 void RepoView::push(const git::Remote &rmt, const git::Reference &src,
                     const QString &dst, bool setUpstream, bool force,
-                    bool tags, const std::function<void(bool)> &completed) {
+                    bool tags, const std::function<void(bool)> &completed,
+                    const git::Id &lease) {
   if (mWatcher) {
     // Queue push.
     connect(mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
-            [this, rmt, src, dst, setUpstream, force, tags, completed] {
-              push(rmt, src, dst, setUpstream, force, tags, completed);
+            [this, rmt, src, dst, setUpstream, force, tags, completed, lease] {
+              push(rmt, src, dst, setUpstream, force, tags, completed, lease);
             });
 
     return;
@@ -2601,6 +2666,14 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
     emit remoteOperationFinished("push", false);
     if (completed) completed(false);
   };
+
+  if (force && (!lease.isValid() || tags)) {
+    const auto reason = tr("Force Push requires a reviewed destination and Force With Lease confirmation.");
+    entry->addEntry(LogEntry::Error, reason);
+    showPushError(this, reason, tr("No push was attempted. Review the remote branch and retry Force With Lease."));
+    failed();
+    return;
+  }
 
   if (!ref.isValid() || (!localBranch && (!src.isValid() || !ref.isTag()))) {
     QString text = src.isValid() ? tr("Select a local branch or tag as the Push To source.") : tr("You are not currently on a branch.");
@@ -2660,7 +2733,7 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
   mWatcher = new QFutureWatcher<git::Result>(this);
   connect(
       mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
-      [this, ref, establishTracking, remote, name, configuredUrl, destination, previousRemote, previousMerge, entry, completed] {
+      [this, ref, establishTracking, remote, name, configuredUrl, destination, previousRemote, previousMerge, entry, completed, lease] {
         if (entry) entry->setBusy(false);
 
         git::Result result = mWatcher->result();
@@ -2674,8 +2747,12 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
           QString name = remote.name();
           QString errString = result.errorString();
           if (err == GIT_ENONFASTFORWARD)
-            errString = tr("Push was rejected because destination %1 on %2 contains commits absent from the local source. Fetch that remote, review and merge its destination branch into %3, then retry Push. Integrating only the Git Flow parent does not include remote feature commits.")
-                .arg(destination, name, ref.qualifiedName());
+            errString = lease.isValid()
+                ? tr("The remote destination changed since review. Fetch and review it again before retrying Force With Lease.")
+                : tr("Push was rejected because destination %1 on %2 differs from the local source. Fetch and review that branch. You can integrate its commits, or explicitly replace its history with Force With Lease after reviewing the commits that would be removed. Git Flow parent integration alone does not reconcile this destination.")
+                      .arg(destination, name);
+          if (mCallbacks->leaseRejected())
+            errString = tr("The remote destination changed since review. Fetch and review it again before retrying Force With Lease.");
           reason = errString;
           LogEntry *errorEntry = entry ? error(entry, tr("push to"), name, errString, false) : nullptr;
           if (errorEntry && err == GIT_ENONFASTFORWARD) {
@@ -2694,11 +2771,7 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
                             name.toHtmlEscaped()));
 
             } else {
-              QString hint1 =
-                  tr("You may want to integrate remote commits first by "
-                     "<a href='action:pull'>pulling</a>. Then "
-                     "<a href='action:push?to=%1'>push</a> again.")
-                      .arg(remote.name());
+              QString hint1 = tr("Fetch and review the destination branch, then choose how to reconcile its history before retrying Push.");
               errorEntry->addEntry(LogEntry::Hint, hint1);
             }
           }
@@ -2728,6 +2801,9 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
               result.error() == GIT_ENONFASTFORWARD && !ref.isTag() ? std::function<void()>([this, name, configuredUrl] {
                 const auto current = mRepo.lookupRemote(name);
                 if (current.isValid() && current.url() == configuredUrl) fetch(current);
+              }) : std::function<void()>(),
+              result.error() == GIT_ENONFASTFORWARD && ref.isLocalBranch() ? std::function<void()>([this, remote, ref, destination] {
+                promptToForcePush(remote, ref, destination);
               }) : std::function<void()>());
 
         mWatcher->deleteLater();
@@ -2740,6 +2816,7 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
   QString url = remote.url();
   mCallbacks = new RemoteCallbacks(RemoteCallbacks::Send, entry, url,
                                    remote.name(), mWatcher, mRepo);
+  if (lease.isValid()) mCallbacks->setPushLease(destination, lease, ref.target().id());
   connect(mCallbacks, &RemoteCallbacks::referenceUpdated, this,
           &RepoView::notifyReferenceUpdated);
 

@@ -150,7 +150,69 @@ private slots:
     if (failure == "hook") QVERIFY(dialog->detailedText().contains("project-policy-explanation"));
     if (!remoteHead.isEmpty()) QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/main"}), remoteHead);
     else QVERIFY(git(f.bare, {"for-each-ref", "--format=%(refname)"}).isEmpty());
-    for (auto button : dialog->buttons()) QVERIFY(!button->text().contains("Force", Qt::CaseInsensitive));
+    if (failure == "diverged") QVERIFY(dialog->findChild<QPushButton *>("ReviewRejectedPushLease"));
+    else QVERIFY(!dialog->findChild<QPushButton *>("ReviewRejectedPushLease"));
+  }
+  void publishedFeatureRebaseOffersExplicitLeaseAndPreservesRemoteUntilConfirmed() {
+    Fixture f;
+    git(f.root, {"checkout", "-b", "feature/topic"});
+    git(f.root, {"-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Published feature"});
+    git(f.root, {"push", "--set-upstream", "origin", "feature/topic"});
+    const auto published = git(f.bare, {"rev-parse", "refs/heads/feature/topic"});
+    git(f.root, {"-c", "commit.gpgsign=false", "commit", "--amend", "--allow-empty", "-m", "Rebased feature"});
+    const auto rewritten = git(f.root, {"rev-parse", "HEAD"});
+    QVERIFY(rewritten != published);
+    auto view = f.open(); QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->push(); QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    QVERIFY(!finished.last()[1].toBool());
+    QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/feature/topic"}), published);
+    auto error = errorDialog(view); QVERIFY(error);
+    QVERIFY(error->text().contains("Force With Lease"));
+    QVERIFY(error->findChild<QPushButton *>("FetchRejectedPushRemote"));
+    auto review = error->findChild<QPushButton *>("ReviewRejectedPushLease"); QVERIFY(review);
+    review->click();
+    QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("PushLeaseReviewDialog"), 10000);
+    auto confirmation = view->findChild<QMessageBox *>("PushLeaseReviewDialog");
+    QVERIFY(confirmation->informativeText().contains(QString::fromUtf8(published)));
+    QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/feature/topic"}), published);
+    QPushButton *accept = nullptr;
+    for (auto button : confirmation->buttons())
+      if (button->text().contains("Force With Lease")) accept = qobject_cast<QPushButton *>(button);
+    QVERIFY(accept); accept->click();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 10000);
+    QVERIFY(finished.last()[1].toBool());
+    QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/feature/topic"}), rewritten);
+  }
+  void leaseStopsWhenRemoteChangesAfterReview() {
+    Fixture f;
+    git(f.root, {"checkout", "-b", "feature/topic"});
+    git(f.root, {"-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Published feature"});
+    git(f.root, {"push", "--set-upstream", "origin", "feature/topic"});
+    git(f.root, {"-c", "commit.gpgsign=false", "commit", "--amend", "--allow-empty", "-m", "Rewritten feature"});
+    auto view = f.open(); QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->push(); QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    auto review = errorDialog(view)->findChild<QPushButton *>("ReviewRejectedPushLease"); QVERIFY(review);
+    review->click();
+    QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("PushLeaseReviewDialog"), 10000);
+    const auto other = f.storage.filePath("other");
+    git(f.storage.path(), {"clone", f.bare, other});
+    git(other, {"checkout", "feature/topic"});
+    git(other, {"config", "user.name", "Push Fixture"}); git(other, {"config", "user.email", "push@example.invalid"});
+    git(other, {"-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "New remote work"});
+    git(other, {"push", "origin", "feature/topic"});
+    const auto newRemote = git(f.bare, {"rev-parse", "refs/heads/feature/topic"});
+    auto confirmation = view->findChild<QMessageBox *>("PushLeaseReviewDialog");
+    QPushButton *accept = nullptr;
+    for (auto button : confirmation->buttons())
+      if (button->text().contains("Force With Lease")) accept = qobject_cast<QPushButton *>(button);
+    QVERIFY(accept); accept->click();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 10000);
+    QVERIFY(!finished.last()[1].toBool());
+    QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/feature/topic"}), newRemote);
+    bool leaseError = false;
+    for (auto dialog : view->findChildren<QMessageBox *>("PushErrorDialog"))
+      leaseError |= dialog->isVisible() && dialog->text().contains("changed since review");
+    QVERIFY(leaseError);
   }
   void explicitTargetsAndTagsKeepTrackingOptIn() {
     Fixture f;

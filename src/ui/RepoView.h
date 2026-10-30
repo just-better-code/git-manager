@@ -261,13 +261,15 @@ public:
 
   // push
   void promptToForcePush(const git::Remote &remote = git::Remote(),
-                         const git::Reference &src = git::Reference());
+                         const git::Reference &src = git::Reference(),
+                         const QString &destination = QString());
 
   void push(const git::Remote &remote = git::Remote(),
             const git::Reference &src = git::Reference(),
             const QString &dst = QString(), bool setUpstream = false,
             bool force = false, bool tags = false,
-            const std::function<void(bool)> &completed = {});
+            const std::function<void(bool)> &completed = {},
+            const git::Id &lease = git::Id());
 
   // commit
   bool commit(const git::Signature &author, const git::Signature &commiter,

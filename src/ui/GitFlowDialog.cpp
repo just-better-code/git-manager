@@ -181,6 +181,7 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   auto operations = new QGroupBox(this);
   operations->setFlat(true);
   auto opForm = new QFormLayout(operations);
+  opForm->setContentsMargins(0, 0, 0, 0);
   mOperationForm = opForm;
   mTopic = new QComboBox(operations);
   mTopic->setObjectName("FlowTopic");
@@ -189,15 +190,16 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   for (const auto &op : {"start", "finish", "update", "publish", "track"})
     mOperation->addItem(Icons::flow(op), QString::fromLatin1(op), op);
   mOperation->setItemText(mOperation->findData("update"), tr("Integrate parent branch"));
+  mStartName = new QLineEdit(operations);
+  mStartName->setObjectName("FlowStartName");
+  mStartName->setPlaceholderText(tr("Name without the configured prefix"));
   mName = new QComboBox(operations);
   mName->setObjectName("FlowBranchName");
   mName->setEditable(true);
   mName->lineEdit()->setPlaceholderText(tr("Name without the configured prefix"));
-  connect(mName->lineEdit(), &QLineEdit::textChanged, this, [this] {
-    if (mOperation->currentData() == "start") {
-      BranchNameInput::normalize(mName->lineEdit());
-      mSummary->setText(tr("Resulting branch: %1%2").arg(mName->property("flowPrefix").toString(), mName->currentText()));
-    }
+  connect(mStartName, &QLineEdit::textChanged, this, [this] {
+    BranchNameInput::normalize(mStartName);
+    mSummary->setText(tr("Resulting branch: %1%2").arg(mStartName->property("flowPrefix").toString(), mStartName->text()));
   });
   mStartPoint = new QComboBox(operations);
   mStartPoint->setObjectName("FlowStartPoint");
@@ -338,6 +340,13 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   opForm->addRow(tr("Branch type"), mTopic);
   opForm->addRow(tr("Operation"), mOperation);
   opForm->addRow(tr("Name"), mName);
+  mStartNameRow = new QWidget(operations);
+  mStartNameRow->setObjectName("FlowStartNameRow");
+  auto startNameLayout = new QVBoxLayout(mStartNameRow);
+  startNameLayout->setContentsMargins(0, 0, 0, 0);
+  startNameLayout->addWidget(new QLabel(tr("Name"), mStartNameRow));
+  startNameLayout->addWidget(mStartName);
+  opForm->addRow(mStartNameRow);
   opForm->addRow(mTrackHint);
   opForm->addRow(tr("Start from"), mStartPoint);
   opForm->addRow(tr("Before Start"), mStartFetch);
@@ -363,8 +372,6 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   connect(mAdvancedFinish, &QToolButton::toggled, this, [this](bool expanded) {
     mAdvancedFinish->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
     mFinishOptions->setVisible(expanded && mOperation->currentData() == "finish");
-    const bool start = expanded && mOperation->currentData() == "start";
-    mStartFetch->setVisible(start); if (auto label = mOperationForm->labelForField(mStartFetch)) label->setVisible(start);
   });
   connect(mRun, &QPushButton::clicked, this, &GitFlowDialog::execute);
   mOutput = new QPlainTextEdit(this);
@@ -544,7 +551,8 @@ void GitFlowDialog::updatePresentation() {
   if (prefix.isEmpty()) prefix = topic == "feature" ? config.featurePrefix : topic == "release" ? config.releasePrefix
       : topic == "hotfix" ? config.hotfixPrefix : config.supportPrefix;
   mName->setProperty("flowPrefix", prefix);
-  const auto branch = prefix + mName->currentText();
+  mStartName->setProperty("flowPrefix", prefix);
+  const auto branch = prefix + (operation == "start" ? mStartName->text() : mName->currentText());
   if (operation == "start") {
     setWindowTitle(tr("Start %1").arg(label)); mHeading->setText(tr("Start a new %1").arg(topic));
     mSummary->setText(tr("Resulting branch: %1").arg(branch)); mRun->setText(tr("Start"));
@@ -577,7 +585,6 @@ void GitFlowDialog::updateNames() {
     return;
   }
   QString name = mName->currentText();
-  if (op == "start" && mPreviousOperation != "start") name.clear();
   if (op == "track" && (mPreviousOperation != "track" || topic != mPreviousTopic)) name.clear();
   bool preserve = topic == mPreviousTopic;
   mPreviousTopic = topic;
@@ -596,7 +603,7 @@ void GitFlowDialog::updateNames() {
     mName->setCurrentText(name);
   else if (op != "start" && !current.isEmpty() && mName->findText(current) >= 0)
     mName->setCurrentText(current);
-  else if (op == "start" || op == "track")
+  else if (op == "track")
     mName->setEditText(name);
   bool finish = op == "finish";
   mKeep->setEnabled(finish);
@@ -621,16 +628,17 @@ void GitFlowDialog::updateNames() {
   }
   visibility(mMessage, finish && topic != "feature");
   visibility(mTopic, false); visibility(mOperation, false);
-  visibility(mName, op == "start" || op == "track" || mFixedName.isEmpty());
+  visibility(mName, op != "start" && (op == "track" || mFixedName.isEmpty()));
+  mStartNameRow->setVisible(op == "start");
   visibility(mCommitMessage, finish);
   mFetch->setVisible(finish || op == "update"); mFetch->setText(finish ? tr("Fetch latest commits before finishing") : tr("Fetch latest commits before integrating"));
   mDeleteRemote->setVisible(finish);
   visibility(mStartPoint, op == "start");
-  visibility(mStartFetch, op == "start" && mAdvancedFinish->isChecked());
+  visibility(mStartFetch, op == "start");
   mTrackHint->setVisible(op == "track");
   mTrackHint->setText(tr("Cached remote-only branches from %1. Fetch to refresh this list, or enter a name without the configured prefix.")
                         .arg(mFlow.configuration().remote));
-  mAdvancedFinish->setVisible(finish || op == "start"); mAdvancedFinish->setText(tr("Advanced options"));
+  mAdvancedFinish->setVisible(finish); mAdvancedFinish->setText(tr("Advanced options"));
   mFinishOptions->setVisible(finish && mAdvancedFinish->isChecked());
   const auto strategy = mFinishStrategy->currentData().toInt();
   mPreserveMerges->setEnabled(finish && (strategy == git::GitFlow::Options::ConfiguredStrategy ||
@@ -644,6 +652,8 @@ void GitFlowDialog::updateNames() {
   mStartFetch->setEnabled(op == "start");
   mName->setEnabled(true);
   updatePresentation();
+  const bool compactStart = !mConfiguration && mRecoveryBox->isHidden() && op == "start";
+  setMinimumWidth(compactStart ? 300 : 520);
 }
 
 void GitFlowDialog::execute() {
@@ -679,8 +689,8 @@ void GitFlowDialog::execute() {
         ? mStartPoint->itemData(index).toString() : mStartPoint->currentText().trimmed();
   }
   QString op = mOperation->currentData().toString();
-  if (op == "start") BranchNameInput::normalize(mName->lineEdit());
-  const auto name = op == "start" ? mName->currentText() : mName->currentText().trimmed();
+  if (op == "start") BranchNameInput::normalize(mStartName);
+  const auto name = op == "start" ? mStartName->text() : mName->currentText().trimmed();
   if (op == "start" && !git::Branch::isNameValid(name)) {
     mStatus->setText(tr("Enter a valid branch name."));
     mStatus->show();
@@ -768,11 +778,14 @@ void GitFlowDialog::selectOperation(const QString &topic, const QString &operati
     mDefaultMessage = message;
   }
   adjustSize();
+  if (operation == "start") resize(300, height());
 }
 
 void GitFlowDialog::selectConfiguration() {
   mConfiguration = true;
   mPages->setCurrentIndex(0);
+  setMaximumWidth(QWIDGETSIZE_MAX);
+  setMinimumWidth(520);
   updateConfiguration(); updatePresentation(); adjustSize();
 }
 

@@ -64,7 +64,8 @@ QString worktreeGitdirs(const QString &directory, QStringList &gitdirs, const QS
   }
   gitdirs.removeDuplicates(); gitdirs.sort(); return {};
 }
-QString safety(const QString &directory, const git::MissingUpstreamBranch &branch, QStringList *directories = nullptr) {
+QString safety(const QString &directory, const git::MissingUpstreamBranch &branch, bool *unmerged = nullptr,
+               QStringList *directories = nullptr) {
   QStringList gitdirs; QString warning;
   auto error = worktreeGitdirs(directory, gitdirs, branch.name, warning);
   if (!error.isEmpty()) return error;
@@ -74,7 +75,8 @@ QString safety(const QString &directory, const git::MissingUpstreamBranch &branc
   int status = 0;
   error = run(directory, {"merge-base", "--is-ancestor", branch.oid, "HEAD"}, out, &status);
   if (!error.isEmpty()) return error;
-  return status == 0 ? QString() : QObject::tr("Not fully merged into the current branch. Keep it or merge its commits before deleting.");
+  if (unmerged) *unmerged = status == 1;
+  return status == 0 || status == 1 ? QString() : QObject::tr("Could not check whether this branch is merged.");
 }
 QString command(QProcess &p, const QByteArray &instruction, const QByteArray &expected) {
   p.write(instruction + '\n');
@@ -125,7 +127,7 @@ git::BranchCleanupResult git::BranchCleanup::inspect(const QString &directory, c
       if (QString::fromUtf8(values.value(0)) != branch.upstream) continue;
       branch.upstreamOid = QString::fromLatin1(values.value(1)); cachedSymbolic = values.value(2);
     }
-    branch.warning = fields[6].isEmpty() ? safety(directory, branch) : QObject::tr("Symbolic branches are not deleted by cleanup.");
+    branch.warning = fields[6].isEmpty() ? safety(directory, branch, &branch.unmerged) : QObject::tr("Symbolic branches are not deleted by cleanup.");
     if (!cachedSymbolic.isEmpty()) branch.warning = QObject::tr("The remote-tracking branch is symbolic. Keep the local branch.");
     for (const auto &mapping : mappings.split('\0')) {
       if (mapping.isEmpty() || mapping.startsWith('^')) continue;
@@ -139,12 +141,16 @@ git::BranchCleanupResult git::BranchCleanup::inspect(const QString &directory, c
   return result;
 }
 
-git::BranchCleanupResult git::BranchCleanup::remove(const QString &directory, const MissingUpstreamBranch &expected) {
+git::BranchCleanupResult git::BranchCleanup::remove(const QString &directory, const MissingUpstreamBranch &expected,
+    bool deleteUnmerged) {
   BranchCleanupResult result;
   auto &error = result.error;
   if (!expected.name.startsWith("refs/heads/") || !expected.upstream.startsWith("refs/remotes/origin/") ||
       expected.remote != "origin" || (!expected.pruned && !expected.advertisedMissing)) {
     error = QObject::tr("Review a local branch whose remote branch was deleted first."); return result;
+  }
+  if (expected.unmerged && !deleteUnmerged) {
+    error = QObject::tr("Explicit confirmation is required to delete an unmerged local branch."); return result;
   }
   QByteArray out;
   error = run(directory, {"check-ref-format", expected.name}, out);
@@ -162,8 +168,12 @@ git::BranchCleanupResult git::BranchCleanup::remove(const QString &directory, co
   if (!configLock.open(QIODevice::WriteOnly | QIODevice::NewOnly)) { error = QObject::tr("Repository configuration is locked by another operation."); return result; }
   auto unlockConfig = qScopeGuard([&] { configLock.close(); configLock.remove(); });
   QStringList gitdirs;
-  error = safety(directory, expected, &gitdirs);
+  bool unmerged = false;
+  error = safety(directory, expected, &unmerged, &gitdirs);
   if (!error.isEmpty()) return result;
+  if (unmerged && !deleteUnmerged) {
+    error = QObject::tr("The branch is not merged. Review and confirm its deletion again."); return result;
+  }
   std::vector<std::unique_ptr<QFile>> headLocks;
   auto unlockHeads = qScopeGuard([&] { for (const auto &lock : headLocks) { lock->close(); lock->remove(); } });
   for (const auto &gitdir : gitdirs) {
@@ -177,7 +187,8 @@ git::BranchCleanupResult git::BranchCleanup::remove(const QString &directory, co
     for (const auto &branch : now.branches)
       if (branch.name == expected.name && branch.oid == expected.oid && branch.remoteRef == expected.remoteRef && branch.upstream == expected.upstream &&
           branch.rawUrls == expected.rawUrls && branch.resolvedFetchUrl == expected.resolvedFetchUrl &&
-          branch.fetchMappings == expected.fetchMappings && branch.pruned == expected.pruned && branch.upstreamOid == expected.upstreamOid)
+          branch.fetchMappings == expected.fetchMappings && branch.pruned == expected.pruned && branch.upstreamOid == expected.upstreamOid &&
+          branch.unmerged == expected.unmerged)
         return branch.warning;
     return QObject::tr("The branch or its upstream changed. Review cleanup again.");
   };
@@ -197,7 +208,7 @@ git::BranchCleanupResult git::BranchCleanup::remove(const QString &directory, co
   if (!replacement.open(QIODevice::ReadOnly)) { error = replacement.errorString(); return result; }
   const auto updatedConfig = replacement.readAll();
   QProcess refs; refs.setProcessEnvironment(environment()); refs.setWorkingDirectory(directory);
-  refs.start("git", {"update-ref", "--no-deref", "-m", "remove merged branch with deleted upstream", "--stdin"});
+  refs.start("git", {"update-ref", "--no-deref", "-m", "remove reviewed branch with deleted upstream", "--stdin"});
   if (!refs.waitForStarted(10000)) { error = refs.errorString(); return result; }
   auto stop = qScopeGuard([&] { if (refs.state() != QProcess::NotRunning) { refs.kill(); refs.waitForFinished(); } });
   error = command(refs, "start", "start: ok");

@@ -35,6 +35,9 @@ public:
   bool wasRejected() const { return mRejected; }
   QString rejectionDetails() const { return mRejections.join('\n'); }
   QString diagnosticDetails() const { return (mDiagnosticOutput + '\n' + rejectionDetails()).trimmed(); }
+  void setPushLease(const QString &destination, const git::Id &expected,
+                    const git::Id &source);
+  bool leaseRejected() const { return mLeaseRejected; }
   void setCanceled(bool canceled);
 
   void storeDeferredCredentials();
@@ -108,6 +111,10 @@ private:
   size_t mBytesReceived = 0;
   std::atomic_bool mCanceled{false};
   std::atomic_bool mRejected{false};
+  std::atomic_bool mLeaseRejected{false};
+  QString mLeaseDestination;
+  git::Id mLeaseExpected;
+  git::Id mLeaseSource;
   QString mDiagnosticOutput;
   QStringList mRejections;
 

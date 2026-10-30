@@ -2128,7 +2128,7 @@ private slots:
     auto operations = dialog->findChild<QComboBox *>("FlowOperation");
     auto model = qobject_cast<QStandardItemModel *>(operations->model());
     QVERIFY(model && !model->item(operations->findData("finish"))->isEnabled());
-    dialog->findChild<QComboBox *>("FlowBranchName")->setEditText("1.x");
+    dialog->findChild<QLineEdit *>("FlowStartName")->setText("1.x");
     auto start = dialog->findChild<QComboBox *>("FlowStartPoint");
     int tag = start->findData("refs/tags/old-release");
     QVERIFY(tag >= 0);

@@ -528,7 +528,8 @@ private slots:
     for (auto entry : f.pushes().first()->findChildren<LogEntry *>())
       failure |= entry->kind() == LogEntry::Error;
     QVERIFY(failure);
-    QVERIFY(f.view()->isLogVisible());
+    QVERIFY(!f.view()->isLogVisible());
+    QVERIFY(f.view()->findChild<QMessageBox *>("PushErrorDialog"));
   }
   void failedCommitDoesNotPushAndRetainsDraft() {
     Fixture f;

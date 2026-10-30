@@ -137,6 +137,7 @@ public:
   void setName(const QString &name);
 
   QString url() const;
+  QString pushUrl() const;
   void setUrl(const QString &url);
 
   struct Head { QString name; Id target; };

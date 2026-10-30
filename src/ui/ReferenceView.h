@@ -28,7 +28,7 @@ class ReferenceView : public QTreeView {
 
 public:
   enum Role { QualifiedNameRole = Qt::UserRole + 1, StashCommitRole, StashIdRole,
-              SubtreeRecordRole, SubtreePrefixRole, FilterTextRole };
+              SubtreeRecordRole, SubtreePrefixRole, FilterTextRole, AlertTrackingRole };
   enum Kind {
     InvalidRef = 0x1, // invalid element
     DetachedHead = 0x2,
@@ -69,11 +69,13 @@ signals:
 
 protected:
   void showEvent(QShowEvent *event) override;
+  void keyPressEvent(QKeyEvent *event) override;
   void contextMenuEvent(QContextMenuEvent *event) override;
 
   void checkout(git::Reference &ref);
 
 private:
+  void promptToDeleteBranch(const git::Reference &ref);
   void restoreExpansion();
   bool mPopup;
   bool mHierarchical = false;

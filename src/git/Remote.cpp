@@ -536,6 +536,11 @@ void Remote::setName(const QString &name) {
 
 QString Remote::url() const { return git_remote_url(d.data()); }
 
+QString Remote::pushUrl() const {
+  const char *configured = git_remote_pushurl(d.data());
+  return configured ? QString::fromUtf8(configured) : url();
+}
+
 void Remote::setUrl(const QString &url) {
   git_repository *repo = git_remote_owner(d.data());
   git_remote_set_url(repo, git_remote_name(d.data()), url.toUtf8());

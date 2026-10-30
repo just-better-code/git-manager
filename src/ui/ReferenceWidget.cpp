@@ -85,13 +85,15 @@ public:
   SelectionModel(QAbstractItemModel *model, const git::Repository &repo)
       : QItemSelectionModel(model), mRepo(repo) {}
 
+  void setPersistent(bool persistent) { mPersistent = persistent; }
+
   void setCurrentIndex(const QModelIndex &index,
                        QItemSelectionModel::SelectionFlags command) override {
     QModelIndex current = index;
     git::Reference head = mRepo.head();
     bool all = mRepo.appConfig().value<bool>(ConfigKeys::kRefsKey, true);
     git::Reference ref = index.data(Qt::UserRole).value<git::Reference>();
-    if (all && ref && !ref.isHead() && !ref.isStash() && head.isValid() && !index.data(ReferenceView::SubtreeRecordRole).isValid())
+    if (!mPersistent && all && ref && !ref.isHead() && !ref.isStash() && head.isValid() && !index.data(ReferenceView::SubtreeRecordRole).isValid())
       current = findReference(model(), head);
 
     QItemSelectionModel::setCurrentIndex(current, command);
@@ -99,6 +101,7 @@ public:
 
 private:
   git::Repository mRepo;
+  bool mPersistent = false;
 };
 
 } // namespace
@@ -109,6 +112,7 @@ void ReferenceWidget::offerMissingUpstreamCleanup(const QString &remote, const Q
 
 void ReferenceWidget::setPersistent(bool persistent) {
   mPersistent = persistent;
+  static_cast<SelectionModel *>(mView->selectionModel())->setPersistent(persistent);
   mView->setHierarchical(persistent);
   mView->setMaximumHeight(persistent ? QWIDGETSIZE_MAX : 200);
   mView->setSizePolicy(QSizePolicy::Preferred,

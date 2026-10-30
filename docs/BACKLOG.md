@@ -1,5 +1,21 @@
 # Вхідні репорти
 
+## B081 — Дії з гілкою з дерева та клавіша Delete
+
+- Референс `.reference/Screenshot_20261030_085104.png`: ПКМ локальної гілки містить Checkout, Merge, Rebase, Fast-Forward Merge, Push, Push To, Log, Reset, Reset Advanced, Rename, Delete, Set Tracked Branch, Stop Tracking і Copy.
+- Клавіша Delete на вибраній гілці має відкривати чинний діалог видалення. Пункти меню повинні викликати реальні підтримувані дії з конкретної вибраної гілки, без заглушок; небезпечні сценарії лишаються під чинним review/confirmation. Зберегти команди для remote branches, tags і stash.
+- Виконавця запущено одразу; зміни обмежені ReferenceView та цільовим тестом, збірка централізована після freeze.
+- Доставлено у 0.9.6. Меню підключене до чинних handlers; Delete працює на вибраній неактивній локальній гілці. Прибрано legacy перенаправлення selection на HEAD у persistent tree; робочий контекст збережений на HEAD. BranchTracking: **29 pass**, без skips; screenshot меню переглянутий.
+
+## B077–B080 — Стабільність панелей, rebase Push, видалені remote-гілки, New Feature
+
+- B077: під час комітів вікно й панелі самовільно змінюють розміри; зберігати геометрію користувача при refresh/commit.
+- B078: non-fast-forward після rebase не означає нові remote-правки. Приклад користувача: `7cb04c5b` і `ac8f07cf` мають ідентичні правки за range-diff. Потрібні Fetch, review і явний Force Push із lease; без автоматичного force та без безумовної поради merge.
+- B079: відсутні remote-гілки не блокують Fetch; review дозволяє явно видалити навіть unmerged local branch; видалені remote refs мають зникати з дерева.
+- B080: New Feature — звичайне текстове Name на всю ширину, вдвічі вужчий діалог, без Advanced Options.
+- Чотирьох medium-виконавців запущено одразу; збірка й цільові перевірки централізовано після freeze. Особиста перевірка ще очікується.
+- Доставлено `build/packages/git-manager_0.9.6_amd64.deb`, SHA-256 `1cbf3245b127fba92de48c6c27e4b956ccbefba9ee5c39907bf13fcdb58d46e2`. Package verifier пройшов із фактичним запуском binary та engine. Output відкривається лише явно; Main/History geometry перевірені після commit/error/refresh. PushWorkflow, BranchNaming, GitFlowRemoteStart, WorkspacePanels пройшли; CommitWorkflow: 18 сценаріїв пройшли спочатку, застаріле очікування auto-Output оновлене й цей сценарій окремо повторно пройшов. Start Support теж пройшов. Нові референси 30 жовтня враховані; screenshots New Feature/menu/tracking переглянуті. Особисте схвалення користувача ще очікується.
+
 ## B074–B076 — Усі помилки діалогами, upstream і звичайний Fetch
 
 - Прямі репорти користувача після 0.9.4: Pull preflight лишав причину лише в Output; local feature/smart-actions не мав upstream попри origin branch; технічний Prune and Review на ordinary Fetch незрозумілий. Виконавців запущено одразу; документацію оновлено після доставки.
