@@ -299,7 +299,7 @@ private slots:
     QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 15000); QVERIFY(!finished.first()[1].toBool());
     auto dialog = view->findChild<QMessageBox *>("PushErrorDialog"); QVERIFY(dialog);
     QVERIFY(dialog->text().contains("destination refs/heads/main"));
-    QVERIFY(dialog->text().contains("Fetch")); QVERIFY(dialog->text().contains("merge"));
+    QVERIFY(dialog->text().contains("Fetch")); QVERIFY(dialog->text().contains("Force With Lease"));
     QVERIFY(dialog->findChild<QPushButton *>("FetchRejectedPushRemote"));
     QCOMPARE(git(remote.path(), {"rev-parse", "main"}), remoteBefore);
     QVERIFY(!dialog->text().contains("-11"));
