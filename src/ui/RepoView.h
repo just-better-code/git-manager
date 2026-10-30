@@ -393,6 +393,9 @@ private slots:
 signals:
   void commitCreated();
   void remoteOperationFinished(const QString &operation, bool success);
+  void fetchAvailabilityChanged(const QString &path, const QString &remote,
+      const QString &expectedUrl, const QString &currentUrl, bool success,
+      const QString &reason);
   void checkoutSucceeded();
   void statusChanged(bool dirty);
   void loadingChanged(bool loading);

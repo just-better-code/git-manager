@@ -1707,6 +1707,11 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
           }
         }
 
+        const auto currentRemote = mRepo.lookupRemote(remote.name());
+        emit fetchAvailabilityChanged(mRepo.dir(false).path(), remote.name(),
+            expectedUrl, currentRemote.isValid() ? currentRemote.url() : QString(),
+            bool(result) && !mCallbacks->isCanceled(), reason);
+
         if (!success && !mCallbacks->isCanceled()) {
           if (entry && !entry->parent()) mLogRoot->addEntries({entry.data()});
           showFetchError(this, reason, mCallbacks->diagnosticDetails(), remote.name(), automatic);

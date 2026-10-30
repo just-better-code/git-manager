@@ -1,5 +1,12 @@
 # Вхідні репорти
 
+## B085 — Позначати недоступний remote репозиторій у лівій панелі
+
+- Репорт користувача після startup Fetch: `ERROR: Repository not found`. Якщо фактичний Fetch повідомив, що remote репозиторій відсутній або недоступний, перекреслювати назву відповідного локального репозиторію в лівій панелі й показувати tooltip із причиною та назвою remote. Не стверджувати, що remote видалено: можлива відмова в доступі.
+- Стан прив'язати до нормалізованого шляху, врахувати ручний і фоновий Fetch, Open/Recent/group/filter рядки; успішний Fetch прибирає позначку. Загальні мережеві збої не повинні перекреслювати назву. Не змінювати Git config або remote.
+- Виконавця запущено одразу; production і цільові тести, без локального build/commit. Центральна збірка після freeze.
+- Доставлено 0.9.10: actual Fetch completion передає path/remote/URL/outcome у sidebar; session state перекреслює Open/Recent/group/filter rows і показує причину в tooltip. Успіх скидає лише matching remote; stale URL й timeout не створюють нової позначки. RepositoryGroups **5 pass**, без skips, включно з real Fetch зняттям позначки; screenshot перекреслення переглянуто. Package verifier пройшов: `build/packages/git-manager_0.9.10_amd64.deb`, SHA-256 `0076072d22ec1a21912c917b819cb485c9bda8badd50dcdb296a9d5e098b9ed8`. Особиста перевірка очікується; remote недоступність не доводить його видалення.
+
 ## B084 — Документні індикатори staging у списках файлів
 
 - Референс користувача 2026-10-30: `.reference/codex-clipboard-xyUC3I.png`. У верхньому unstaged списку жовтий контур документа; у нижньому staged — документ із позначкою. Замінити лише візуалізацію staging checkbox у Main і Commit, зберегти штатні Stage/Unstage через клік, клавіатуру, accessibility та окремий partial стан.

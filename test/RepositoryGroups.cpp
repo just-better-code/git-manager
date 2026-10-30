@@ -1,17 +1,21 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
+#include "git/Config.h"
 #include "conf/RepositoryGroups.h"
 #include "conf/RecentRepositories.h"
+#include "conf/RecentRepository.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
 #include "ui/SideBar.h"
 #include "ui/TabWidget.h"
 #include <QAbstractItemModelTester>
 #include <QFile>
+#include <QFont>
 #include <QLineEdit>
 #include <QMimeData>
 #include <QProcess>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QTreeView>
 
 class TestRepositoryGroups : public QObject {
@@ -131,6 +135,79 @@ private slots:
     QVERIFY(QFileInfo::exists(first->dir(false).path()));
     QVERIFY(QFileInfo::exists(second->dir(false).path()));
     reopened->close(); QTRY_VERIFY(reopened.isNull());
+  }
+
+  void unavailableRemoteMarksEveryRepositoryRow() {
+    Test::ScratchRepository repo;
+    QTemporaryDir bare;
+    QCOMPARE(QProcess::execute("git", {"init", "--bare", bare.path()}), 0);
+    repo->appConfig().setValue("autofetch.enable", false);
+    const auto path = repo->dir(false).path();
+    const auto origin = repo->addRemote("origin", "https://example.invalid/missing.git");
+    const auto backup = repo->addRemote("backup", bare.path());
+    QSettings().remove("repositories/groups");
+    auto groups = RepositoryGroups::instance();
+    const auto groupId = groups->create("Unavailable fixture");
+    QVERIFY(groups->addRepository(groupId, path));
+    RecentRepositories::instance()->add(path);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto sidebar = window->findChild<SideBar *>();
+    auto tree = sidebar->findChild<QTreeView *>("RepositoriesTree");
+    auto filter = sidebar->findChild<QLineEdit *>("RepositoriesFilter");
+    auto model = tree->model();
+    auto leaf = [model, &path](const QString &section) {
+      const auto root = named(model, section);
+      for (int i = 0; i < model->rowCount(root); ++i) {
+        const auto index = model->index(i, 0, root);
+        if (index.data(Qt::UserRole).toString() == RepositoryGroups::normalizedPath(path)) return index;
+      }
+      return QModelIndex();
+    };
+    QTRY_VERIFY(leaf("Open").isValid() && leaf("Recent").isValid() && leaf("Unavailable fixture").isValid());
+    auto state = sidebar;
+    const auto unavailable = QString("Repository not found");
+    state->recordFetch(path, "origin", origin.url(), origin.url(), false, unavailable);
+    for (const auto &section : {"Open", "Recent", "Unavailable fixture"}) {
+      QTRY_VERIFY(leaf(section).data(Qt::FontRole).value<QFont>().strikeOut());
+      QVERIFY(leaf(section).data(Qt::ToolTipRole).toString().contains("origin"));
+      QVERIFY(leaf(section).data(Qt::ToolTipRole).toString().contains(unavailable));
+      QVERIFY(!leaf(section).data(Qt::ToolTipRole).toString().contains("example.invalid"));
+    }
+    const auto screenshots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!screenshots.isEmpty()) {
+      tree->expandAll();
+      QTest::qWait(50);
+      QVERIFY(QDir().mkpath(screenshots));
+      QVERIFY(sidebar->grab().save(QDir(screenshots).filePath("unavailable-repository.png")));
+    }
+    filter->setText("Unavailable fixture");
+    QTRY_VERIFY(leaf("Unavailable fixture").data(Qt::FontRole).value<QFont>().strikeOut());
+    filter->clear();
+    state->recordFetch(path, "backup", backup.url(), backup.url(), false, unavailable);
+    QTRY_VERIFY(leaf("Open").data(Qt::ToolTipRole).toString().contains("backup"));
+    state->recordFetch(path, "origin", origin.url(), origin.url(), true, {});
+    QTRY_VERIFY(leaf("Open").data(Qt::ToolTipRole).toString().contains("backup") &&
+                !leaf("Open").data(Qt::ToolTipRole).toString().contains("origin"));
+    state->recordFetch(path, "backup", backup.url(), backup.url(), false, "Connection timed out");
+    QVERIFY(leaf("Open").data(Qt::FontRole).value<QFont>().strikeOut());
+    state->recordFetch(path, "origin", origin.url(), "https://example.invalid/new.git", false, unavailable);
+    QVERIFY(!state->unavailableRemotes(path).contains("origin"));
+    QSignalSpy finished(window->currentView(), &RepoView::remoteOperationFinished);
+    window->currentView()->fetch(backup, false, true);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    QVERIFY(finished.first().at(1).toBool());
+    QTRY_VERIFY(!leaf("Open").data(Qt::FontRole).value<QFont>().strikeOut());
+    state->recordFetch(path, "backup", backup.url(), backup.url(), false, "Connection timed out");
+    QTRY_VERIFY(!leaf("Open").data(Qt::FontRole).value<QFont>().strikeOut());
+    groups->remove(groupId);
+    auto recent = RecentRepositories::instance();
+    for (int i = recent->count() - 1; i >= 0; --i)
+      if (RepositoryGroups::normalizedPath(recent->repository(i)->gitpath()) ==
+          RepositoryGroups::normalizedPath(path)) recent->remove(i);
+    window->close();
+    QTRY_VERIFY(window.isNull());
   }
 };
 
