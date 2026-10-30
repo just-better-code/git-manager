@@ -202,7 +202,8 @@ public:
   QFuture<git::Result> fetch(const git::Remote &remote, bool tags,
                              bool interactive, LogEntry *parent,
                              QStringList *submodules, bool prune, int depth = 0,
-                             const QStringList &refspecs = {}, const QStringList &remember = {});
+                             const QStringList &refspecs = {}, const QStringList &remember = {},
+                             bool automatic = false);
   void promptToFetchMore();
   void promptToSetDepth();
   void queryRemoteHeads(const git::Remote &remote,

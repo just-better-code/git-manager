@@ -337,6 +337,32 @@ private slots:
     QCoreApplication::processEvents();
     QVERIFY(!errorDialog(view));
     QCOMPARE(view->findChildren<QMessageBox *>("FetchErrorDialog").size(), 1);
+    auto dialog = view->findChild<QMessageBox *>("FetchErrorDialog");
+    QVERIFY(dialog->text().contains(f.root));
+    QVERIFY(dialog->text().contains("offline"));
+    QVERIFY(dialog->text().contains("Fetch"));
+    QVERIFY(!dialog->informativeText().isEmpty());
+    QVERIFY(dialog->findChild<QPushButton *>("ConfigureFetchRemotes"));
+    auto copy = dialog->findChild<QPushButton *>("CopyOperationError");
+    QVERIFY(copy);
+    copy->click();
+    const auto copied = QApplication::clipboard()->text();
+    QVERIFY(copied.contains(f.root));
+    QVERIFY(copied.contains("offline"));
+    QVERIFY(copied.contains(dialog->informativeText()));
+  }
+  void automaticFetchIdentifiesRepositoryAndRemote() {
+    Fixture f;
+    f.repo->addRemote("origin", QDir(f.root).filePath("missing.git"));
+    f.repo->appConfig().setValue("autofetch.enable", true);
+    auto view = f.open();
+    QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("FetchErrorDialog"), 10000);
+    auto dialog = view->findChild<QMessageBox *>("FetchErrorDialog");
+    QVERIFY(dialog->text().contains("Automatic Fetch"));
+    QVERIFY(dialog->text().contains(f.root));
+    QVERIFY(dialog->text().contains("origin"));
+    QVERIFY(!dialog->informativeText().isEmpty());
+    QVERIFY(dialog->findChild<QPushButton *>("ConfigureFetchRemotes"));
   }
 };
 TEST_MAIN(TestOperationErrors)

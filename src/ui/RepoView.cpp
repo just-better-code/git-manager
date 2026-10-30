@@ -578,7 +578,11 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
 
   // Connect automatic fetch timer.
   connect(&mFetchTimer, &QTimer::timeout, this,
-          [this] { fetch(git::Remote(), false, false); });
+          [this] {
+            const bool prune = Settings::instance()->value(Setting::Id::PruneAfterFetch).toBool();
+            fetch(git::Remote(), false, false, nullptr, nullptr,
+                  mRepo.appConfig().value<bool>("autoprune.enable", prune), 0, {}, {}, true);
+          });
   // Workspace history follows the checked-out HEAD from its first load.
   // Navigation selection is independent and must not supply this initial ref.
   mCommits->setReference(mRepo.head());
@@ -1441,7 +1445,7 @@ void RepoView::startFetchTimer() {
 
   bool prune = settings->value(Setting::Id::PruneAfterFetch).toBool();
   fetch(git::Remote(), false, false, nullptr, nullptr,
-        config.value<bool>("autoprune.enable", prune));
+        config.value<bool>("autoprune.enable", prune), 0, {}, {}, true);
 
   mFetchTimer.start(config.value<int>("autofetch.minutes", minutes) * 60000);
 }
@@ -1481,13 +1485,23 @@ void addRemoteErrorActions(RepoView *view, QMessageBox *dialog) {
   });
 }
 
-void showFetchError(RepoView *view, const QString &reason, const QString &details = {}) {
-  auto dialog = new QMessageBox(QMessageBox::Warning, RepoView::tr("Fetch failed"), reason, QMessageBox::Ok, view);
+void showFetchError(RepoView *view, const QString &reason, const QString &details,
+                    const QString &remoteName, bool automatic) {
+  const QString repository = view->repo().workdir().path();
+  const QString operation = automatic ? RepoView::tr("Automatic Fetch") : RepoView::tr("Fetch");
+  auto dialog = new QMessageBox(QMessageBox::Warning, RepoView::tr("Fetch failed"),
+      RepoView::tr("%1 failed for repository '%2' from remote '%3'.")
+          .arg(operation, repository, remoteName), QMessageBox::Ok, view);
   dialog->setObjectName("FetchErrorDialog");
   dialog->setTextFormat(Qt::PlainText);
   dialog->setAttribute(Qt::WA_DeleteOnClose);
+  dialog->setInformativeText(reason);
   dialog->setDetailedText(details);
   addRemoteErrorActions(view, dialog);
+  auto configure = dialog->addButton(RepoView::tr("Configure Remotes…"), QMessageBox::ActionRole);
+  configure->setObjectName("ConfigureFetchRemotes");
+  QObject::connect(configure, &QPushButton::clicked, view,
+      [view, dialog] { dialog->accept(); view->configureSettings(ConfigDialog::Remotes); });
   dialog->open();
 }
 }
@@ -1598,12 +1612,13 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
 QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
                                      bool interactive, LogEntry *parent,
                                      QStringList *submodules, bool prune, int depth,
-                                     const QStringList &refspecs, const QStringList &remember) {
+                                     const QStringList &refspecs, const QStringList &remember,
+                                     bool automatic) {
   if (mWatcher) {
     // Queue fetch.
     connect(mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
-            [this, rmt, tags, interactive, parent, submodules, prune, depth, refspecs, remember] {
-              fetch(rmt, tags, interactive, parent, submodules, prune, depth, refspecs, remember);
+            [this, rmt, tags, interactive, parent, submodules, prune, depth, refspecs, remember, automatic] {
+              fetch(rmt, tags, interactive, parent, submodules, prune, depth, refspecs, remember, automatic);
             });
 
     return QFuture<git::Result>();
@@ -1623,7 +1638,7 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
         tr("Unable to fetch. No upstream is configured for the current "
            "branch, and there isn't a remote called 'origin'.");
     entry->addEntry(LogEntry::Error, err);
-    showFetchError(this, err);
+    showFetchError(this, err, {}, tr("no remote"), automatic);
     emit remoteOperationFinished("fetch", false);
     if (!interactive) mLogRoot->addEntries({entry.data()});
     return QFuture<git::Result>();
@@ -1638,7 +1653,7 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
     if (!current.isValid() || current.url() != expectedUrl || current.fetchRefspecs() != expectedFetch) {
       const auto reason = tr("The selected remote or its fetch configuration changed. Reopen the history dialog before fetching.");
       entry->addEntry(LogEntry::Error, reason);
-      showFetchError(this, reason);
+      showFetchError(this, reason, {}, remote.name(), automatic);
       emit remoteOperationFinished("fetch", false);
       if (!interactive) mLogRoot->addEntries({entry.data()});
       return {};
@@ -1648,7 +1663,7 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
   mWatcher = new QFutureWatcher<git::Result>(this);
   connect(
       mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
-      [this, remote, entry, interactive, ordinaryFetch = !depth && refspecs.isEmpty() && remember.isEmpty(), parent = QPointer<LogEntry>(parent), expectedUrl, expectedConfigUrl, expectedFetch, remember] {
+      [this, remote, entry, interactive, automatic, ordinaryFetch = !depth && refspecs.isEmpty() && remember.isEmpty(), parent = QPointer<LogEntry>(parent), expectedUrl, expectedConfigUrl, expectedFetch, remember] {
         if (entry) entry->setBusy(false);
 
         git::Result result = mWatcher->result();
@@ -1694,7 +1709,7 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
 
         if (!success && !mCallbacks->isCanceled()) {
           if (entry && !entry->parent()) mLogRoot->addEntries({entry.data()});
-          showFetchError(this, reason, mCallbacks->diagnosticDetails());
+          showFetchError(this, reason, mCallbacks->diagnosticDetails(), remote.name(), automatic);
         }
         if (entry && !entry->parent()) delete entry.data();
 

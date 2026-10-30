@@ -1,5 +1,12 @@
 # Вхідні репорти
 
+## B082 — Помилка «Repository not found» під час запуску
+
+- Репорт користувача: на старті Git Manager з'являється діалог `ERROR: Repository not found`.
+- Дослідити startup auto-fetch, автентифікацію та обробку remote; порівняти з ручним Fetch. Фактичні помилки мають залишатися діалогами з контекстом репозиторію, remote й операції. Не змінювати робочі репозиторії і не виводити приватні URL або секрети.
+- Виконавця запущено одразу. Власність: відповідний код і цільові тести; збірка та коміт централізовані після freeze.
+- Підтверджено startup Automatic Fetch; remote/auth path спільний із ручним Fetch. Підготовлено контекстний діалог (операція, repository, remote, raw reason, Configure Remotes, Copy Error). Центральна збірка й три targeted fetch rows пройшли (5 pass з init/cleanup), без skips. Причина серверної відмови не встановлена; очікуємо Copy Error користувача. Новий пакет ще не доставлено, доступ до користувацьких remote/config не змінено.
+
 ## B081 — Дії з гілкою з дерева та клавіша Delete
 
 - Референс `.reference/Screenshot_20261030_085104.png`: ПКМ локальної гілки містить Checkout, Merge, Rebase, Fast-Forward Merge, Push, Push To, Log, Reset, Reset Advanced, Rename, Delete, Set Tracked Branch, Stop Tracking і Copy.
