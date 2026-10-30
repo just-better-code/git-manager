@@ -1,5 +1,12 @@
 # Вхідні репорти
 
+## B083 — Кнопки не показують стан натиснення
+
+- Репорт користувача 2026-10-30: після регресії кнопки не мають видимого відгуку під час натиснення.
+- Перевірити глобальну тему, локальні стилі й власне малювання кнопок, повернути чіткий стан `pressed` у світлій і темній темах, зберігши іконки, палітру й компактний toolbar. Не додавати декоративної анімації замість звичайного Qt feedback.
+- Виконавця запущено одразу. Власність: стилі/код кнопок і цільова UI-перевірка; збірка централізована після freeze.
+- Причина: локальні QSS ToolBar/CommitToolBar задавали геометрію без pressed background; у темі System немає глобального pressed override CustomTheme. Додано локальні palette-based hover/pressed, checked+pressed та menu-button pressed, без зміни іконок чи геометрії. Targeted ToolbarMenus pressed feedback (compact/text, checked) та actual dropdown пройшли; idle/pressed screenshots переглянуті. Доставлено `build/packages/git-manager_0.9.8_amd64.deb`, package verifier пройшов; SHA-256 `2c1d7db1ea3594837e6492cbf39ce4c143e0805f68b0143dbc0a1a6b7ce821b1`. Особиста перевірка очікується.
+
 ## B082 — Помилка «Repository not found» під час запуску
 
 - Репорт користувача: на старті Git Manager з'являється діалог `ERROR: Repository not found`.
