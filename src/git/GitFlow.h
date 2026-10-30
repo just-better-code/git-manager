@@ -99,18 +99,22 @@ private:
   void processFinished(bool success);
   bool prepareParentFetch();
   bool fastForwardFetchedParent();
+  bool validateFetchedRebase();
+  bool reconcileFetchedUpstream();
+  void finishUpstreamMerge();
   void complete(bool success);
   QString mWorkdir;
   QProcess mProcess;
   std::unique_ptr<QLockFile> mLock;
   bool mRunning = false;
   QString mInitialRemote;
-  enum Phase { Engine, Fetch, RemoteProbe, RemoteCleanup } mPhase = Engine;
+  enum Phase { Engine, Fetch, UpstreamMerge, RemoteProbe, RemoteCleanup } mPhase = Engine;
   QStringList mEngineArguments;
   QString mProcessOutput;
   QJsonObject mSavedOptions;
   bool mDeleteRemote = false, mAborting = false;
   QString mFetchParent, mFetchParentId, mFetchSource, mFetchHead;
+  QString mFetchBranch, mFetchUpstream, mFetchBranchRemote, mFetchBranchMerge;
 };
 } // namespace git
 #endif

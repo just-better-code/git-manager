@@ -16,6 +16,9 @@
 #include "git/Patch.h"
 #include "git/IndexEditorState.h"
 #include <QModelIndexList>
+#include <QPointer>
+#include <atomic>
+#include <memory>
 #include "conf/Settings.h"
 
 class QTreeView;
@@ -28,6 +31,7 @@ class SideBySideDiff;
 class QLineEdit;
 class QMenu;
 class QAction;
+class QPlainTextEdit;
 
 // button in treeview:
 // https://stackoverflow.com/questions/40716138/how-to-add-a-button-to-a-qtreeview-row
@@ -88,6 +92,9 @@ private:
   void prepareBlockTransfer(const git::Patch &display, bool stage);
   void transferBlock(int block);
   void updateBlockTransferAvailability();
+  void cancelForcedComparison();
+  void forceComparison(const git::Patch &patch, const git::Id &oldId,
+                       const QString &name, bool working);
 
   DiffTreeModel *mDiffTreeModel{nullptr};
   TreeView *stagedFiles{nullptr};
@@ -137,6 +144,11 @@ private:
   QList<QAction *> mViewActions;
   QAction *mDiffNotice{nullptr};
   QLabel *mDiffTitle{nullptr};
+  QPointer<QAction> mForceCompare;
+  QPlainTextEdit *mLimitedUnified{nullptr};
+  QMetaObject::Connection mForceConnection;
+  quint64 mCompareGeneration = 0;
+  std::shared_ptr<std::atomic_bool> mCompareCancelled;
   git::Patch mWorkdirPatch;
   QByteArray mWorkdirSnapshot;
   git::IndexEditorSnapshot mBlockSnapshot;

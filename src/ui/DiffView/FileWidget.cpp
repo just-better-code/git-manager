@@ -1,5 +1,6 @@
 
 #include "FileWidget.h"
+#include "DiffView.h"
 #include "DisclosureButton.h"
 #include "EditButton.h"
 #include "DiscardButton.h"
@@ -442,8 +443,7 @@ FileWidget::FileWidget(DiffView *view, const git::Diff &diff,
   if (mShowDiff) {
     updatePatch(patch, staged, name, path, submodule);
   } else {
-    mHunkLayout->addWidget(addLargeDiffNotice(size, changedLines, tooBig, patch,
-                                              staged, name, path, submodule));
+    mHunkLayout->addWidget(addLargeDiffNotice(size, changedLines, tooBig, name));
   }
 
   // LFS
@@ -626,10 +626,7 @@ QWidget *FileWidget::addImage(DisclosureButton *button, const git::Patch patch,
 }
 
 QWidget *FileWidget::addLargeDiffNotice(qint64 size, qint64 changedLines,
-                                        bool tooBig, const git::Patch &patch,
-                                        const git::Patch &staged,
-                                        const QString &name,
-                                        const QString &path, bool submodule) {
+                                        bool tooBig, const QString &name) {
   Theme *theme = Application::theme();
   QColor background = theme->notice(Theme::Notice::Background);
   QColor foreground = theme->notice(Theme::Notice::Foreground);
@@ -659,15 +656,13 @@ QWidget *FileWidget::addLargeDiffNotice(qint64 size, qint64 changedLines,
       QString("font-weight: bold; color: %1;").arg(foreground.name()));
   layout->addWidget(label, 1);
 
-  QPushButton *loadButton = new QPushButton(tr("Load Diff"), notice);
+  QPushButton *loadButton = new QPushButton(tr("Force Compare"), notice);
   layout->addWidget(loadButton);
 
   connect(loadButton, &QPushButton::clicked,
-          [this, notice, patch, staged, name, path, submodule] {
-            mShowDiff = true;
-            mHunkLayout->removeWidget(notice);
-            notice->deleteLater();
-            updatePatch(patch, staged, name, path, submodule);
+          [this, name] {
+            emit mView->forceCompareRequested(name,
+                mModelIndex.data(Qt::CheckStateRole).toInt() == Qt::Checked);
           });
 
   return notice;

@@ -104,6 +104,23 @@ private slots:
     QCOMPARE(f.config("branch.main.remote"), QByteArray("backup"));
     QCOMPARE(f.config("branch.main.merge"), QByteArray("refs/heads/deploy"));
   }
+  void ordinaryPushToExistingRemoteBranchRepairsMissingTracking() {
+    Fixture f;
+    // CLI publication without -u creates the remote branch and cached ref,
+    // but leaves the local branch without upstream configuration.
+    git(f.root, {"push", "origin", "main"});
+    QVERIFY(f.config("branch.main.remote").isEmpty());
+    QVERIFY(f.config("branch.main.merge").isEmpty());
+    const auto remoteHead = git(f.bare, {"rev-parse", "refs/heads/main"});
+    auto view = f.open(); QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->push();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    QVERIFY(finished.last()[1].toBool());
+    QCOMPARE(f.config("branch.main.remote"), QByteArray("origin"));
+    QCOMPARE(f.config("branch.main.merge"), QByteArray("refs/heads/main"));
+    QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/main"}), remoteHead);
+    QVERIFY(git::Branch(f.repo->head()).upstream().isValid());
+  }
   void firstPushFailuresNeverSetTracking_data() {
     QTest::addColumn<QString>("failure");
     QTest::newRow("non fast-forward") << QString("diverged");

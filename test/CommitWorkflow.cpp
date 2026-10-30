@@ -5,19 +5,32 @@
 #include "git/Config.h"
 #include "git/Signature.h"
 #include "git/Tree.h"
+#include "git/CommitScope.h"
 #include "log/LogEntry.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
 #include "ui/CommitEditor.h"
+#include "ui/ToolBar.h"
+#include "ui/DoubleTreeWidget.h"
+#include "ui/TreeView.h"
 #include <QCheckBox>
 #include <QDialog>
 #include <QFile>
 #include <QFutureWatcher>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QTextEdit>
+#include <QToolButton>
+#include <QLineEdit>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <functional>
 
 namespace {
 QByteArray runGit(const QString &directory, const QStringList &args) {
@@ -69,6 +82,8 @@ struct Fixture {
     window->show();
     if (!QTest::qWaitForWindowExposed(window)) qFatal("Fixture window failed to open");
     Test::refresh(view(), dirty);
+    if (auto files = view()->findChild<DoubleTreeWidget *>())
+      for (auto tree : files->findChildren<TreeView *>()) tree->clearSelection();
     view()->commit();
   }
   RepoView *view() { return window->currentView(); }
@@ -96,6 +111,308 @@ struct Fixture {
 class TestCommitWorkflow : public QObject {
   Q_OBJECT
 private slots:
+  void toolbarCommitStagesAndShowsOnlySelectedFiles_data() {
+    QTest::addColumn<int>("perspective");
+    QTest::newRow("Main") << int(RepoView::WorkingTreeLayout);
+    QTest::newRow("History") << int(RepoView::HistoryLayout);
+  }
+  void toolbarCommitStagesAndShowsOnlySelectedFiles() {
+    QFETCH(int, perspective);
+    Fixture f;
+    write(f.repo->workdir().filePath("other.txt"), "unrelated staged\n");
+    runGit(f.path(), {"add", "other.txt"});
+    write(f.repo->workdir().filePath("other.txt"), "unrelated working\n");
+    f.open();
+    QTRY_VERIFY(f.dialog()->isVisible() && !f.view()->isLoading());
+    f.dialog()->reject();
+    f.view()->setWorkspaceLayout(static_cast<RepoView::WorkspaceLayout>(perspective));
+    auto files = f.view()->findChild<DoubleTreeWidget *>(); QVERIFY(files);
+    auto working = files->findChild<TreeView *>("Unstaged"); QVERIFY(working);
+    QModelIndex selected;
+    std::function<void(const QModelIndex &)> find = [&](const QModelIndex &parent) {
+      for (int row = 0; row < working->model()->rowCount(parent); ++row) {
+        const auto index = working->model()->index(row, 0, parent);
+        if (index.data(Qt::EditRole).toString() == "file.txt") selected = index;
+        find(index);
+      }
+    };
+    find({}); QVERIFY(selected.isValid());
+    for (auto tree : files->findChildren<TreeView *>()) tree->clearSelection();
+    working->setCurrentIndex(selected);
+    working->selectionModel()->select(selected, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    QCOMPARE(files->selectedFiles(), QStringList{"file.txt"});
+    auto toolbar = f.window->toolBar(); toolbar->applyCommands({"commit"}, false);
+    QVERIFY(!toolbar->actions().isEmpty());
+    auto action = toolbar->actions().first();
+    auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action)); QVERIFY(button);
+    QTRY_VERIFY(button->isVisible() && button->isEnabled());
+    f.window->activateWindow(); QTest::mouseClick(button, Qt::LeftButton);
+    QTRY_VERIFY(f.dialog()->isVisible());
+    auto commitFiles = f.dialog()->findChild<TreeView *>("CommitFiles"); QVERIFY(commitFiles);
+    QTRY_COMPARE(commitFiles->model()->rowCount(), 1);
+    const auto row = commitFiles->model()->index(0, 0);
+    QCOMPARE(row.data(Qt::EditRole).toString(), QString("file.txt"));
+    QCOMPARE(row.data(Qt::CheckStateRole).toInt(), int(Qt::Checked));
+    QCOMPARE(runGit(f.path(), {"show", ":file.txt"}), QByteArray("working"));
+    QCOMPARE(runGit(f.path(), {"show", ":other.txt"}), QByteArray("unrelated staged"));
+    auto filesTemplate = f.dialog()->findChild<QAction *>("CommitTemplateExample8");
+    QVERIFY(filesTemplate); filesTemplate->trigger();
+    QVERIFY(f.message()->toPlainText().contains("file.txt"));
+    QVERIFY(!f.message()->toPlainText().contains("other.txt"));
+    f.message()->setPlainText("Selected from toolbar");
+    f.dialog()->reject();
+    QCOMPARE(runGit(f.path(), {"show", ":file.txt"}), QByteArray("working"));
+    // Staging moves this row out of Unstaged. The second command must again
+    // have an explicit selection; an empty selection intentionally uses index.
+    working = files->findChild<TreeView *>("Staged"); QVERIFY(working);
+    selected = {}; find({}); QVERIFY(selected.isValid());
+    for (auto tree : files->findChildren<TreeView *>()) tree->clearSelection();
+    working->setCurrentIndex(selected);
+    working->selectionModel()->select(selected, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    QCOMPARE(files->selectedFiles(), QStringList{"file.txt"});
+    f.window->activateWindow(); QTest::mouseClick(button, Qt::LeftButton);
+    QTRY_VERIFY(f.dialog()->isVisible());
+    QTRY_COMPARE(commitFiles->model()->rowCount(), 1);
+    QCOMPARE(f.message()->toPlainText(), QString("Selected from toolbar"));
+    QTRY_VERIFY(f.submit()->isEnabled()); f.submit()->click();
+    QTRY_VERIFY(!f.dialog()->isVisible());
+    const auto commit = f.repo->head().target();
+    QCOMPARE(commit.blob("file.txt").content(), QByteArray("working\n"));
+    QVERIFY(!commit.blob("other.txt").isValid());
+    QCOMPARE(runGit(f.path(), {"show", ":other.txt"}), QByteArray("unrelated staged"));
+    QFile other(f.repo->workdir().filePath("other.txt")); QVERIFY(other.open(QIODevice::ReadOnly));
+    QCOMPARE(other.readAll(), QByteArray("unrelated working\n"));
+  }
+  void selectedInitialCommit() {
+    Test::ScratchRepository repo;
+    runGit(repo->workdir().path(), {"config", "user.name", "Initial Author"});
+    runGit(repo->workdir().path(), {"config", "user.email", "initial@example.test"});
+    write(repo->workdir().filePath("first.txt"), "first\n");
+    write(repo->workdir().filePath("other.txt"), "other\n");
+    runGit(repo->workdir().path(), {"add", "other.txt"});
+    QVERIFY(git::CommitScope::stageSelected(repo, {"first.txt"}).isEmpty());
+    const auto review = git::CommitScope::review(repo, {"first.txt"});
+    QVERIFY2(review.error.isEmpty(), qPrintable(review.error));
+    const auto error = git::CommitScope::commit(review, "First selected commit", repo->defaultSignature(), repo->defaultSignature());
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(repo->head().target().parents().size(), 0);
+    QCOMPARE(repo->head().target().blob("first.txt").content(), QByteArray("first\n"));
+    QVERIFY(!repo->head().target().blob("other.txt").isValid());
+    QCOMPARE(runGit(repo->workdir().path(), {"show", ":other.txt"}), QByteArray("other"));
+  }
+  void selectedCommitPreservesUnrelatedIndexAndWorking() {
+    Fixture f;
+    const auto old = f.repo->head().target();
+    write(f.repo->workdir().filePath("other.txt"), "unrelated staged\n");
+    runGit(f.path(), {"add", "other.txt"});
+    write(f.repo->workdir().filePath("other.txt"), "unrelated working\n");
+    QVERIFY2(git::CommitScope::stageSelected(f.repo, {"file.txt"}).isEmpty(), "stage selected");
+    const auto review = git::CommitScope::review(f.repo, {"file.txt"});
+    QVERIFY2(review.error.isEmpty(), qPrintable(review.error));
+    QVERIFY(review.diff.contains("working"));
+    QVERIFY(!review.diff.contains("other.txt"));
+    write(f.repo->workdir().filePath("file.txt"), "later working draft\n");
+    const auto error = git::CommitScope::commit(review, "Selected only", f.repo->defaultSignature(), f.repo->defaultSignature());
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    const auto committed = f.repo->head().target();
+    QVERIFY(committed.id() != old.id());
+    QCOMPARE(committed.blob("file.txt").content(), QByteArray("working\n"));
+    QVERIFY(!committed.blob("other.txt").isValid());
+    QCOMPARE(runGit(f.path(), {"show", ":other.txt"}), QByteArray("unrelated staged"));
+    QCOMPARE(runGit(f.path(), {"diff", "--name-only", "--cached"}), QByteArray("other.txt"));
+    QFile working(f.repo->workdir().filePath("file.txt")); QVERIFY(working.open(QIODevice::ReadOnly));
+    QCOMPARE(working.readAll(), QByteArray("later working draft\n"));
+    QFile other(f.repo->workdir().filePath("other.txt")); QVERIFY(other.open(QIODevice::ReadOnly));
+    QCOMPARE(other.readAll(), QByteArray("unrelated working\n"));
+    QFile index(review.indexPath); QVERIFY(index.open(QIODevice::ReadOnly));
+    QCOMPARE(index.readAll(), review.indexBytes);
+  }
+  void selectedCommitRejectsStaleReviewAndLocks() {
+    Fixture f;
+    const auto review = git::CommitScope::review(f.repo, {"file.txt"});
+    QVERIFY2(review.error.isEmpty(), qPrintable(review.error));
+    const auto before = f.repo->head().target().id();
+    write(f.repo->workdir().filePath("new.txt"), "other staging\n");
+    runGit(f.path(), {"add", "new.txt"});
+    QVERIFY(!git::CommitScope::commit(review, "Must refuse", f.repo->defaultSignature(), f.repo->defaultSignature()).isEmpty());
+    QCOMPARE(f.repo->head().target().id(), before);
+    const auto current = git::CommitScope::review(f.repo, {"file.txt"});
+    write(current.indexPath + ".lock", "other operation\n");
+    QVERIFY(!git::CommitScope::commit(current, "Must refuse", f.repo->defaultSignature(), f.repo->defaultSignature()).isEmpty());
+    QVERIFY(QFile::remove(current.indexPath + ".lock"));
+    write(f.repo->dir().filePath("refs/heads/main.lock"), "other operation\n");
+    QVERIFY(!git::CommitScope::commit(current, "Must refuse", f.repo->defaultSignature(), f.repo->defaultSignature()).isEmpty());
+    QVERIFY(QFile::remove(f.repo->dir().filePath("refs/heads/main.lock")));
+    QCOMPARE(f.repo->head().target().id(), before);
+    QCOMPARE(runGit(f.path(), {"show", ":new.txt"}), QByteArray("other staging"));
+  }
+  void selectedAmendPreservesRawParentsAndAuthor() {
+    Fixture f(true, true);
+    const auto original = f.repo->head().target();
+    write(f.repo->workdir().filePath("other.txt"), "unrelated staged\n");
+    runGit(f.path(), {"add", "other.txt"});
+    const auto review = git::CommitScope::review(f.repo, {"file.txt"}, true);
+    QVERIFY2(review.error.isEmpty(), qPrintable(review.error));
+    const auto error = git::CommitScope::commit(review, "Selected amend", original.author(), f.repo->defaultSignature(), true);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    const auto changed = f.repo->head().target();
+    QCOMPARE(changed.parents().size(), original.parents().size());
+    for (int i = 0; i < original.parents().size(); ++i) QCOMPARE(changed.parents()[i].id(), original.parents()[i].id());
+    QCOMPARE(changed.author().date(), original.author().date());
+    QCOMPARE(changed.author().name(), original.author().name());
+    QCOMPARE(changed.blob("file.txt").content(), QByteArray("staged\n"));
+    QVERIFY(!changed.blob("other.txt").isValid());
+    QCOMPARE(runGit(f.path(), {"show", ":other.txt"}), QByteArray("unrelated staged"));
+  }
+  void generatedMessageUsesReviewedIndexAndRequiresApply() {
+    Fixture f;
+    f.open();
+    QTRY_VERIFY(f.dialog()->isVisible() && !f.view()->isLoading());
+    f.message()->setPlainText("Existing draft");
+    // Use an explicit index scope so the fixture also covers a partial file.
+    auto editor = f.dialog()->findChild<CommitEditor *>(); QVERIFY(editor);
+    QVERIFY(editor->beginSelectedCommit({}));
+    QTcpServer server; QVERIFY(server.listen(QHostAddress::LocalHost));
+    editor->findChild<QPushButton *>("GenerateCommitMessage")->click();
+    auto generateDialog = editor->findChild<QDialog *>("GenerateMessageDialog"); QVERIFY(generateDialog);
+    generateDialog->findChild<QLineEdit *>("CommitLlmEndpoint")->setText(QString("http://127.0.0.1:%1/v1/chat/completions").arg(server.serverPort()));
+    generateDialog->findChild<QLineEdit *>("CommitLlmModel")->setText("local-test-model");
+    generateDialog->findChild<QLineEdit *>("CommitLlmKeyEnvironment")->clear();
+    generateDialog->findChild<QPushButton *>("SendCommitLlmRequest")->click();
+    QTRY_VERIFY(server.hasPendingConnections());
+    auto socket = server.nextPendingConnection(); QVERIFY(socket);
+    QByteArray request;
+    QTRY_VERIFY((request += socket->readAll()).contains("\r\n\r\n"));
+    const auto headerEnd = request.indexOf("\r\n\r\n") + 4;
+    int length = 0;
+    for (const auto &line : request.left(headerEnd).split('\n'))
+      if (line.toLower().startsWith("content-length:")) length = line.mid(15).trimmed().toInt();
+    QTRY_VERIFY((request += socket->readAll()).size() >= headerEnd + length);
+    const auto object = QJsonDocument::fromJson(request.mid(headerEnd)).object();
+    QCOMPARE(object.value("model").toString(), QString("local-test-model"));
+    const auto sent = object.value("messages").toArray().last().toObject().value("content").toString();
+    QVERIFY(sent.contains("+staged")); QVERIFY(!sent.contains("+working"));
+    const QByteArray response = R"({"choices":[{"message":{"content":"Generated subject"},"finish_reason":"stop"}]})";
+    socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(response.size()) + "\r\nConnection: close\r\n\r\n" + response);
+    socket->disconnectFromHost();
+    auto apply = generateDialog->findChild<QPushButton *>("UseGeneratedCommitMessage");
+    QTRY_VERIFY(apply->isEnabled());
+    QCOMPARE(f.message()->toPlainText(), QString("Existing draft"));
+    apply->click();
+    QCOMPARE(f.message()->toPlainText(), QString("Generated subject"));
+    f.message()->undo();
+    QCOMPARE(f.message()->toPlainText(), QString("Existing draft"));
+  }
+  void generatedMessageRejectsChangedDraftAndCancels_data() {
+    QTest::addColumn<int>("change");
+    QTest::newRow("draft") << 0;
+    QTest::newRow("staging") << 1;
+    QTest::newRow("http-error") << 2;
+  }
+  void generatedMessageRejectsChangedDraftAndCancels() {
+    QFETCH(int, change);
+    Fixture f; f.open();
+    QTRY_VERIFY(f.dialog()->isVisible() && !f.view()->isLoading());
+    auto editor = f.dialog()->findChild<CommitEditor *>(); QVERIFY(editor);
+    QTcpServer server; QVERIFY(server.listen(QHostAddress::LocalHost));
+    f.repo->appConfig().setValue("commit.llm.endpoint", QString("http://127.0.0.1:%1/v1/chat/completions").arg(server.serverPort()));
+    f.repo->appConfig().setValue("commit.llm.model", QString("test"));
+    f.repo->appConfig().setValue("commit.llm.keyEnvironment", QString());
+    f.message()->setPlainText("Before request");
+    editor->findChild<QPushButton *>("GenerateCommitMessage")->click();
+    auto dialog = editor->findChild<QDialog *>("GenerateMessageDialog"); QVERIFY(dialog);
+    dialog->findChild<QPushButton *>("SendCommitLlmRequest")->click();
+    QTRY_VERIFY(server.hasPendingConnections());
+    auto socket = server.nextPendingConnection(); QVERIFY(socket);
+    if (change == 0) f.message()->setPlainText("Newer draft");
+    if (change == 1) runGit(f.path(), {"add", "file.txt"});
+    const auto expectedDraft = f.message()->toPlainText();
+    const QByteArray response = R"({"choices":[{"message":{"content":"Late message"},"finish_reason":"stop"}]})";
+    socket->write(QByteArray(change == 2 ? "HTTP/1.1 401 Unauthorized" : "HTTP/1.1 200 OK") + "\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(response.size()) + "\r\nConnection: close\r\n\r\n" + response);
+    socket->disconnectFromHost();
+    QTRY_VERIFY(dialog->findChild<QLabel *>("CommitLlmStatus")->text().contains(change == 2 ? "Generation failed" : "not applied"));
+    if (change == 2) {
+      QTRY_VERIFY(dialog->findChild<QMessageBox *>("GitOperationErrorDialog"));
+      const auto error = dialog->findChild<QMessageBox *>("GitOperationErrorDialog");
+      QVERIFY(error->text().contains("Generate Commit Message"));
+      QVERIFY(error->informativeText().contains("401"));
+      error->accept();
+    } else QVERIFY(!dialog->findChild<QMessageBox *>("GitOperationErrorDialog"));
+    QVERIFY(!dialog->findChild<QPushButton *>("UseGeneratedCommitMessage")->isEnabled());
+    QCOMPARE(f.message()->toPlainText(), expectedDraft);
+    dialog->reject();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    const auto index = runGit(f.path(), {"write-tree"});
+    editor->findChild<QPushButton *>("GenerateCommitMessage")->click();
+    dialog = editor->findChild<QDialog *>("GenerateMessageDialog"); QVERIFY(dialog);
+    dialog->findChild<QPushButton *>("SendCommitLlmRequest")->click();
+    QTRY_VERIFY(server.hasPendingConnections());
+    auto pending = server.nextPendingConnection(); QVERIFY(pending);
+    dialog->reject();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCOMPARE(f.message()->toPlainText(), expectedDraft);
+    QCOMPARE(runGit(f.path(), {"write-tree"}), index);
+    QVERIFY(f.dialog()->isVisible());
+  }
+  void pendingGenerationSurvivesWindowDestruction() {
+    Fixture f; f.open();
+    QTRY_VERIFY(f.dialog()->isVisible() && !f.view()->isLoading());
+    const auto originalHead = runGit(f.path(), {"rev-parse", "HEAD"});
+    const auto originalIndex = runGit(f.path(), {"write-tree"});
+    auto editor = f.dialog()->findChild<CommitEditor *>(); QVERIFY(editor);
+    QTcpServer server; QVERIFY(server.listen(QHostAddress::LocalHost));
+    f.repo->appConfig().setValue("commit.llm.endpoint", QString("http://127.0.0.1:%1/v1/chat/completions").arg(server.serverPort()));
+    f.repo->appConfig().setValue("commit.llm.model", QString("test"));
+    f.repo->appConfig().setValue("commit.llm.keyEnvironment", QString());
+    f.message()->setPlainText("Draft before closing");
+    editor->findChild<QPushButton *>("GenerateCommitMessage")->click();
+    auto dialog = editor->findChild<QDialog *>("GenerateMessageDialog"); QVERIFY(dialog);
+    dialog->findChild<QPushButton *>("SendCommitLlmRequest")->click();
+    QTRY_VERIFY(server.hasPendingConnections());
+    auto socket = server.nextPendingConnection(); QVERIFY(socket);
+    // Keep the HTTP request pending while QObject child teardown aborts it.
+    f.window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QTRY_VERIFY(!f.window);
+    QTRY_COMPARE(socket->state(), QAbstractSocket::UnconnectedState);
+    QCOMPARE(runGit(f.path(), {"rev-parse", "HEAD"}), originalHead);
+    QCOMPARE(runGit(f.path(), {"write-tree"}), originalIndex);
+  }
+  void standaloneAmendUsesCommitDialog() {
+    Fixture f;
+    const auto before = f.repo->head().target();
+    f.open();
+    f.dialog()->reject();
+    auto files = f.view()->findChild<DoubleTreeWidget *>(); QVERIFY(files);
+    auto unstaged = files->findChild<TreeView *>("Unstaged"); QVERIFY(unstaged);
+    QTRY_VERIFY(unstaged->model()->rowCount() > 0);
+    auto selected = unstaged->model()->index(0, 0);
+    unstaged->setCurrentIndex(selected);
+    unstaged->selectionModel()->select(selected, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    QCOMPARE(files->selectedFiles(), QStringList{"file.txt"});
+    auto toolbar = f.window->toolBar();
+    toolbar->applyCommands({"amend", "commit"}, false);
+    auto action = f.window->findChild<QAction *>("command.amend"); QVERIFY(action);
+    auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action)); QVERIFY(button);
+    QTRY_VERIFY(button->isVisible() && button->isEnabled());
+    f.window->activateWindow();
+    QTest::mouseClick(button, Qt::LeftButton);
+    QTRY_VERIFY(f.dialog()->isVisible());
+    QVERIFY(f.amend()->isChecked());
+    QCOMPARE(f.message()->toPlainText(), before.message());
+    f.message()->setPlainText("Amended via standalone button");
+    QVERIFY(f.submit()->isEnabled());
+    QTest::mouseClick(f.submit(), Qt::LeftButton);
+    QTRY_VERIFY(!f.dialog()->isVisible());
+    const auto after = f.repo->head().target();
+    QVERIFY(after.id() != before.id());
+    QCOMPARE(after.message(), QString("Amended via standalone button"));
+    QCOMPARE(after.parents().size(), before.parents().size());
+    QCOMPARE(after.blob("file.txt").content(), QByteArray("staged\n"));
+    QFile working(f.repo->workdir().filePath("file.txt"));
+    QVERIFY(working.open(QIODevice::ReadOnly));
+    QCOMPARE(working.readAll(), QByteArray("working\n"));
+  }
   void amendPreservesParentsAuthorAndUnstagedBytes() {
     Fixture f(true, true);
     const auto before = f.repo->head().target();

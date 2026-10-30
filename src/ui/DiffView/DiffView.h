@@ -115,6 +115,7 @@ public:
   void moveRelative(int pixelsDown);
 
 signals:
+  void forceCompareRequested(const QString &path, bool staged);
   void diagnosticAdded(TextEditor::DiagnosticKind kind);
   /*!
    * Emitted when in one of the FileWidgets the stageState was changed

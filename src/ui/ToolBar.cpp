@@ -812,7 +812,7 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   connect(mUnstageAction, &QAction::triggered, this, [this] { if (currentView()) currentView()->stageSelection(false); });
   mDiscardAction = addAction(tr("Discard"));
   mDiscardAction->setObjectName("command.discard");
-  mDiscardAction->setToolTip(tr("Discard staged and working changes in selected modified or deleted files. Other files and untracked files are kept."));
+  mDiscardAction->setToolTip(tr("Discard staged and working changes in selected files. Selected new files are deleted after confirmation; other files are kept."));
   connect(mDiscardAction, &QAction::triggered, this, [this] { if (auto view = currentView()) view->discardSelection(); });
   mCommitAction = addAction(tr("Commit"));
   connect(mCommitAction, &QAction::triggered, this, [this] { if (currentView()) currentView()->commit(); });

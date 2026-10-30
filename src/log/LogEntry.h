@@ -50,6 +50,11 @@ public:
                         const QString &title = QString());
   LogEntry *lastEntry() const;
 
+  // Recovery dialogs can claim an error (or an entire operation) so that the
+  // common presenter does not show a second dialog for the same failure.
+  void setErrorDialogHandled(bool handled = true) { mErrorDialogHandled = handled; }
+  bool errorDialogHandled() const;
+
   int progress() const { return mProgress; }
   void setBusy(bool busy);
 
@@ -58,6 +63,7 @@ signals:
   void entriesAboutToBeInserted(LogEntry *entry, int row, int count = 1);
   void entriesInserted();
   void errorInserted();
+  void errorAdded(LogEntry *entry);
 
 private:
   Kind mKind = Entry;
@@ -69,6 +75,7 @@ private:
 
   QTimer mTimer;
   int mProgress = -1;
+  bool mErrorDialogHandled = false;
 };
 
 #endif

@@ -8,4 +8,4 @@ The application renders `currentColor` using its current palette.
 See LICENSE for the ISC and Feather MIT notices, retained in full.
 Add new command icons from this same revision and style (24 × 24, 2 px stroke).
 
-Application icon: `git-fork`. `rsrc/linux/git-manager.svg` changes only its stroke to neutral gray for the launcher; PNG sizes derive from that SVG. The in-app icon uses the current palette.
+The application and Linux launcher use the user-provided original PNG at `rsrc/git-manager.png`. Lucide icons remain in use for commands; legacy launcher assets in `rsrc/linux/` are no longer installed.

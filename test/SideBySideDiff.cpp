@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
 #include "ui/SideBySideDiff.h"
+#include "ui/Icons.h"
 #include "ui/DiffEditor.h"
 #include "git/IndexEditorState.h"
 #include <QPlainTextEdit>
@@ -19,6 +20,25 @@
 class TestSideBySideDiff : public QObject {
   Q_OBJECT
 private slots:
+  void actionCenteredInLongInsertion() {
+    QByteArray added;
+    for (int i = 0; i < 12; ++i) added += "added " + QByteArray::number(i) + '\n';
+    SideBySideDiff view;
+    view.resize(1100, 520); view.setContextLines(-1);
+    view.setPatch(git::Patch::fromBuffers("head\ntail\n", "head\n" + added + "tail\n", "center.txt", "center.txt", -1));
+    view.setRevertEnabled(true); view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto editor = view.findChild<DiffEditor *>("DiffNew"); QVERIFY(editor);
+    QTRY_VERIFY(view.findChild<QToolButton *>("RevertDiffBlock"));
+    auto button = view.findChild<QToolButton *>("RevertDiffBlock");
+    QTRY_VERIFY(button->isVisible());
+    const auto first = editor->cursorRect(QTextCursor(editor->document()->findBlockByNumber(1))).top() + editor->viewport()->y();
+    const auto last = editor->cursorRect(QTextCursor(editor->document()->findBlockByNumber(13))).top() + editor->viewport()->y();
+    QCOMPARE(button->y(), qRound((first + last - button->height()) / 2.));
+    QVERIFY(button->y() > first + button->height());
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) { QDir().mkpath(shots); QVERIFY(view.grab().save(QDir(shots).filePath("centered-diff-action.png"))); }
+  }
   void overviewNavigatesIndependentSourceLinesWithFolds_data() {
     QTest::addColumn<bool>("removed");
     QTest::newRow("insertion") << false;
@@ -112,19 +132,20 @@ private slots:
     QTest::addColumn<QByteArray>("before");
     QTest::addColumn<QByteArray>("after");
     QTest::addColumn<QString>("glyph");
+    QTest::addColumn<int>("targetCount");
     const QByteArray oldPrefix("header\npivot\nsame0\nsame1\nsame2\nsame3\nsame4\nsame5\n");
     const QByteArray newPrefix("header\nextra0\nextra1\nextra2\npivot\nsame0\nsame1\nsame2\nsame3\nsame4\nsame5\n");
     for (int mode = 0; mode < 3; ++mode) {
       const auto label = QByteArray(mode == 0 ? "discard" : mode == 1 ? "stage" : "unstage");
       QTest::newRow((label + " insertion").constData()) << mode
           << oldPrefix + "last\n" << newPrefix + "added\nlast\n"
-          << QString::fromUtf8(mode == 1 ? "←" : "×");
+          << QString::fromUtf8(mode == 1 ? "←" : "×") << (mode == 1 ? 0 : 1);
       QTest::newRow((label + " deletion").constData()) << mode
           << oldPrefix + "removed\nlast\n" << newPrefix + "last\n"
-          << QString::fromUtf8(mode == 1 ? "×" : "→");
+          << QString::fromUtf8(mode == 1 ? "×" : "→") << (mode == 1 ? 1 : 0);
       QTest::newRow((label + " replacement").constData()) << mode
           << oldPrefix + "old\nlast\n" << newPrefix + "new\nlast\n"
-          << QString::fromUtf8(mode == 1 ? "←" : "→");
+          << QString::fromUtf8(mode == 1 ? "←" : "→") << 1;
     }
   }
   void canonicalBlockActionsFollowSourceAndTarget() {
@@ -132,6 +153,7 @@ private slots:
     QFETCH(QByteArray, before);
     QFETCH(QByteArray, after);
     QFETCH(QString, glyph);
+    QFETCH(int, targetCount);
     SideBySideDiff view;
     view.resize(1200, 500);
     view.setPatch(git::Patch::fromBuffers(before, after, "actions.txt", "actions.txt", -1));
@@ -148,13 +170,23 @@ private slots:
     };
     QTRY_VERIFY(targetButton());
     auto button = targetButton();
-    QCOMPARE(button->text(), glyph);
+    if (glyph == QString::fromUtf8("×")) {
+      QCOMPARE(button->text(), glyph);
+      QVERIFY(button->icon().isNull());
+    } else {
+      QVERIFY(button->text().isEmpty());
+      const auto expected = Icons::get(mode == 1 ? "chevron-left" : "chevron-right");
+      QCOMPARE(button->icon().pixmap(QSize(16, 16)).toImage(), expected.pixmap(QSize(16, 16)).toImage());
+    }
     const bool left = mode == 1;
     auto center = view.findChild<QWidget *>("DiffConnections");
     QCOMPARE(button->geometry().center().x() < center->width() / 2, left);
     auto editor = view.findChild<DiffEditor *>(left ? "DiffOld" : "DiffNew");
     const QTextCursor cursor(editor->document()->findBlockByNumber(left ? 8 : 11));
-    QCOMPARE(button->y(), editor->cursorRect(cursor).top() + editor->viewport()->y());
+    const auto first = editor->cursorRect(cursor).top() + editor->viewport()->y();
+    const QTextCursor end(editor->document()->findBlockByNumber((left ? 8 : 11) + targetCount));
+    const auto last = editor->cursorRect(end).top() + editor->viewport()->y();
+    QCOMPARE(button->y(), qMax(0, qRound((first + last - button->height()) / 2.)));
     QCOMPARE(button->cursor().shape(), Qt::PointingHandCursor);
     QVERIFY(button->toolTip().contains(mode == 0 ? "Discard" : mode == 1 ? "Stage" : "Unstage"));
     QCOMPARE(button->accessibleName(), button->toolTip());

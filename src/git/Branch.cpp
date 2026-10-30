@@ -21,12 +21,65 @@
 #include "git2/refs.h"
 #include "git2/remote.h"
 #include "git2/signature.h"
+#include "git2/transaction.h"
+#include <QScopeGuard>
+#include <QObject>
 
 namespace git {
 
 namespace {
 
 const QString kRebaseFmt = "branch.%1.rebase";
+
+QStringList configValues(git_config *config, const QString &key, bool &ok) {
+  QStringList values;
+  const int error = git_config_get_multivar_foreach(config, key.toUtf8(), nullptr,
+      [](const git_config_entry *entry, void *payload) {
+        static_cast<QStringList *>(payload)->append(QString::fromUtf8(entry->value));
+        return 0;
+      }, &values);
+  if (error && error != GIT_ENOTFOUND) ok = false;
+  return values;
+}
+
+Branch::TrackingCandidate inspectTracking(git_repository *repo, git_config *config,
+    const QString &localRef, const QString &remoteName) {
+  Branch::TrackingCandidate result;
+  if (!localRef.startsWith("refs/heads/") || remoteName.isEmpty() || remoteName == "." ||
+      !Reference::isNameValid(localRef)) return result;
+  const auto branchName = localRef.mid(11);
+  const auto remoteRef = "refs/remotes/" + remoteName + '/' + branchName;
+  if (!Reference::isNameValid(remoteRef)) return result;
+  bool ok = true;
+  if (!configValues(config, "branch." + branchName + ".remote", ok).isEmpty() ||
+      !configValues(config, "branch." + branchName + ".merge", ok).isEmpty()) return result;
+  const auto urls = configValues(config, "remote." + remoteName + ".url", ok);
+  const auto mappings = configValues(config, "remote." + remoteName + ".fetch", ok);
+  if (!ok || urls.size() != 1 || urls.first().isEmpty()) return result;
+  bool mapped = false;
+  for (auto mapping : mappings) {
+    if (mapping.startsWith('+')) mapping.remove(0, 1);
+    const auto parts = mapping.split(':');
+    if (parts.size() != 2 || !parts[0].startsWith("refs/heads/") ||
+        parts[1] != "refs/remotes/" + remoteName + '/' + parts[0].mid(11)) return result;
+    if (parts[0] == "refs/heads/*" || parts[0] == localRef) mapped = true;
+  }
+  if (!mapped) return result;
+  git_reference *local = nullptr, *remote = nullptr;
+  const auto release = qScopeGuard([&] { git_reference_free(local); git_reference_free(remote); });
+  if (git_reference_lookup(&local, repo, localRef.toUtf8()) ||
+      git_reference_lookup(&remote, repo, remoteRef.toUtf8()) ||
+      git_reference_type(local) != GIT_REFERENCE_DIRECT ||
+      git_reference_type(remote) != GIT_REFERENCE_DIRECT) return result;
+  char localOid[GIT_OID_MAX_HEXSIZE + 1]{}, remoteOid[GIT_OID_MAX_HEXSIZE + 1]{};
+  git_oid_tostr(localOid, sizeof localOid, git_reference_target(local));
+  git_oid_tostr(remoteOid, sizeof remoteOid, git_reference_target(remote));
+  result.localRef = localRef; result.localOid = QString::fromLatin1(localOid);
+  result.remoteName = remoteName; result.remoteRef = remoteRef;
+  result.remoteOid = QString::fromLatin1(remoteOid);
+  result.fetchMappings = mappings; result.remoteUrl = urls.first();
+  return result;
+}
 
 } // namespace
 
@@ -61,6 +114,53 @@ void Branch::setUpstream(const Branch &upstream) {
   git_branch_set_upstream(d.data(), name);
 
   emit repo().notifier()->referenceUpdated(*this);
+}
+
+Branch::TrackingCandidate Branch::trackingCandidate(const Repository &repository,
+    const QString &localRef, const QString &remoteName) {
+  git_repository *native = nullptr;
+  git_config *config = nullptr;
+  const auto release = qScopeGuard([&] { git_config_free(config); git_repository_free(native); });
+  if (!repository.isValid() ||
+      git_repository_open(&native, repository.dir().absolutePath().toUtf8()) ||
+      git_repository_config(&config, native)) return {};
+  return inspectTracking(native, config, localRef, remoteName);
+}
+
+QString Branch::trackExisting(const Repository &repository, const TrackingCandidate &candidate) {
+  if (!candidate.isValid()) return QObject::tr("No reviewed upstream candidate is available.");
+  git_repository *native = nullptr;
+  git_config *config = nullptr;
+  git_transaction *refs = nullptr, *settings = nullptr;
+  const auto release = qScopeGuard([&] {
+    git_transaction_free(settings); git_transaction_free(refs);
+    git_config_free(config); git_repository_free(native);
+  });
+  if (!repository.isValid() ||
+      git_repository_open(&native, repository.dir().absolutePath().toUtf8()) ||
+      git_transaction_new(&refs, native))
+    return QObject::tr("Could not open the repository for upstream configuration.");
+  // Hold both reviewed refs stable without creating, moving or deleting them.
+  QStringList names{candidate.localRef, candidate.remoteRef}; names.sort();
+  for (const auto &name : names)
+    if (git_transaction_lock_ref(refs, name.toUtf8()))
+      return QObject::tr("Could not lock the reviewed branches: %1").arg(Repository::lastError());
+  if (git_repository_config(&config, native) || git_config_lock(&settings, config))
+    return QObject::tr("Could not lock upstream configuration: %1").arg(Repository::lastError());
+  const auto current = inspectTracking(native, config, candidate.localRef, candidate.remoteName);
+  if (!current.isValid() || current.localOid != candidate.localOid ||
+      current.remoteRef != candidate.remoteRef || current.remoteOid != candidate.remoteOid ||
+      current.remoteUrl != candidate.remoteUrl || current.fetchMappings != candidate.fetchMappings)
+    return QObject::tr("The branch, remote or upstream settings changed. Review them again before tracking.");
+  const auto branchName = candidate.localRef.mid(11);
+  // The same two configuration entries written by branch --set-upstream-to;
+  // commit together so a failed second write never leaves partial tracking.
+  if (git_config_set_string(config, ("branch." + branchName + ".remote").toUtf8(), candidate.remoteName.toUtf8()) ||
+      git_config_set_string(config, ("branch." + branchName + ".merge").toUtf8(), candidate.localRef.toUtf8()) ||
+      git_transaction_commit(settings))
+    return QObject::tr("Could not configure upstream: %1").arg(Repository::lastError());
+  emit repository.notifier()->referenceUpdated(repository.lookupRef(candidate.localRef));
+  return {};
 }
 
 bool Branch::isMerged() const {

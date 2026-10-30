@@ -109,9 +109,7 @@ public:
                       const git::Patch &staged, int index, bool lfs,
                       bool submodule);
   QWidget *addLargeDiffNotice(qint64 size, qint64 changedLines, bool tooBig,
-                              const git::Patch &patch, const git::Patch &staged,
-                              const QString &name, const QString &path,
-                              bool submodule);
+                              const QString &name);
   bool canFetchMore() const;
   int fetchMore(int count = 4);
   void fetchAll(int index);

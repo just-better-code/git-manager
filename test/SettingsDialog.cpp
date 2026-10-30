@@ -15,6 +15,9 @@
 #include <QAction>
 #include <QStackedWidget>
 #include <QToolBar>
+#include <QAbstractScrollArea>
+#include <QScrollArea>
+#include <QScrollBar>
 
 class TestSettingsDialog : public QObject {
   Q_OBJECT
@@ -28,11 +31,77 @@ private slots:
   void launcherShortcutRequiresApplyAndProtectsExistingFiles();
   void toolsKeepEditorAndShellCommandsWithoutExternalDiffMerge();
   void pageChangesAndReshowPreserveWindowSize();
+  void pagesUseOnlyNecessaryVerticalScrolling();
 
 private:
   QTemporaryDir mConfigDir;
   QMap<int, QByteArray> mSearchPaths;
 };
+
+void TestSettingsDialog::pagesUseOnlyNecessaryVerticalScrolling() {
+  SettingsDialog dialog(SettingsDialog::General);
+  dialog.setAttribute(Qt::WA_DeleteOnClose, false);
+  dialog.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+  auto stack = dialog.findChild<QStackedWidget *>("SettingsPages");
+  auto toolbar = dialog.findChild<QToolBar *>();
+  QVERIFY(stack && toolbar);
+  const auto selectPage = [&](int page) {
+    for (auto action : toolbar->actions())
+      if (action->isCheckable() && action->data().toInt() == page)
+        action->trigger();
+  };
+
+  dialog.resize(dialog.minimumWidth(), 340);
+  for (int page = SettingsDialog::General; page <= SettingsDialog::Hotkeys; ++page) {
+    selectPage(page);
+    QCoreApplication::processEvents();
+    auto current = stack->currentWidget();
+    auto area = qobject_cast<QAbstractScrollArea *>(current);
+    QVERIFY(area);
+    QCOMPARE(area->horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+    QCOMPARE(area->verticalScrollBarPolicy(), Qt::ScrollBarAsNeeded);
+    QVERIFY(!area->horizontalScrollBar()->isVisible());
+    if (auto scroll = qobject_cast<QScrollArea *>(area)) {
+      // Hiding the bar alone is insufficient: every form must fit the viewport.
+      QTRY_VERIFY2(scroll->widget()->width() <= scroll->viewport()->width(),
+                   qPrintable(QString("Page %1 is wider than its viewport").arg(page)));
+      const auto content = scroll->widget();
+      for (auto child : content->findChildren<QWidget *>()) {
+        if (!child->isVisibleTo(content) ||
+            !(qobject_cast<QLabel *>(child) || qobject_cast<QLineEdit *>(child) ||
+              qobject_cast<QPushButton *>(child) || qobject_cast<QCheckBox *>(child) ||
+              qobject_cast<QComboBox *>(child)))
+          continue;
+        const auto left = child->mapTo(content, QPoint()).x();
+        QVERIFY2(left >= 0 && left + child->width() <= content->width(),
+                 qPrintable(QString("Page %1 clips %2 (%3)").arg(page)
+                                .arg(child->metaObject()->className(), child->objectName())));
+      }
+    }
+    const auto screenshots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!screenshots.isEmpty()) {
+      QVERIFY(QDir().mkpath(screenshots));
+      QVERIFY(dialog.grab().save(QDir(screenshots).filePath(
+          QString("settings-page-%1.png").arg(page))));
+    }
+  }
+
+  selectPage(SettingsDialog::General);
+  auto general = qobject_cast<QScrollArea *>(stack->currentWidget());
+  QVERIFY(general);
+  QTRY_VERIFY(general->verticalScrollBar()->isVisible());
+  const auto chosenSize = dialog.size();
+  selectPage(SettingsDialog::Tools);
+  auto tools = qobject_cast<QScrollArea *>(stack->currentWidget());
+  QVERIFY(tools);
+  QTRY_VERIFY(!tools->verticalScrollBar()->isVisible());
+  QCOMPARE(dialog.size(), chosenSize);
+  selectPage(SettingsDialog::General);
+  dialog.resize(1000, 1200);
+  QTRY_VERIFY(!general->verticalScrollBar()->isVisible());
+  QVERIFY(!general->horizontalScrollBar()->isVisible());
+}
 
 void TestSettingsDialog::pageChangesAndReshowPreserveWindowSize() {
   SettingsDialog dialog(SettingsDialog::General);

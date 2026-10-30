@@ -28,7 +28,7 @@ class CommitList : public QListView {
   Q_OBJECT
 
 public:
-  enum Role { DiffRole = Qt::UserRole, CommitRole, GraphRole, GraphColorRole, LocalOnlyRole, SubtreeRootRole };
+  enum Role { DiffRole = Qt::UserRole, CommitRole, GraphRole, GraphColorRole, LocalOnlyRole, SubtreeRootRole, UpstreamOnlyRole, ReferenceLabelsRole };
   enum class RefsFilter {
     AllRefs,
     SelectedRef,

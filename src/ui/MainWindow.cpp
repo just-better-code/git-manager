@@ -27,6 +27,7 @@
 #include "log/LogDelegate.h"
 #include "qmap.h"
 #include <QApplication>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QGuiApplication>
 #include <QScreen>
@@ -46,6 +47,8 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QTimer>
+#include <QTextDocumentFragment>
+#include <QThread>
 #include <functional>
 #include "util/Debug.h"
 
@@ -505,6 +508,127 @@ void MainWindow::attachOutput() {
 void MainWindow::focusOutput() {
   if (isOutputDetached()) showOutputWindow();
   else if (auto repo = currentView()) repo->focusPanel(RepoView::OutputPanel);
+}
+
+void MainWindow::observeOperationLog(LogEntry *root, const git::Repository &repo,
+                                     QWidget *owner) {
+  const QString repository = repo.workdir().absolutePath();
+  const QPointer<QWidget> guardedOwner(owner);
+  observeOperationLog(root, repository, this, [this, repository, guardedOwner] {
+    auto owner = qobject_cast<RepoView *>(guardedOwner.data());
+    if (owner && !owner->property("closing").toBool()) addTab(owner->repo());
+    else addTab(repository);
+    focusOutput();
+  });
+}
+
+void MainWindow::showOperationError(QWidget *presenter, const QString &operation,
+                                    const QString &reason, const QString &repository) {
+  if (!presenter) return;
+  if (QThread::currentThread() != presenter->thread()) {
+    QMetaObject::invokeMethod(presenter, [presenter, operation, reason, repository] {
+      showOperationError(presenter, operation, reason, repository);
+    }, Qt::QueuedConnection);
+    return;
+  }
+  auto root = new LogEntry(presenter);
+  observeOperationLog(root, repository, presenter, {});
+  root->addEntry(QString(), operation)->addEntry(LogEntry::Error,
+      reason.isEmpty() ? tr("The operation failed without an error message.") : reason);
+  root->deleteLater();
+}
+
+void MainWindow::observeOperationLog(LogEntry *root, const QString &repository,
+                                     QWidget *presenter, std::function<void()> showOutput) {
+  // Take a value snapshot while the entry exists, then present on the UI
+  // thread. Closing a repository or clearing Output must not lose its error.
+  connect(root, &LogEntry::errorAdded, presenter,
+      [repository, presenter, showOutput](LogEntry *error) {
+    const auto currentRepository = error->rootEntry()->property("repositoryPath").toString();
+    const auto plain = [](LogEntry *entry) {
+      const auto text = entry->text();
+      return entry->kind() != LogEntry::File && text.contains("<a ")
+          ? QTextDocumentFragment::fromHtml(text).toPlainText() : text;
+    };
+    const auto collect = [plain](const auto &self, LogEntry *entry, QStringList &lines) -> void {
+      lines << plain(entry);
+      for (auto child : entry->entries()) self(self, child, lines);
+    };
+    QString operation;
+    for (auto entry = error->parentEntry(); entry; entry = entry->parentEntry())
+      if (!entry->title().isEmpty()) { operation = entry->title(); break; }
+    const QString reason = plain(error);
+    QStringList initialLines;
+    collect(collect, error, initialLines);
+    const QPointer<LogEntry> guardedError(error);
+    const bool handled = error->errorDialogHandled();
+    const bool onUiThread = QThread::currentThread() == presenter->thread();
+    QMetaObject::invokeMethod(presenter,
+        [repository = currentRepository.isEmpty() ? repository : currentRepository,
+         presenter, showOutput, guardedError, operation, reason,
+         initialLines, handled, onUiThread, collect] {
+      const auto main = qobject_cast<MainWindow *>(presenter);
+      if ((main && main->mClosing) || handled ||
+          (onUiThread && guardedError && guardedError->errorDialogHandled())) return;
+      QStringList lines = initialLines;
+      if (onUiThread && guardedError) {
+        lines.clear();
+        collect(collect, guardedError, lines);
+      }
+      const QString context = tr("Repository: %1\nOperation: %2")
+          .arg(repository, operation.isEmpty() ? tr("Git operation") : operation);
+      const QString details = context + "\n\n" + lines.join('\n');
+      QMessageBox *dialog = nullptr;
+      for (auto candidate : presenter->findChildren<QMessageBox *>("GitOperationErrorDialog", Qt::FindDirectChildrenOnly))
+        if (candidate->property("commonOperationError").toBool() && candidate->isVisible()) {
+          dialog = candidate; break;
+        }
+      if (dialog && dialog->isVisible()) {
+        auto errors = dialog->property("operationErrors").toStringList();
+        auto counts = dialog->property("operationErrorCounts").toList();
+        const int existing = errors.indexOf(details);
+        if (existing >= 0) counts[existing] = counts[existing].toInt() + 1;
+        else { errors << details; counts << 1; }
+        QStringList combined;
+        for (int i = 0; i < errors.size(); ++i)
+          combined << (counts[i].toInt() > 1
+              ? errors[i] + "\n" + tr("Repeated %n time(s).", nullptr, counts[i].toInt())
+              : errors[i]);
+        dialog->setProperty("operationErrors", errors);
+        dialog->setProperty("operationErrorCounts", counts);
+        dialog->setDetailedText(combined.join("\n\n"));
+        dialog->setInformativeText(reason + "\n\n" + tr("%n error(s) occurred. Full reasons and repository details are available below.",
+            nullptr, [&counts] { int count = 0; for (const auto &value : counts) count += value.toInt(); return count; }()));
+        return;
+      }
+      dialog = new QMessageBox(QMessageBox::Warning, tr("Git operation failed"),
+          operation.isEmpty() ? tr("A Git operation failed.") : tr("%1 failed.").arg(operation),
+          QMessageBox::Ok, presenter);
+      dialog->setProperty("commonOperationError", true);
+      dialog->setObjectName("GitOperationErrorDialog");
+      dialog->setAttribute(Qt::WA_DeleteOnClose);
+      dialog->setTextFormat(Qt::PlainText);
+      dialog->setInformativeText(reason);
+      dialog->setDetailedText(details);
+      dialog->setProperty("operationErrors", QStringList{details});
+      dialog->setProperty("operationErrorCounts", QVariantList{1});
+      auto copy = dialog->addButton(tr("Copy Error"), QMessageBox::ActionRole);
+      copy->setObjectName("CopyOperationError");
+      QObject::connect(copy, &QPushButton::clicked, dialog, [dialog] {
+        QApplication::clipboard()->setText(dialog->text() + "\n\n" +
+            dialog->informativeText() + "\n\n" + dialog->detailedText());
+      });
+      if (showOutput) {
+        auto output = dialog->addButton(tr("Show Output"), QMessageBox::ActionRole);
+        output->setObjectName("ShowOperationErrorOutput");
+        QObject::connect(output, &QPushButton::clicked, dialog, [dialog, showOutput] {
+          dialog->accept();
+          showOutput();
+        });
+      }
+      dialog->open();
+    }, Qt::QueuedConnection);
+  }, Qt::DirectConnection);
 }
 
 QWidget *MainWindow::focusedPanel() const {

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "ResetDialog.h"
+#include "ui/MainWindow.h"
 #include "git/Reference.h"
 #include "ui/CommitGraphPicker.h"
 #include <QCloseEvent>
@@ -115,6 +116,7 @@ void ResetDialog::choose() {
     if (!result.ok() || !headUnchanged() || result.snapshot.head != mHead) {
       setBusy(false);
       mStatus->setText(result.ok() ? tr("HEAD changed. Reopen Reset before continuing.") : result.error);
+      MainWindow::showOperationError(this, tr("Prepare Reset"), mStatus->text(), mRepo.workdir().path());
       return;
     }
     const auto snapshot = result.snapshot;

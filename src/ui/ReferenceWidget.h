@@ -30,6 +30,7 @@ public:
   git::SubtreeWorkflow::Record currentSubtree() const;
   void select(const git::Reference &ref, bool suppress = false);
   void setPersistent(bool persistent);
+  void offerMissingUpstreamCleanup(const QString &remote, const QStringList &advertised = {}, bool advertisementKnown = false);
 
 signals:
   void referenceChanged(const git::Reference &ref);

@@ -7,6 +7,7 @@
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
 #include "ui/CommitGraphPicker.h"
+#include "ui/CommitList.h"
 #include <QFile>
 #include <QLabel>
 #include <QPointer>
@@ -14,6 +15,8 @@
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSignalSpy>
+#include <QListView>
+#include <QTimer>
 
 class TestMergeTarget : public QObject {
   Q_OBJECT
@@ -97,12 +100,21 @@ private slots:
     QVERIFY(button);
     QTRY_VERIFY_WITH_TIMEOUT(button->isEnabled(), 15000);
     QTRY_VERIFY_WITH_TIMEOUT(!dialog->findChild<CommitGraphPicker *>()->isLoading(), 15000);
+    auto graph = dialog->findChild<QListView *>("CommitGraphView"); QVERIFY(graph);
+    QModelIndex selected;
+    for (int row = 0; row < graph->model()->rowCount(); ++row) {
+      const auto index = graph->model()->index(row, 0);
+      if (index.data(CommitList::CommitRole).value<git::Commit>().id().toString() == target) selected = index;
+    }
+    QVERIFY(selected.isValid());
+    graph->setCurrentIndex({}); graph->setCurrentIndex(selected);
     QCOMPARE(dialog->target().id().toString(), target);
     QVERIFY(!dialog->reference().isValid());
     connect(dialog, &QDialog::accepted, view, [dialog, view] {
       auto ref = dialog->reference();
       auto upstream = ref.isValid() ? git::AnnotatedCommit() : dialog->target().annotatedCommit();
-      view->merge(dialog->flags(), ref, upstream);
+      const auto flags = dialog->flags();
+      QTimer::singleShot(0, view, [view, flags, ref, upstream] { view->merge(flags, ref, upstream); });
     });
     const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
     if (!shots.isEmpty()) {
@@ -110,6 +122,11 @@ private slots:
       QVERIFY(dialog->grab().save(QDir(shots).filePath(rebase ? "rebase-target.png" : "merge-target.png")));
     }
     button->click();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(dialog.isNull());
+    QList<QByteArray> churn;
+    for (int i = 0; i < 1000; ++i) churn << QByteArray(256, char(i));
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(dir.filePath("selected.txt")), 15000);
     QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
     QVERIFY(QFileInfo::exists(dir.filePath("selected.txt")));
     QVERIFY(!QFileInfo::exists(dir.filePath("later.txt")));

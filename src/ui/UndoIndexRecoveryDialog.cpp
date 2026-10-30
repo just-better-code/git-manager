@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "UndoIndexRecoveryDialog.h"
+#include "MainWindow.h"
 #include "git/Repository.h"
 #include <QCloseEvent>
 #include <QComboBox>
@@ -116,7 +117,7 @@ void UndoIndexRecoveryDialog::reload() {
       if (index >= 0) mBackups->setCurrentIndex(index);
     }
     mBusy = false;
-    if (!result.ok()) { mStatus->setText(result.error); updateControls(); }
+    if (!result.ok()) { mStatus->setText(result.error); updateControls(); MainWindow::showOperationError(this, tr("Read Saved Staging Backups"), result.error, mWorkdir); }
     else if (result.backups.isEmpty()) {
       mStatus->setText(tr("No saved Undo Last Commit Index backups exist for this worktree."));
       updateControls();
@@ -138,7 +139,7 @@ void UndoIndexRecoveryDialog::inspect() {
     const auto result = worker->result(); worker->deleteLater();
     if (generation != mGeneration) return;
     mBusy = false;
-    if (!result.ok()) mStatus->setText(result.error);
+    if (!result.ok()) { mStatus->setText(result.error); MainWindow::showOperationError(this, tr("Compare Saved Staging"), result.error, mWorkdir); }
     else {
       mSnapshot = result.snapshot;
       const QSignalBlocker block(mPaths);
@@ -170,8 +171,10 @@ void UndoIndexRecoveryDialog::preview() {
   auto worker = new QFutureWatcher<git::UndoIndexRecoveryResult>(this);
   connect(worker, &QFutureWatcherBase::finished, this, [this, worker, generation] {
     const auto result = worker->result(); worker->deleteLater();
-    if (generation == mPreviewGeneration)
+    if (generation == mPreviewGeneration) {
       mPreview->setPlainText(result.ok() ? result.preview : result.error);
+      if (!result.ok()) MainWindow::showOperationError(this, tr("Preview Saved Staging"), result.error, mWorkdir);
+    }
   });
   worker->setFuture(QtConcurrent::run([snapshot, path] { return git::UndoIndexRecovery::preview(snapshot, path); }));
 }
@@ -206,7 +209,7 @@ void UndoIndexRecoveryDialog::restore(const git::UndoIndexRecoverySnapshot &snap
     const auto result = worker->result(); worker->deleteLater();
     mWriting = mBusy = false;
     if (result.ok() && result.changed) { emit stagingRestored(); accept(); }
-    else { mStatus->setText(result.error); updateControls(); }
+    else { mStatus->setText(result.error); updateControls(); if (!result.ok()) MainWindow::showOperationError(this, tr("Restore Saved Staging"), result.error, mWorkdir); }
   });
   worker->setFuture(QtConcurrent::run([snapshot, paths] { return git::UndoIndexRecovery::restore(snapshot, paths); }));
 }

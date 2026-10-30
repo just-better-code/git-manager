@@ -265,7 +265,7 @@ private slots:
     QCOMPARE(git(dir.path(), {"show", "main:feature.txt"}), QByteArray("feature"));
     QCOMPARE(git(dir.path(), {"rev-list", "--parents", "-n", "1", "main"}).split(' ').size(), squash ? 2 : 3);
     QVERIFY(git(dir.path(), {"tag", "--list"}).isEmpty());
-    dialog->reject();
+    QTRY_VERIFY(dialog.isNull());
     window->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }

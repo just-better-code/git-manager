@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/">
+        <file>git-manager.png</file>
         <file>Gittyup.iconset/icon_128x128.png</file>
         <file>Gittyup.iconset/icon_128x128@2x.png</file>
         <file>Gittyup.iconset/icon_16x16.png</file>
@@ -74,6 +75,8 @@
         <file>lucide/arrow-down.svg</file>
         <file>lucide/arrow-up.svg</file>
         <file>lucide/arrow-right.svg</file>
+        <file>lucide/chevron-left.svg</file>
+        <file>lucide/chevron-right.svg</file>
         <file>lucide/boxes.svg</file>
         <file>lucide/circle-alert.svg</file>
         <file>lucide/cloud-download.svg</file>

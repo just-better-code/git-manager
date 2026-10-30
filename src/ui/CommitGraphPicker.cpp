@@ -176,6 +176,12 @@ void CommitGraphPicker::selectPending() {
   }
 }
 
+git::Commit CommitGraphPicker::target() const {
+  // Model rows belong to a private reader which is destroyed with the picker.
+  // Export a commit owned by the caller's repository for delayed operations.
+  return mTarget.isValid() ? mRepo.lookupCommit(mTarget.id()) : git::Commit();
+}
+
 void CommitGraphPicker::setCommit(const git::Commit &commit) {
   if (!commit.isValid()) { clearTarget(); return; }
   QScopedValueRollback guard(mProgrammatic, true);

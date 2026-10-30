@@ -437,7 +437,8 @@ void FileContextMenu::handleUncommittedChanges(const git::Index &index,
   }
 
   QAction *discard =
-      addAction(tr("Discard Changes"), [view, modified, submodules] {
+      addAction(tr("Discard Changes"), [view, files, modified, submodules] {
+        if (submodules.isEmpty() || files.size() != submodules.size()) { view->promptToDiscardFiles(files); return; }
         QMessageBox *dialog =
             new QMessageBox(QMessageBox::Warning, tr("Discard Changes?"),
                             tr("Are you sure you want to discard changes in "
@@ -478,7 +479,7 @@ void FileContextMenu::handleUncommittedChanges(const git::Index &index,
 
         dialog->open();
       });
-  discard->setEnabled(!modified.isEmpty() || submodules.count());
+  discard->setEnabled(view->commits().isEmpty() && (!files.isEmpty() || submodules.count()));
   discard->setObjectName("file.discard");
 
   QAction *remove = addAction(tr("Remove Untracked Files"),

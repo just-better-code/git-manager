@@ -73,8 +73,10 @@ void ReferenceModel::subtreesFinished() {
   if (mRunningSubtreeGeneration != mSubtreeGeneration) { requestSubtrees(); return; }
   const auto result = mSubtreeWatcher.result();
   if (result.canceled || !mHierarchical) return;
+  const bool emptyPresentation = mSubtrees.records.isEmpty() && result.records.isEmpty() &&
+      mSubtrees.error.isEmpty() && result.error.isEmpty();
   mSubtrees = result; mSubtreeLoading = false;
-  beginResetModel(); buildHierarchy(); endResetModel();
+  if (!emptyPresentation) { beginResetModel(); buildHierarchy(); endResetModel(); }
   emit subtreeRootsChanged(mSubtrees.rootCommits);
 }
 
@@ -87,7 +89,8 @@ git::SubtreeWorkflow::Record ReferenceModel::subtreeForRef(const git::Reference 
 }
 
 ReferenceModel::TrackingResult ReferenceModel::readTracking(
-    const QString &root, const std::shared_ptr<std::atomic_bool> &cancel) {
+    const QString &root, const std::shared_ptr<std::atomic_bool> &cancel,
+    const QList<git::MissingUpstreamBranch> &confirmedMissing) {
   TrackingResult result;
   if (cancel->load()) return result;
   QProcess process;
@@ -145,7 +148,46 @@ ReferenceModel::TrackingResult ReferenceModel::readTracking(
         : fields[7] == "<" ? "behind" : fields[7] == "<>" ? "diverged" : "unknown";
     result.branches.insert(QString::fromUtf8(fields[0]), value);
   }
+  if (!confirmedMissing.isEmpty() && !cancel->load()) {
+    auto read = [&](const QStringList &args, QByteArray &out) {
+      QProcess reader; reader.setProcessEnvironment(environment); reader.setWorkingDirectory(root);
+      reader.start("git", args); reader.closeWriteChannel();
+      if (!reader.waitForStarted(1000)) return false;
+      while (reader.state() != QProcess::NotRunning && !reader.waitForFinished(50)) {
+        if (cancel->load() || elapsed.elapsed() > 30000) { reader.kill(); reader.waitForFinished(); return false; }
+      }
+      out = reader.readAllStandardOutput();
+      return reader.exitStatus() == QProcess::NormalExit && reader.exitCode() == 0;
+    };
+    QByteArray urls, mappings, resolved, refs;
+    const bool valid = read({"config", "--null", "--get-all", "remote.origin.url"}, urls) &&
+        read({"config", "--null", "--get-all", "remote.origin.fetch"}, mappings) &&
+        read({"remote", "get-url", "origin"}, resolved) &&
+        read({"for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "refs/remotes/origin/"}, refs);
+    QHash<QString, QString> cachedRefs;
+    for (const auto &line : refs.split('\n')) {
+      const auto fields = line.split('\0');
+      if (fields.size() == 3 && fields[2].isEmpty()) cachedRefs.insert(QString::fromUtf8(fields[0]), QString::fromLatin1(fields[1]));
+    }
+    if (valid) for (const auto &branch : confirmedMissing) {
+      auto value = result.branches.find(branch.name);
+      if (!branch.advertisedMissing || value == result.branches.end() ||
+          value->objectId != branch.oid || value->upstream != branch.upstream ||
+          urls != branch.rawUrls || mappings != branch.fetchMappings ||
+          resolved.trimmed() != branch.resolvedFetchUrl.trimmed() ||
+          cachedRefs.value(branch.upstream) != branch.upstreamOid) continue;
+      value->state = "removed";
+    }
+  }
   return result;
+}
+
+void ReferenceModel::setConfirmedMissingUpstreams(const QList<git::MissingUpstreamBranch> &branches) {
+  mConfirmedMissing = branches;
+  ++mTrackingGeneration;
+  if (mTrackingCancel) mTrackingCancel->store(true);
+  mTrackingLoading = true;
+  requestTracking();
 }
 
 void ReferenceModel::requestTracking() {
@@ -156,7 +198,8 @@ void ReferenceModel::requestTracking() {
   mTrackingCancel = std::make_shared<std::atomic_bool>(false);
   const auto root = mRepo.isBare() ? mRepo.dir().path() : mRepo.workdir().path();
   const auto cancel = mTrackingCancel;
-  mTrackingWatcher.setFuture(QtConcurrent::run([root, cancel] { return readTracking(root, cancel); }));
+  const auto confirmed = mConfirmedMissing;
+  mTrackingWatcher.setFuture(QtConcurrent::run([root, cancel, confirmed] { return readTracking(root, cancel, confirmed); }));
 }
 
 void ReferenceModel::trackingFinished() {
@@ -187,6 +230,9 @@ QString ReferenceModel::trackingText(const Node *node, bool tooltip) const {
   const auto &value = cached.value();
   if (value.upstream.isEmpty()) return {};
   QString symbol, description;
+  if (value.state == "removed")
+    return tooltip ? tr("\nUpstream: %1\nThe last Fetch confirmed this branch was deleted from origin. Your local branch is kept.").arg(value.upstream)
+        : " ? " + value.label + tr(" (deleted on remote)");
   if (value.state == "equal") { symbol = "="; description = tr("Up to date with the cached upstream."); }
   else if (value.state == "ahead") { symbol = QString(">%1").arg(value.ahead); description = tr("Ahead by %1 commit(s).").arg(value.ahead); }
   else if (value.state == "behind") { symbol = QString("<%1").arg(value.behind); description = tr("Behind by %1 commit(s).").arg(value.behind); }
@@ -340,7 +386,7 @@ void ReferenceModel::buildHierarchy() {
       node->subtree = subtree;
     }
   }
-  if (!mSubtrees.records.isEmpty() || mSubtreeLoading || !mSubtrees.error.isEmpty()) {
+  if (!mSubtrees.records.isEmpty() || !mSubtrees.error.isEmpty()) {
     auto section = append(mRoot.data(), tr("Subtrees"), ":subtrees", "folder-open");
     section->tooltip = mSubtreeLoading ? tr("Reading native subtree history…") : mSubtrees.error;
     for (const auto &record : mSubtrees.records) {

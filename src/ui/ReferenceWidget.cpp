@@ -103,6 +103,10 @@ private:
 
 } // namespace
 
+void ReferenceWidget::offerMissingUpstreamCleanup(const QString &remote, const QStringList &advertised, bool advertisementKnown) {
+  if (mPersistent) mView->offerMissingUpstreamCleanup(remote, advertised, advertisementKnown);
+}
+
 void ReferenceWidget::setPersistent(bool persistent) {
   mPersistent = persistent;
   mView->setHierarchical(persistent);
@@ -151,7 +155,7 @@ ReferenceWidget::ReferenceWidget(const git::Repository &repo,
 
   // Close the drop-down list of branches if it has just been checked out.
   connect(mView, &ReferenceView::checkedOut, this, [this, button] {
-    if (!mPersistent) button->click();
+    if (!mPersistent && mView->isVisible()) button->click();
   });
 
   QVBoxLayout *layout = new QVBoxLayout(this);

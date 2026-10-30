@@ -18,6 +18,7 @@
 #include <memory>
 #include "ReferenceView.h"
 #include "git/Reference.h"
+#include "git/BranchCleanup.h"
 
 class ReferenceModel : public QAbstractItemModel {
   Q_OBJECT
@@ -44,6 +45,7 @@ public:
   void setCommit(const git::Commit &commit);
   void setHierarchical(bool enabled);
   void update();
+  void setConfirmedMissingUpstreams(const QList<git::MissingUpstreamBranch> &branches);
   QModelIndex firstRemote();
   QModelIndex firstBranch();
   QModelIndex firstTag();
@@ -78,7 +80,8 @@ private:
     quint64 ahead = 0, behind = 0;
   };
   struct TrackingResult { QHash<QString, Tracking> branches; QString error; };
-  static TrackingResult readTracking(const QString &root, const std::shared_ptr<std::atomic_bool> &cancel);
+  static TrackingResult readTracking(const QString &root, const std::shared_ptr<std::atomic_bool> &cancel,
+      const QList<git::MissingUpstreamBranch> &confirmedMissing);
   void requestTracking();
   void trackingFinished();
   void requestSubtrees();
@@ -96,6 +99,7 @@ private:
   QList<ReferenceList> mRefs;
   git::Commit mCommit;
   QHash<QString, Tracking> mTracking;
+  QList<git::MissingUpstreamBranch> mConfirmedMissing;
   QFutureWatcher<TrackingResult> mTrackingWatcher;
   std::shared_ptr<std::atomic_bool> mTrackingCancel;
   quint64 mTrackingGeneration = 0, mRunningTrackingGeneration = 0;

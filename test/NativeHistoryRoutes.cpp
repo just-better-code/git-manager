@@ -90,7 +90,7 @@ private slots:
     QCOMPARE(git(root, {"rev-parse", "HEAD"}), pausedHead);
     next->click();
     QTRY_VERIFY_WITH_TIMEOUT(!git::InteractiveRebase::isActive(root), 15000);
-    QTRY_VERIFY(dialog->findChild<QPushButton *>("ReloadInteractiveRebase")->isEnabled());
+    QTRY_VERIFY(dialog.isNull());
     QCOMPARE(git(root, {"rev-parse", "HEAD^{tree}"}), originalTree); QCOMPARE(remote.size(), 0);
     QFile privateFile(QDir(root).filePath("private.bin")); QVERIFY(privateFile.open(QIODevice::ReadOnly));
     QCOMPARE(privateFile.readAll(), QByteArray("keep\0raw\r\n", 10));
@@ -159,8 +159,7 @@ private slots:
     QCOMPARE(git(root, {"log", "-3", "--format=%s"}), QByteArray("three\ntwo\none"));
     if (abort) QCOMPARE(git(root, {"rev-parse", "HEAD"}), head);
     QVERIFY(!view->rebaseOngoing());
-    dialog = view->findChild<InteractiveRebaseDialog *>(); QVERIFY(dialog);
-    QTRY_VERIFY_WITH_TIMEOUT(dialog->findChild<QPushButton *>("ReloadInteractiveRebase")->isEnabled(), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!view->findChild<InteractiveRebaseDialog *>(), 15000);
     window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); QVERIFY(window.isNull());
   }
   void operationMessageDoesNotReplaceDraftOnRefresh() {

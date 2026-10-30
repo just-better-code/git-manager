@@ -1,4 +1,28 @@
-# Хендоф — 2026-10-24
+# Хендоф — 2026-10-25
+
+## 0.9.5 — errors, tracking та review після Fetch
+
+Пакет передано до документації: `build/packages/git-manager_0.9.5_amd64.deb`; SHA-256 `a17f0afa97aa7cb314287d1d2495246260216b773b1442edcef4d758c8d46792`. Common errors **12 pass**, OperationErrors **18**, BranchTracking **24**, BranchNaming/IndexEditorDeletion пройшли; PushWorkflow/CommitWorkflow пройшли з localhost permission (перший sandbox run заборонив bind, це не app failure). Actual package verification та upgrade 0.9.4 → 0.9.5 пройшли, лог `/tmp/git-manager-0.9.5-verify.log`. Реальний workspace upstream відновлено окремим config-only ремонтом; коміти/Index/Working не змінювалися. Нові перевірки відтворюють actual toolbar Pull без upstream і guarded Track and Pull. Повний upstream набір локально не повторювався.
+
+## 0.9.4 — іконка панелі задач
+
+Передано `build/packages/git-manager_0.9.4_amd64.deb`: named application artwork key для desktop/Wayland і успадкована app icon у Git Flow замість command window icons. Package verifier перевірив запуск/engine/launcher/asset bytes та upgrade 0.9.3 → 0.9.4; KDE lookup з розпакованого пакета повертає новий icon path. SHA-256 `b08dfecdcf567740804221dece4fcf344a9db5d5012bd411cea5827daf8478f3`; лог `/tmp/git-manager-0.9.4-verify.log`. Візуальний результат у панелі задач після встановлення ще очікує перевірки користувачем. Документація оновлена після доставки.
+
+## 0.9.3 — B069–B072
+
+Передано `build/packages/git-manager_0.9.3_amd64.deb`: без package revision, повернуто global unpublished orange разом з active outgoing/incoming, Force Compare для large diff зі збереженням renderer, Options без horizontal scroll і з vertical лише за потреби, новий оригінальний PNG app icon. CommitPublication **9 pass**, SettingsDialog **10**, цільовий Workspace **9**, SideBySideDiff **13**, без skips; screenshots переглянуті. Виявлений teardown crash Force Compare виправлено до доставки. Package verifier перевірив actual launch/engine/libs/launcher, точні bytes іконки та apt upgrade simulation зі встановленого 0.9.2. SHA-256 `8669fd8fbd4ea09ad3b2fd74c77e2a5d9892c7591ee9e6ddafdc71d1472b0c46`; логи `/tmp/git-manager-0.9.3-{reviewed-logic,reviewed-workspace,reviewed-side,verify}.log`. Пакет надано перед оновленням документації за прямим пріоритетом користувача. Особиста перевірка користувачем ще очікується.
+
+## 0.9.2 — щоденні Git-сценарії та нові шаблони
+
+За прямим уточненням користувача поточна версія **0.9.2**. Пакет `build/packages/git-manager_0.9.2-1_amd64.deb` передано для особистої перевірки. Перевірено реальний запуск, launcher, runtime libraries, git-flow-next 2.1.0 та apt upgrade simulation зі встановленого 0.9.0. SHA-256: `263f7276466c5b0c408b854e4a35e2a849e5b5aba292d62cd896c2025dae0d16`; журнал `/tmp/git-manager-0.9.2-package-verify.log`.
+
+Готові сценарії: selected-file Commit із відокремленим стороннім staging, standalone Amend, багатофайловий Discard, blocked Checkout із Commit/Stash/Cancel, окремий Conflict Solver за double-click, видимі Abort/Continue, terminal dialog close, fetched feature upstream перед Flow parent, описовий non-fast-forward, upstream deletion review, orange outgoing/green incoming, HEAD-bound workspace, widths/State словами й centered chevrons. Generate Message має reviewed diff, endpoint/model, Cancel/preview/explicit Apply та stale guards. Templates → Examples містить 9 явних прикладів без зміни власного default.
+
+Локальні цільові перевірки пройшли після інтеграційних виправлень: CommitWorkflow **19**, CommitPublication **8**, BranchTracking **11**, ClipboardActions **6**, DiscardSelection **18**, OperationErrors **14**, ConflictSolver **13**, FilePresentation **4**, commitMessageTemplate **9**, SplitCheckpointGc **10**, InteractiveRebase **32**; Flow та інші suites — у BACKLOG/DEVELOPMENT. Вісім Workspace сценаріїв перевірено з повтором двох screenshot slots після створення вихідної директорії; screenshots Main/History переглянуті. Повний upstream CTest не повторювався.
+
+Code head `ae6f2c5a` запушений у `feature/smart-actions`. [GitHub Actions 40191241756](https://github.com/just-better-code/git-manager/actions/runs/40191241756) **успішний**: 25 CTest suites без failures/skips, вісім Workspace сценаріїв (10 pass із init/cleanup), release contracts, actual package verification і upload artifacts. Завантажені reports та пакет збережені в `build/verification/ci-0.9.2/`, SHA-256 артефакта збігається із супровідним checksum; metadata Version/Architecture перевірені. Release job коректно skipped для feature push. B065 release/tag workflow готовий, але реальна main publication ще не доведена. Main не зливався. Ціль активна до особистого схвалення пакета; Subtree Reset відкладено, весь напрям subtree має найнижчий пріоритет. Нижче — історія попередніх поставок.
+
+Наступні випуски за новою вказівкою користувача мають використовувати patch-версію без окремої числової package revision. Поточний уже переданий пакет не перебудовувати; CMake/packaging змінити при наступному випуску. Це правило внесено до AGENTS і BACKLOG.
 
 ## Фіналізація 0.9.0 — схвалення користувача та CI
 

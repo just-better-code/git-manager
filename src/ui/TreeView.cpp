@@ -15,6 +15,10 @@
 #include <QFormLayout>
 #include <QItemDelegate>
 #include <QLabel>
+#include <QHeaderView>
+#include <QApplication>
+#include <QSettings>
+#include <QScopedValueRollback>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QVBoxLayout>
@@ -48,6 +52,19 @@ TreeView::TreeView(QWidget *parent, const QString &name)
       mFileListDelegatePtr(std::make_unique<ViewDelegate>(this, true)),
       mFileTreeDelegatePtr(std::make_unique<ViewDelegate>(this)) {
   setObjectName(name);
+  mHeaderSaveTimer.setSingleShot(true);
+  mHeaderSaveTimer.setInterval(150);
+  connect(&mHeaderSaveTimer, &QTimer::timeout, this, &TreeView::saveFileColumns);
+  connect(header(), &QHeaderView::sectionResized, this, [this](int section, int, int) {
+    if (mRestoringHeader || mHeaderKey.isEmpty() || !isVisible()) return;
+    const bool automaticStretch = header()->stretchLastSection() &&
+        section == header()->logicalIndex(header()->count() - 1) && !(QApplication::mouseButtons() & Qt::LeftButton);
+    if (automaticStretch) return;
+    mHeaderDirty = true;
+    mHeaderSaveTimer.start();
+  });
+  if (auto view = RepoView::parentView(this))
+    connect(view, &RepoView::workspaceLayoutChanged, this, &TreeView::restoreFileColumns);
 
   connect(&mTimer, &QTimer::timeout, this, [this] {
     ++mProgress;
@@ -55,6 +72,39 @@ TreeView::TreeView(QWidget *parent, const QString &name)
       mLoadingFadein += 0.1;
     viewport()->update();
   });
+}
+
+TreeView::~TreeView() {
+  saveFileColumns();
+  disconnect(header(), nullptr, this, nullptr);
+}
+
+void TreeView::saveFileColumns() {
+  mHeaderSaveTimer.stop();
+  if (!mHeaderDirty || mHeaderKey.isEmpty() || !model() || model()->columnCount() < 2) return;
+  QSettings().setValue(mHeaderKey, header()->saveState());
+  mHeaderDirty = false;
+}
+
+void TreeView::restoreFileColumns() {
+  if ((mName != "Staged" && mName != "Unstaged" && mName != "CommitFiles") || !model()) return;
+  const auto view = RepoView::parentView(this);
+  const auto key = QString("workspace/%1/fileColumns/%2/%3")
+      .arg(view ? int(view->workspaceLayout()) : 0).arg(mName).arg(model()->columnCount());
+  if (key == mHeaderKey) return;
+  saveFileColumns();
+  mHeaderKey = key;
+  QScopedValueRollback restoring(mRestoringHeader, true);
+  const auto state = QSettings().value(key).toByteArray();
+  if (!state.isEmpty()) {
+    QList<int> order;
+    for (int section = 0; section < header()->count(); ++section) order << header()->logicalIndex(section);
+    header()->restoreState(state);
+    // Hosts establish their column order separately (State before Path).
+    // Restoring widths must not reorder it a second time during construction.
+    for (int section = 0; section < order.size(); ++section)
+      header()->moveSection(header()->visualIndex(order[section]), section);
+  }
 }
 
 void TreeView::setLoading(bool loading) {
@@ -100,6 +150,7 @@ void TreeView::updateView() {
                                              : mFileTreeDelegatePtr.get());
 
   setHeaderHidden(mDelegateCol ? false : true);
+  restoreFileColumns();
 }
 
 void TreeView::setModel(QAbstractItemModel *model) {
@@ -118,6 +169,7 @@ void TreeView::setModel(QAbstractItemModel *model) {
   // Allow column sorting and set the default column and sort order.
   setSortingEnabled(true);
   sortByColumn(0, Qt::AscendingOrder);
+  QTimer::singleShot(0, this, &TreeView::restoreFileColumns);
 }
 
 void TreeView::discard(const QModelIndex &index, const bool force) {

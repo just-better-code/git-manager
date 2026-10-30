@@ -60,6 +60,25 @@ class TestSubtreeWorkflow : public QObject {
     QByteArray config() { return read(main->dir().filePath("config")); }
   };
 private slots:
+  void completedSubtreeAddClosesDialog() {
+    Fixture f; auto o = f.add();
+    Workflow::Record record; record.prefix = o.prefix; record.remote = o.remote;
+    record.branch = o.branch; record.localBranch = o.localBranch;
+    QPointer<SubtreeDialog> dialog = new SubtreeDialog(static_cast<git::Repository>(f.main), Workflow::Add, record);
+    dialog->show(); QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    auto prefix = dialog->findChild<QComboBox *>("SubtreePrefix");
+    QTRY_VERIFY_WITH_TIMEOUT(prefix->isEnabled(), 10000); prefix->setEditText(o.prefix);
+    dialog->findChild<QComboBox *>("SubtreeRemote")->setEditText(o.remote);
+    auto repository = dialog->findChild<QLineEdit *>("SubtreeRepository"); QVERIFY(repository); repository->setText(o.repository);
+    dialog->findChild<QLineEdit *>("SubtreeRemoteBranch")->setText(o.branch);
+    auto run = dialog->findChild<QPushButton *>("RunSubtree"); QTRY_VERIFY(run->isEnabled()); run->click();
+    QTRY_VERIFY_WITH_TIMEOUT(dialog->findChild<QPushButton *>("ConfirmRunSubtree"), 10000);
+    dialog->findChild<QPushButton *>("ConfirmRunSubtree")->click();
+    QTRY_VERIFY_WITH_TIMEOUT(dialog.isNull(), 15000);
+    QCOMPARE(read(QDir(f.root).filePath(o.prefix + "/lib.txt")), QByteArray("library base\n"));
+    QVERIFY(git(f.root, {"status", "--porcelain"}).isEmpty());
+    QCOMPARE(read(QDir(f.root).filePath("app.txt")), QByteArray("application\r\nlast"));
+  }
   void genericIntegrationReviewsAndCompletesNativePending_data() {
     QTest::addColumn<QString>("mode");
     for (const auto &mode : {"full merge commit", "squash-import merge commit", "cherry conflict commit", "cherry conflict abort"})

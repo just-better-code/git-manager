@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "IndexEditorDialog.h"
+#include "MainWindow.h"
 #include "editor/TextEditor.h"
 #include "Icons.h"
 #include <QtConcurrent>
@@ -159,7 +160,7 @@ IndexEditorDialog::IndexEditorDialog(const git::Repository &repo, const QString 
           QString error;
           if (sourceBytes(source, bytes, error))
             replaceIndex(bytes, source == 0 ? mSnapshot.headExists : mSnapshot.workingExists || mEditors[2]->modify());
-          else mStatus->setText(error);
+          else { mStatus->setText(error); MainWindow::showOperationError(this, tr("Transfer to Index"), error, mRepo.workdir().path()); }
         });
         actions->addWidget(all);
         mEditButtons << all;
@@ -361,7 +362,7 @@ void IndexEditorDialog::save(Operation operation) {
                 : !mEditors[2]->modify() && mSnapshot.workingExists) return;
   QByteArray bytes;
   QString error;
-  if (!editorBytes(side, bytes, error)) { mStatus->setText(error); return; }
+  if (!editorBytes(side, bytes, error)) { mStatus->setText(error); MainWindow::showOperationError(this, operation == SaveIndex ? tr("Save Index") : tr("Save Working Tree"), error, mRepo.workdir().path()); return; }
   mBusy = true;
   mOperation = operation;
   mStatus->setText(operation == SaveIndex ? tr("Saving Index…") : tr("Saving Working Tree…"));
@@ -378,7 +379,11 @@ void IndexEditorDialog::save(Operation operation) {
 void IndexEditorDialog::complete() {
   mBusy = false;
   const auto result = mWatcher.result();
-  if (!result.ok()) { mStatus->setText(result.error); updateControls(); return; }
+  if (!result.ok()) {
+    mStatus->setText(result.error); updateControls();
+    MainWindow::showOperationError(this, mOperation == Load ? tr("Open Index Editor") : mOperation == SaveIndex ? tr("Save Index") : tr("Save Working Tree"), result.error, mRepo.workdir().path());
+    return;
+  }
   if (mOperation == Load) {
     QString texts[3], error;
     const QByteArray bytes[]{result.snapshot.head, result.snapshot.index, result.snapshot.working};
@@ -386,6 +391,7 @@ void IndexEditorDialog::complete() {
       if (!decode(bytes[side], texts[side], error)) {
         mReady = false;
         mStatus->setText(error);
+        MainWindow::showOperationError(this, tr("Open Index Editor"), error, mRepo.workdir().path());
         updateControls();
         return;
       }
@@ -434,7 +440,7 @@ void IndexEditorDialog::updateControls() {
 
 void IndexEditorDialog::replaceIndex(const QByteArray &bytes, bool exists) {
   QString text, error;
-  if (!decode(bytes, text, error)) { mStatus->setText(error); return; }
+  if (!decode(bytes, text, error)) { mStatus->setText(error); MainWindow::showOperationError(this, tr("Transfer to Index"), error, mRepo.workdir().path()); return; }
   const auto utf8 = text.toUtf8();
   auto editor = mEditors[1];
   const auto position = editor->currentPos();
@@ -460,6 +466,7 @@ void IndexEditorDialog::take(int side, bool selection) {
   QString error;
   if (!editorBytes(1, index, error) || !sourceBytes(side, source, error)) {
     mStatus->setText(error);
+    MainWindow::showOperationError(this, tr("Transfer to Index"), error, mRepo.workdir().path());
     return;
   }
   if (selection) {
@@ -494,7 +501,17 @@ void IndexEditorDialog::rebuildBlocks() {
   for (int pair = 0; pair < 2; ++pair) {
     const int side = pair == 0 ? 0 : 2;
     QByteArray source;
-    if (!sourceBytes(side, source, error)) { mStatus->setText(error); continue; }
+    if (!sourceBytes(side, source, error)) {
+      // Debounced comparison also runs while typing. Report actual filter
+      // failures once, while ordinary draft encoding validation stays inline.
+      QByteArray draft;
+      QString encodingError;
+      if (editorBytes(side, draft, encodingError) && property("lastIndexComparisonError").toString() != error) {
+        setProperty("lastIndexComparisonError", error);
+        MainWindow::showOperationError(this, tr("Compare Index"), error, mRepo.workdir().path());
+      }
+      mStatus->setText(error); continue;
+    }
     const int previous = mBlocks[pair]->currentIndex();
     const QSignalBlocker blocker(mBlocks[pair]);
     mBlocks[pair]->clear();

@@ -260,7 +260,7 @@ private slots:
     QTRY_COMPARE_WITH_TIMEOUT(updated.size(), 1, 30000); QVERIFY(updated.first().first().toBool());
     QCOMPARE(git(dir.path(), {"show", "HEAD:parent.txt"}), QByteArray("parent bytes"));
     const auto integratedFeatureHead = git(dir.path(), {"rev-parse", "HEAD"});
-    dialog->reject(); QTRY_VERIFY(dialog.isNull()); window->activateWindow();
+    QTRY_VERIFY(dialog.isNull()); window->activateWindow();
     QTRY_COMPARE_WITH_TIMEOUT(button->text(), QString("Finish Feature"), 15000); QCOMPARE(action->text(), QString("Finish Feature"));
     screenshot(toolbar, light ? "flow-primary-light-finish.png" : "flow-primary-full-finish.png");
     QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, QPoint(button->width() / 3, button->height() / 2));
@@ -287,7 +287,7 @@ private slots:
     runButton = dialog->findChild<QPushButton *>("RunGitFlow"); QVERIFY(runButton->isEnabled());
     QTest::mouseClick(runButton, Qt::LeftButton); QVERIFY(confirmed);
     QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 30000); QVERIFY(finished.first().first().toBool());
-    dialog->reject(); QTRY_VERIFY(dialog.isNull());
+    QTRY_VERIFY(dialog.isNull());
     QTRY_COMPARE_WITH_TIMEOUT(button->text(), QString("Start Feature"), 15000); QCOMPARE(action->text(), QString("Start Feature"));
     QCOMPARE(git(dir.path(), {"show", parent + ":feature.txt"}), QByteArray("feature bytes"));
     QCOMPARE(git(dir.path(), {"symbolic-ref", "--short", "HEAD"}), parent.toUtf8());
