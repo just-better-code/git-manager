@@ -76,7 +76,7 @@ struct Fixture {
     repo->index().read();
     repo->appConfig().setValue("autopush.enable", false);
   }
-  void open(bool dirty = true) {
+  void open(bool dirty = true, bool openComposer = true) {
     window = new MainWindow(repo);
     window->resize(1600, 1000);
     window->show();
@@ -84,7 +84,7 @@ struct Fixture {
     Test::refresh(view(), dirty);
     if (auto files = view()->findChild<DoubleTreeWidget *>())
       for (auto tree : files->findChildren<TreeView *>()) tree->clearSelection();
-    view()->commit();
+    if (openComposer) view()->commit();
   }
   RepoView *view() { return window->currentView(); }
   QDialog *dialog() { return view()->findChild<QDialog *>("WorkspaceCommitDialog"); }
@@ -378,15 +378,32 @@ private slots:
     QCOMPARE(runGit(f.path(), {"rev-parse", "HEAD"}), originalHead);
     QCOMPARE(runGit(f.path(), {"write-tree"}), originalIndex);
   }
+  void standaloneAmendUsesCommitDialog_data() {
+    QTest::addColumn<int>("perspective");
+    QTest::newRow("Main") << int(RepoView::WorkingTreeLayout);
+    QTest::newRow("History") << int(RepoView::HistoryLayout);
+  }
   void standaloneAmendUsesCommitDialog() {
+    QFETCH(int, perspective);
     Fixture f;
+    write(f.repo->workdir().filePath("other.txt"), "unrelated staged\n");
+    runGit(f.path(), {"add", "other.txt"});
+    write(f.repo->workdir().filePath("other.txt"), "unrelated working\n");
     const auto before = f.repo->head().target();
-    f.open();
-    f.dialog()->reject();
+    f.open(true, false);
+    f.view()->setWorkspaceLayout(static_cast<RepoView::WorkspaceLayout>(perspective));
     auto files = f.view()->findChild<DoubleTreeWidget *>(); QVERIFY(files);
     auto unstaged = files->findChild<TreeView *>("Unstaged"); QVERIFY(unstaged);
     QTRY_VERIFY(unstaged->model()->rowCount() > 0);
-    auto selected = unstaged->model()->index(0, 0);
+    QModelIndex selected;
+    std::function<void(const QModelIndex &)> find = [&](const QModelIndex &parent) {
+      for (int row = 0; row < unstaged->model()->rowCount(parent); ++row) {
+        const auto index = unstaged->model()->index(row, 0, parent);
+        if (index.data(Qt::EditRole).toString() == "file.txt") selected = index;
+        find(index);
+      }
+    };
+    find({}); QVERIFY(selected.isValid());
     unstaged->setCurrentIndex(selected);
     unstaged->selectionModel()->select(selected, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
     QCOMPARE(files->selectedFiles(), QStringList{"file.txt"});
@@ -400,18 +417,144 @@ private slots:
     QTRY_VERIFY(f.dialog()->isVisible());
     QVERIFY(f.amend()->isChecked());
     QCOMPARE(f.message()->toPlainText(), before.message());
-    f.message()->setPlainText("Amended via standalone button");
+    auto commitFiles = f.dialog()->findChild<TreeView *>("CommitFiles"); QVERIFY(commitFiles);
+    QTRY_COMPARE(commitFiles->model()->rowCount(), 1);
+    QCOMPARE(runGit(f.path(), {"show", ":file.txt"}), QByteArray("working"));
     QVERIFY(f.submit()->isEnabled());
     QTest::mouseClick(f.submit(), Qt::LeftButton);
     QTRY_VERIFY(!f.dialog()->isVisible());
     const auto after = f.repo->head().target();
     QVERIFY(after.id() != before.id());
-    QCOMPARE(after.message(), QString("Amended via standalone button"));
+    QCOMPARE(after.message(), before.message());
     QCOMPARE(after.parents().size(), before.parents().size());
-    QCOMPARE(after.blob("file.txt").content(), QByteArray("staged\n"));
+    for (int i = 0; i < before.parents().size(); ++i)
+      QCOMPARE(after.parents()[i].id(), before.parents()[i].id());
+    QCOMPARE(after.author().name(), before.author().name());
+    QCOMPARE(after.author().email(), before.author().email());
+    QCOMPARE(after.author().date(), before.author().date());
+    QCOMPARE(after.blob("file.txt").content(), QByteArray("working\n"));
+    QVERIFY(!after.blob("other.txt").isValid());
+    QCOMPARE(runGit(f.path(), {"show", ":other.txt"}), QByteArray("unrelated staged"));
     QFile working(f.repo->workdir().filePath("file.txt"));
     QVERIFY(working.open(QIODevice::ReadOnly));
     QCOMPARE(working.readAll(), QByteArray("working\n"));
+    QFile other(f.repo->workdir().filePath("other.txt")); QVERIFY(other.open(QIODevice::ReadOnly));
+    QCOMPARE(other.readAll(), QByteArray("unrelated working\n"));
+  }
+  void freshStandaloneAmendSubmits_data() {
+    QTest::addColumn<int>("perspective");
+    QTest::addColumn<int>("content");
+    for (int perspective : {int(RepoView::WorkingTreeLayout), int(RepoView::HistoryLayout)}) {
+      for (int content = 0; content < 3; ++content)
+        QTest::newRow(qPrintable(QString("%1-%2").arg(perspective).arg(content)))
+            << perspective << content;
+    }
+  }
+  void freshStandaloneAmendSubmits() {
+    QFETCH(int, perspective);
+    QFETCH(int, content);
+    Fixture f(content == 2);
+    if (content != 0) {
+      write(f.repo->workdir().filePath("other.txt"), "untracked bytes\n");
+      if (content == 1) write(f.repo->workdir().filePath("file.txt"), "working only\n");
+    }
+    const auto before = f.repo->head().target();
+    const auto index = runGit(f.path(), {"write-tree"});
+    f.open(content != 0, false);
+    f.view()->setWorkspaceLayout(static_cast<RepoView::WorkspaceLayout>(perspective));
+    QVERIFY(!f.dialog()->isVisible());
+    auto toolbar = f.window->toolBar();
+    toolbar->applyCommands({"amend"}, false);
+    auto action = f.window->findChild<QAction *>("command.amend"); QVERIFY(action);
+    auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action)); QVERIFY(button);
+    QTRY_VERIFY(button->isVisible() && button->isEnabled());
+    f.window->activateWindow();
+    QTest::mouseClick(button, Qt::LeftButton);
+    QTRY_VERIFY(f.dialog()->isVisible());
+    QVERIFY(f.amend()->isChecked());
+    QCOMPARE(f.message()->toPlainText(), before.message());
+    f.message()->setPlainText("Fresh standalone amend");
+    QTRY_VERIFY(f.submit()->isEnabled());
+    QTest::mouseClick(f.submit(), Qt::LeftButton);
+    QTRY_VERIFY(!f.dialog()->isVisible());
+    const auto after = f.repo->head().target();
+    QVERIFY(after.id() != before.id());
+    QCOMPARE(after.message(), QString("Fresh standalone amend"));
+    QCOMPARE(after.parents().size(), before.parents().size());
+    QCOMPARE(after.author().name(), before.author().name());
+    QCOMPARE(after.author().email(), before.author().email());
+    QCOMPARE(after.author().date(), before.author().date());
+    QCOMPARE(runGit(f.path(), {"write-tree"}), index);
+    QCOMPARE(runGit(f.path(), {"rev-parse", "HEAD^{tree}"}), index);
+    QFile working(f.repo->workdir().filePath("file.txt")); QVERIFY(working.open(QIODevice::ReadOnly));
+    QCOMPARE(working.readAll(), content == 2 ? QByteArray("working\n") :
+        content == 1 ? QByteArray("working only\n") : QByteArray("base\n"));
+    if (content != 0) {
+      QFile other(f.repo->workdir().filePath("other.txt")); QVERIFY(other.open(QIODevice::ReadOnly));
+      QCOMPARE(other.readAll(), QByteArray("untracked bytes\n"));
+    }
+  }
+  void standaloneAmendCommitsDialogStaging_data() {
+    QTest::addColumn<bool>("stageFinal");
+    QTest::newRow("stage") << true;
+    QTest::newRow("unstage") << false;
+  }
+  void standaloneAmendCommitsDialogStaging() {
+    QFETCH(bool, stageFinal);
+    Fixture f(false);
+    write(f.repo->workdir().filePath("file.txt"), "dialog staged bytes\n");
+    write(f.repo->workdir().filePath("other.txt"), "other staged bytes\n");
+    runGit(f.path(), {"add", "other.txt"});
+    write(f.repo->workdir().filePath("other.txt"), "other working bytes\n");
+    write(f.repo->workdir().filePath("untracked.txt"), "untouched\n");
+    f.repo->index().read();
+    const auto before = f.repo->head().target();
+    f.open(true, false);
+    auto toolbar = f.window->toolBar();
+    toolbar->applyCommands({"amend"}, false);
+    auto action = f.window->findChild<QAction *>("command.amend"); QVERIFY(action);
+    auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action)); QVERIFY(button);
+    QTRY_VERIFY(button->isVisible() && button->isEnabled());
+    f.window->activateWindow(); QTest::mouseClick(button, Qt::LeftButton);
+    QTRY_VERIFY(f.dialog()->isVisible());
+    QVERIFY(f.amend()->isChecked());
+    QCOMPARE(f.message()->toPlainText(), before.message());
+    auto files = f.dialog()->findChild<TreeView *>("CommitFiles"); QVERIFY(files);
+    auto row = [&] {
+      for (int i = 0; i < files->model()->rowCount(); ++i) {
+        const auto candidate = files->model()->index(i, 0);
+        if (candidate.data(Qt::EditRole).toString() == "file.txt") return candidate;
+      }
+      return QModelIndex();
+    };
+    QTRY_VERIFY(row().isValid());
+    QCOMPARE(row().data(Qt::CheckStateRole).toInt(), int(Qt::Unchecked));
+    QTest::mouseClick(files->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      files->checkRect(row()).center());
+    QTRY_COMPARE(runGit(f.path(), {"show", ":file.txt"}), QByteArray("dialog staged bytes"));
+    if (!stageFinal) {
+      QTRY_COMPARE(row().data(Qt::CheckStateRole).toInt(), int(Qt::Checked));
+      QTest::mouseClick(files->viewport(), Qt::LeftButton, Qt::NoModifier,
+                        files->checkRect(row()).center());
+      QTRY_COMPARE(runGit(f.path(), {"show", ":file.txt"}), QByteArray("base"));
+    }
+    const auto index = runGit(f.path(), {"write-tree"});
+    QTRY_VERIFY(f.submit()->isEnabled());
+    QTest::mouseClick(f.submit(), Qt::LeftButton);
+    QTRY_VERIFY(!f.dialog()->isVisible());
+    const auto after = f.repo->head().target();
+    QVERIFY(after.id() != before.id());
+    QCOMPARE(after.message(), before.message());
+    QCOMPARE(runGit(f.path(), {"rev-parse", "HEAD^{tree}"}), index);
+    QCOMPARE(runGit(f.path(), {"write-tree"}), index);
+    QCOMPARE(after.blob("file.txt").content(), stageFinal ? QByteArray("dialog staged bytes\n") : QByteArray("base\n"));
+    QCOMPARE(after.blob("other.txt").content(), QByteArray("other staged bytes\n"));
+    for (const auto &entry : {qMakePair(QString("file.txt"), QByteArray("dialog staged bytes\n")),
+                             qMakePair(QString("other.txt"), QByteArray("other working bytes\n")),
+                             qMakePair(QString("untracked.txt"), QByteArray("untouched\n"))}) {
+      QFile file(f.repo->workdir().filePath(entry.first)); QVERIFY(file.open(QIODevice::ReadOnly));
+      QCOMPARE(file.readAll(), entry.second);
+    }
   }
   void amendPreservesParentsAuthorAndUnstagedBytes() {
     Fixture f(true, true);

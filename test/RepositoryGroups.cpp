@@ -16,6 +16,9 @@
 #include <QProcess>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QMessageBox>
 #include <QTreeView>
 
 class TestRepositoryGroups : public QObject {
@@ -29,6 +32,69 @@ class TestRepositoryGroups : public QObject {
     return {};
   }
 private slots:
+  void remoteUnavailableDiagnostics_data() {
+    QTest::addColumn<QString>("reason");
+    QTest::addColumn<bool>("unavailable");
+    QTest::newRow("ssh-server") << QString("ERROR: Repository not found.") << true;
+    QTest::newRow("sideband-after-generic-error") << QString("early EOF\nERROR: Repository not found.") << true;
+    QTest::newRow("git-daemon") << QString("access denied or repository not exported: /missing.git") << true;
+    QTest::newRow("gitlab-project") << QString("The project you were looking for could not be found or you don't have permission to view it.") << true;
+    QTest::newRow("native-ssh") << QString("'/missing.git' does not appear to be a git repository") << true;
+    QTest::newRow("network-timeout") << QString("Connection timed out") << false;
+    QTest::newRow("ssh-auth") << QString("Permission denied (publickey).") << false;
+    QTest::newRow("generic-early-eof") << QString("early EOF") << false;
+  }
+  void remoteUnavailableDiagnostics() {
+    QFETCH(QString, reason); QFETCH(bool, unavailable);
+    Test::ScratchRepository repo;
+    repo->appConfig().setValue("autofetch.enable", false);
+    const auto remote = repo->addRemote("origin", "https://example.invalid/missing.git");
+    MainWindow window(repo);
+    auto sidebar = window.findChild<SideBar *>();
+    QVERIFY(sidebar);
+    sidebar->recordFetch(repo->dir(false).path(), "origin", remote.url(), remote.url(), false, reason);
+    QCOMPARE(sidebar->unavailableRemotes(repo->dir(false).path()).contains("origin"), unavailable);
+  }
+  void actualAutomaticFetchMarksMissingRemote_data() {
+    QTest::addColumn<QByteArray>("serverError");
+    QTest::newRow("repository-not-found") << QByteArray("Repository not found");
+    QTest::newRow("repository-not-exported") << QByteArray("access denied or repository not exported: /missing.git");
+  }
+  void actualAutomaticFetchMarksMissingRemote() {
+    QFETCH(QByteArray, serverError);
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+      auto socket = server.nextPendingConnection();
+      connect(socket, &QTcpSocket::readyRead, socket, [socket, serverError] {
+        socket->readAll();
+        const auto payload = "ERR " + serverError + '\n';
+        socket->write(QByteArray::number(payload.size() + 4, 16).rightJustified(4, '0') + payload);
+        socket->disconnectFromHost();
+      });
+    });
+    Test::ScratchRepository repo;
+    repo->appConfig().setValue("autofetch.enable", false);
+    repo->addRemote("origin", QString("git://127.0.0.1:%1/missing.git").arg(server.serverPort()));
+    MainWindow window(repo);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto view = window.currentView();
+    auto sidebar = window.findChild<SideBar *>();
+    auto tree = sidebar->findChild<QTreeView *>("RepositoriesTree");
+    QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    repo->appConfig().setValue("autofetch.enable", true);
+    view->startFetchTimer();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    QVERIFY(!finished.first()[1].toBool());
+    QTRY_VERIFY(sidebar->unavailableRemotes(repo->dir(false).path()).contains("origin"));
+    auto firstOpenRow = [tree] {
+      return tree->model()->index(0, 0, named(tree->model(), "Open"));
+    };
+    QTRY_VERIFY(firstOpenRow().data(Qt::FontRole).value<QFont>().strikeOut());
+    QVERIFY(firstOpenRow().data(Qt::ToolTipRole).toString().contains(QString::fromUtf8(serverError)));
+    QVERIFY(window.findChildren<QMessageBox *>().isEmpty());
+  }
   void persistentGroupsDoNotChangeRepositories() {
     QSettings().remove("repositories/groups");
     QTemporaryDir dir;

@@ -1,5 +1,22 @@
 # Вхідні репорти
 
+## B089 — Недоступний remote досі не позначається
+
+- Повторний репорт користувача: автоматичні перевірки не позначають відсутній remote репозиторій у sidebar. Перевірити реальний error/diagnostics → classification → normalized path → sidebar, зберегти тиху фонову поведінку B087.
+- Виконавця запущено одразу; збірка й перевірки централізовані.
+- 0.9.11: у availability передаються також server diagnostics; класифікатор розпізнає Git daemon/SSH/GitLab відмови. RepositoryGroups пройшов, включно з двома actual automatic Fetch через локальний TCP Git protocol та перевіркою перекреслення/tooltip без popup. Набір додано в GitHub Actions. Загальний timeout/auth failure не оголошується відсутнім remote.
+
+## B086–B088 — Amend, тихий фоновий Fetch та кнопки помилки
+
+- B086: окрема кнопка Amend Commit не виконує коміт. Відтворити actual click/submit, перевірити commit/index/Working на тимчасовій fixture.
+- B087: не показувати повідомлень про невдалу фонову перевірку доступності host/remote; періодичні невдачі мають бути тихими. Явні операції користувача зберігають повідомлення про помилки.
+- B088: Close не закриває діалог повідомлення, Show Details не відкриває деталі. Перевірити справжні кліки й повторні повідомлення.
+- Виконавці запускаються одразу; області розділені, збірка й перевірки централізовані після freeze.
+- B086: standalone Amend скидав selected paths, на відміну від Commit. Тепер stage/commit лише вибраного scope, без selection — поточний Index. Actual toolbar/Submit у Main/History з незміненим message перевіряє amended blob і збереження стороннього staging/Working; clean/partial і dialog Stage/Unstage теж пройшли.
+- B087: automatic Fetch не відкриває error dialogs, але зберігає diagnostics/availability. Ручні помилки об'єднуються в один видимий діалог.
+- B088: error dialog належить активному modal descendant, визначеному через QObject parents через межі вікон. Actual mouse clicks Details show/hide, оновлення відкритих деталей і Close пройшли, включно з modal operation.
+- Доставлено `build/packages/git-manager_0.9.11_amd64.deb`; package verifier перевірив app/engine/launcher/runtime/startup/apt simulation. SHA-256 `29ccb314067bc6c572322db4d63599127dc3b10061ab4b3361c53f5ec850218d`. CommitWorkflow, OperationErrors, LogErrorDialogs, RepositoryGroups: усі чотири CTest suites пройшли. Особисте схвалення очікується.
+
 ## B085 — Позначати недоступний remote репозиторій у лівій панелі
 
 - Репорт користувача після startup Fetch: `ERROR: Repository not found`. Якщо фактичний Fetch повідомив, що remote репозиторій відсутній або недоступний, перекреслювати назву відповідного локального репозиторію в лівій панелі й показувати tooltip із причиною та назвою remote. Не стверджувати, що remote видалено: можлива відмова в доступі.

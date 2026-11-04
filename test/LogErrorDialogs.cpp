@@ -10,6 +10,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QThread>
+#include <QTextEdit>
 #include <memory>
 
 class TestLogErrorDialogs : public QObject {
@@ -30,6 +31,65 @@ class TestLogErrorDialogs : public QObject {
     }
   };
 private slots:
+  void nativeDetailsAndCloseRespondToMouseClicksWithQueuedErrors() {
+    QWidget owner;
+    owner.show();
+    MainWindow::showOperationError(&owner, "Save Index", "first failure", "fixture repository");
+    MainWindow::showOperationError(&owner, "Save Index", "first failure", "fixture repository");
+    MainWindow::showOperationError(&owner, "Save Index", "second failure", "fixture repository");
+    QTRY_VERIFY(owner.findChild<QMessageBox *>("GitOperationErrorDialog"));
+    QPointer<QMessageBox> error = owner.findChild<QMessageBox *>("GitOperationErrorDialog");
+    QTRY_VERIFY(error->detailedText().contains("second failure"));
+    QCOMPARE(owner.findChildren<QMessageBox *>("GitOperationErrorDialog").size(), 1);
+    auto details = error->findChild<QTextEdit *>();
+    QVERIFY(details);
+    QVERIFY(!details->isVisible());
+    QPushButton *toggle = nullptr;
+    for (auto button : error->findChildren<QPushButton *>())
+      if (button->text().contains("Details")) toggle = button;
+    QVERIFY(toggle);
+    QTest::mouseClick(toggle, Qt::LeftButton);
+    QTRY_VERIFY(details->isVisible());
+    QVERIFY(details->toPlainText().contains("second failure"));
+    QVERIFY(details->toPlainText().contains("Repeated 2 time(s)."));
+    MainWindow::showOperationError(&owner, "Save Index", "third failure", "fixture repository");
+    QTRY_VERIFY(details->toPlainText().contains("third failure"));
+    QVERIFY(details->isVisible());
+    QTest::mouseClick(toggle, Qt::LeftButton);
+    QTRY_VERIFY(!details->isVisible());
+    auto close = error->button(QMessageBox::Close);
+    QVERIFY(close);
+    QTest::mouseClick(close, Qt::LeftButton);
+    QTRY_VERIFY(error.isNull());
+    QVERIFY(!owner.findChild<QMessageBox *>("GitOperationErrorDialog"));
+  }
+  void errorInsideModalOperationRemainsInteractive() {
+    QWidget owner;
+    owner.show();
+    QDialog operation(&owner);
+    operation.setModal(true);
+    operation.show();
+    QTRY_COMPARE(QApplication::activeModalWidget(), &operation);
+    MainWindow::showOperationError(&owner, "Commit", "commit failed", "fixture repository");
+    QTRY_VERIFY(operation.findChild<QMessageBox *>("GitOperationErrorDialog"));
+    QPointer<QMessageBox> error = operation.findChild<QMessageBox *>("GitOperationErrorDialog");
+    QTRY_COMPARE(QApplication::activeModalWidget(), error.data());
+    MainWindow::showOperationError(&owner, "Commit", "second failure", "fixture repository");
+    QTRY_VERIFY(error->detailedText().contains("second failure"));
+    QCOMPARE(owner.findChildren<QMessageBox *>("GitOperationErrorDialog").size(), 1);
+    auto details = error->findChild<QTextEdit *>();
+    QVERIFY(details);
+    QPushButton *toggle = nullptr;
+    for (auto button : error->findChildren<QPushButton *>())
+      if (button->text().contains("Details")) toggle = button;
+    QVERIFY(toggle);
+    QTest::mouseClick(toggle, Qt::LeftButton);
+    QTRY_VERIFY(details->isVisible());
+    QTest::mouseClick(error->button(QMessageBox::Close), Qt::LeftButton);
+    QTRY_VERIFY(error.isNull());
+    QVERIFY(operation.isVisible());
+    QTRY_COMPARE(QApplication::activeModalWidget(), &operation);
+  }
   void standaloneFailureUsesCommonSinkWithoutEmptyOutputAction() {
     QWidget owner;
     MainWindow::showOperationError(&owner, "Save Index", "native lock failure", "fixture repository");

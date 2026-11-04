@@ -579,7 +579,7 @@ void MainWindow::observeOperationLog(LogEntry *root, const QString &repository,
           .arg(repository, operation.isEmpty() ? tr("Git operation") : operation);
       const QString details = context + "\n\n" + lines.join('\n');
       QMessageBox *dialog = nullptr;
-      for (auto candidate : presenter->findChildren<QMessageBox *>("GitOperationErrorDialog", Qt::FindDirectChildrenOnly))
+      for (auto candidate : presenter->findChildren<QMessageBox *>("GitOperationErrorDialog"))
         if (candidate->property("commonOperationError").toBool() && candidate->isVisible()) {
           dialog = candidate; break;
         }
@@ -601,9 +601,15 @@ void MainWindow::observeOperationLog(LogEntry *root, const QString &repository,
             nullptr, [&counts] { int count = 0; for (const auto &value : counts) count += value.toInt(); return count; }()));
         return;
       }
+      // A sibling of an open modal operation dialog can be visible but blocked
+      // by that dialog. Keep the error inside the active modal hierarchy.
+      QWidget *dialogParent = presenter;
+      if (auto modal = QApplication::activeModalWidget())
+        for (auto ancestor = static_cast<QObject *>(modal); ancestor; ancestor = ancestor->parent())
+          if (ancestor == presenter) { dialogParent = modal; break; }
       dialog = new QMessageBox(QMessageBox::Warning, tr("Git operation failed"),
           operation.isEmpty() ? tr("A Git operation failed.") : tr("%1 failed.").arg(operation),
-          QMessageBox::Ok, presenter);
+          QMessageBox::Close, dialogParent);
       dialog->setProperty("commonOperationError", true);
       dialog->setObjectName("GitOperationErrorDialog");
       dialog->setAttribute(Qt::WA_DeleteOnClose);

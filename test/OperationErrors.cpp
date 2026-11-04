@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
 #include "git/Config.h"
+#include "log/LogEntry.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
 #include "ui/ReferenceWidget.h"
@@ -351,18 +352,78 @@ private slots:
     QVERIFY(copied.contains("offline"));
     QVERIFY(copied.contains(dialog->informativeText()));
   }
-  void automaticFetchIdentifiesRepositoryAndRemote() {
+  void repeatedManualFetchFailuresShareOneDialog() {
     Fixture f;
-    f.repo->addRemote("origin", QDir(f.root).filePath("missing.git"));
-    f.repo->appConfig().setValue("autofetch.enable", true);
-    auto view = f.open();
-    QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("FetchErrorDialog"), 10000);
+    auto first = f.repo->addRemote("first-offline", QDir(f.root).filePath("missing-first.git"));
+    auto second = f.repo->addRemote("second-offline", QDir(f.root).filePath("missing-second.git"));
+    auto view = f.open(); QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->fetch(first);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
     auto dialog = view->findChild<QMessageBox *>("FetchErrorDialog");
-    QVERIFY(dialog->text().contains("Automatic Fetch"));
-    QVERIFY(dialog->text().contains(f.root));
-    QVERIFY(dialog->text().contains("origin"));
-    QVERIFY(!dialog->informativeText().isEmpty());
-    QVERIFY(dialog->findChild<QPushButton *>("ConfigureFetchRemotes"));
+    QVERIFY(dialog && dialog->isVisible());
+    view->fetch(second);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 10000);
+    QCOMPARE(view->findChildren<QMessageBox *>("FetchErrorDialog").size(), 1);
+    QVERIFY(dialog->text().contains("first-offline"));
+    QVERIFY(dialog->text().contains("second-offline"));
+    QVERIFY(!errorDialog(view));
+  }
+  void manualFetchFailureAppearsAboveModalDialog() {
+    Fixture f;
+    auto remote = f.repo->addRemote("offline", QDir(f.root).filePath("missing.git"));
+    auto view = f.open();
+    QDialog modal(f.window);
+    modal.setWindowModality(Qt::WindowModal);
+    modal.show();
+    QTRY_COMPARE(QApplication::activeModalWidget(), &modal);
+    QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->fetch(remote);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    auto dialog = modal.findChild<QMessageBox *>("FetchErrorDialog");
+    QVERIFY(dialog && dialog->isVisible());
+    QTRY_COMPARE(QApplication::activeModalWidget(), dialog);
+    dialog->accept();
+  }
+  void automaticFetchFailuresStaySilentAndReportAvailability() {
+    Fixture f;
+    const auto remote = f.repo->addRemote("origin", QDir(f.root).filePath("missing.git"));
+    auto view = f.open();
+    QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    QSignalSpy availability(view, &RepoView::fetchAvailabilityChanged);
+    f.repo->appConfig().setValue("autofetch.enable", true);
+    // Opening/restarting the timer and its timeout use the same automatic path.
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+      view->startFetchTimer();
+      QTRY_COMPARE_WITH_TIMEOUT(finished.size(), attempt, 10000);
+      QVERIFY(!finished.last()[1].toBool());
+      QCOMPARE(availability.size(), attempt);
+      const auto notification = availability.last();
+      QCOMPARE(notification[1].toString(), QString("origin"));
+      QCOMPARE(notification[2].toString(), remote.url());
+      QCOMPARE(notification[3].toString(), remote.url());
+      QVERIFY(!notification[4].toBool());
+      QVERIFY(!notification[5].toString().isEmpty());
+      QCoreApplication::processEvents();
+      QVERIFY(view->findChildren<QMessageBox *>().isEmpty());
+    }
+    int errors = 0;
+    for (auto entry : view->findChildren<LogEntry *>())
+      if (entry->kind() == LogEntry::Error) {
+        QVERIFY(entry->errorDialogHandled());
+        QVERIFY(!entry->text().isEmpty());
+        ++errors;
+      }
+    QVERIFY(errors >= 2);
+  }
+  void automaticFetchWithoutRemoteIsSilent() {
+    Fixture f; auto view = f.open();
+    QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    f.repo->appConfig().setValue("autofetch.enable", true);
+    view->startFetchTimer();
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(!finished.first()[1].toBool());
+    QCoreApplication::processEvents();
+    QVERIFY(view->findChildren<QMessageBox *>().isEmpty());
   }
 };
 TEST_MAIN(TestOperationErrors)

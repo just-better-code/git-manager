@@ -55,7 +55,7 @@ void SideBar::recordFetch(const QString &path, const QString &remote,
     return;
   }
   static const QRegularExpression missing(
-      R"(\brepository not found\b|\brepository does not exist\b|\brepository .* (?:not found|does not exist|no longer exists|not accessible)\b|\byou do not have access to (?:this |the )?repository\b)",
+      R"(\brepository not found\b|\brepository does not exist\b|\brepository .* (?:not found|does not exist|no longer exists|not accessible|not exported)\b|\brepository not exported\b|\bdoes not appear to be a git repository\b|\bproject .* (?:not found|could not be found|does not exist|not accessible)\b|\byou do not have access to (?:this |the )?repository\b)",
       QRegularExpression::CaseInsensitiveOption);
   if (!missing.match(reason).hasMatch()) return;
   auto &remotes = mUnavailable[normalized];

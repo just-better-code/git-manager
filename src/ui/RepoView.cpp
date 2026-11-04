@@ -1487,12 +1487,33 @@ void addRemoteErrorActions(RepoView *view, QMessageBox *dialog) {
 
 void showFetchError(RepoView *view, const QString &reason, const QString &details,
                     const QString &remoteName, bool automatic) {
+  // Periodic fetches keep diagnostics in Output and update remote availability
+  // without interrupting the user. Explicit fetches still report every failure.
+  if (automatic) return;
   const QString repository = view->repo().workdir().path();
-  const QString operation = automatic ? RepoView::tr("Automatic Fetch") : RepoView::tr("Fetch");
+  const QString operation = RepoView::tr("Fetch");
+  const QString summary = RepoView::tr("%1 failed for repository '%2' from remote '%3'.")
+      .arg(operation, repository, remoteName);
+  for (auto widget : QApplication::topLevelWidgets()) {
+    auto existing = qobject_cast<QMessageBox *>(widget);
+    if (!existing || !existing->isVisible() || existing->objectName() != "FetchErrorDialog" ||
+        existing->property("fetchErrorOwner").value<QObject *>() != view) continue;
+    existing->setText(existing->text() + "\n\n" + summary);
+    existing->setInformativeText(existing->informativeText() + "\n\n" + reason);
+    if (!details.isEmpty()) existing->setDetailedText(existing->detailedText() + "\n\n" + details);
+    existing->raise();
+    existing->activateWindow();
+    return;
+  }
+  QWidget *parent = view;
+  if (auto modal = QApplication::activeModalWidget())
+    for (auto ancestor = static_cast<QObject *>(modal); ancestor; ancestor = ancestor->parent())
+      if (ancestor == view->window()) { parent = modal; break; }
   auto dialog = new QMessageBox(QMessageBox::Warning, RepoView::tr("Fetch failed"),
-      RepoView::tr("%1 failed for repository '%2' from remote '%3'.")
-          .arg(operation, repository, remoteName), QMessageBox::Ok, view);
+      summary, QMessageBox::Ok, parent);
   dialog->setObjectName("FetchErrorDialog");
+  dialog->setProperty("fetchErrorOwner", QVariant::fromValue<QObject *>(view));
+  QObject::connect(view, &QObject::destroyed, dialog, &QObject::deleteLater);
   dialog->setTextFormat(Qt::PlainText);
   dialog->setAttribute(Qt::WA_DeleteOnClose);
   dialog->setInformativeText(reason);
@@ -1631,7 +1652,8 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
   QPointer<LogEntry> entry = interactive ? addLogEntry(text, title, parent)
                                 : new LogEntry(LogEntry::Entry, text,
                                                title); // Create unparented.
-  entry->setErrorDialogHandled(); // Fetch reports failures through its own dialog.
+  // Fetch owns its error presentation, including silent automatic failures.
+  entry->setErrorDialogHandled();
 
   if (!remote.isValid()) {
     QString err =
@@ -1710,7 +1732,8 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
         const auto currentRemote = mRepo.lookupRemote(remote.name());
         emit fetchAvailabilityChanged(mRepo.dir(false).path(), remote.name(),
             expectedUrl, currentRemote.isValid() ? currentRemote.url() : QString(),
-            bool(result) && !mCallbacks->isCanceled(), reason);
+            bool(result) && !mCallbacks->isCanceled(),
+            (reason + '\n' + mCallbacks->diagnosticDetails()).trimmed());
 
         if (!success && !mCallbacks->isCanceled()) {
           if (entry && !entry->parent()) mLogRoot->addEntries({entry.data()});
@@ -3069,8 +3092,11 @@ void RepoView::amendCommit() {
     dialog->open();
     return;
   }
-  mDetails->beginSelectedCommit({});
+  QStringList selected;
+  if (commits().isEmpty())
+    if (auto files = mDetails->findChild<DoubleTreeWidget *>()) selected = files->selectedFiles();
   mDetails->beginAmend();
+  if (!mDetails->beginSelectedCommit(selected)) return;
   mDetails->focusCommitEditor();
 }
 
