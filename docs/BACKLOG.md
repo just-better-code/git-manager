@@ -1,5 +1,13 @@
 # Вхідні репорти
 
+## B090 — Не працює Integrate Main
+
+- Репорт користувача 2026-11-05: Integrate Main не працює; це базовий і пріоритетний сценарій. Попередні зелені тести не доводять працездатності конкретного користувацького шляху.
+- Негайно запустити виконавця: відтворення від кнопки до actual Git state на тимчасових репозиторіях, виправлення й цільова регресія. Збірка, перевірка та доставка пакета централізовані після freeze.
+- Уточнення: користувач натискав пункт у dropdown. Причина підтверджена failing baseline: `aboutToShow` запускав async context read, а `applyFlowContext()` видаляв натиснутий QAction через `clear()` до mouseRelease. Відкритий список тепер зберігається; перебудова виконується після закриття меню й завершення QAction::triggered.
+- Окреме уточнення про Start Feature зняте користувачем: основна кнопка фактично показує Finish Feature. Read-only перевірка підтвердила configured parent і відсутність нових локальних parent commits; робочий репозиторій не використовувався для пробних інтеграцій. Для появи Integrate важливий configured parent фічі, а не довільна production branch.
+- Доставлено `build/packages/git-manager_0.9.12_amd64.deb`, SHA-256 `d043659ec4b7312d90c847b47b30ae1566a6aaed8b9f30e42c2bd3bdff526cfc`. Package verifier перевірив launcher, engine, runtime/startup та apt simulation. FlowToolbar **17 pass**, ToolbarMenus **7 pass**, без failures/skips: actual dropdown press → async refresh → release → Run → parent/feature blobs, Full/Light × Main/History; автоматичний base→feature context без ручного refresh. Logs `/tmp/git-manager-b090-{regression-before.txt,final-tests.log,package-verify.log}`. Особисте схвалення користувача очікується.
+
 ## B089 — Недоступний remote досі не позначається
 
 - Повторний репорт користувача: автоматичні перевірки не позначають відсутній remote репозиторій у sidebar. Перевірити реальний error/diagnostics → classification → normalized path → sidebar, зберегти тиху фонову поведінку B087.

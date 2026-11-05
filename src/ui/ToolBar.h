@@ -88,6 +88,7 @@ private:
   quint64 mFlowGeneration = 0;
   bool mFlowReadRunning = false;
   bool mFlowReadPending = false;
+  bool mFlowMenuRebuildPending = false;
   QAction *mStageAction;
   QAction *mUnstageAction;
   QAction *mDiscardAction;
