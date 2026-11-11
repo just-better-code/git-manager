@@ -1394,10 +1394,15 @@ LogEntry *RepoView::operationError(LogEntry *parent, const QString &action,
       }
       const auto summary = name.isEmpty() ? tr("Unable to %1.").arg(action)
           : tr("Unable to %1 '%2'.").arg(action, plain(name));
+      QWidget *dialogParent = this;
+      if (auto modal = QApplication::activeModalWidget())
+        for (auto ancestor = static_cast<QObject *>(modal); ancestor; ancestor = ancestor->parent())
+          if (ancestor == this) { dialogParent = modal; break; }
       auto dialog = new QMessageBox(QMessageBox::Warning, tr("Git operation failed"), summary,
-                                   QMessageBox::Ok, this);
+                                   QMessageBox::Close, dialogParent);
       dialog->setObjectName("GitOperationErrorDialog");
       dialog->setAttribute(Qt::WA_DeleteOnClose);
+      dialog->setEscapeButton(dialog->button(QMessageBox::Close));
       dialog->setTextFormat(Qt::PlainText);
       QString information = detail;
       if (!conflicts.isEmpty()) {
@@ -2125,17 +2130,37 @@ void RepoView::merge(MergeFlags flags, const git::AnnotatedCommit &upstream,
 
   // Try to merge.
   if (!mRepo.merge(upstream)) {
-    LogEntry *err = error(parent, tr("merge"), head.name());
-
-    // Add stash hint if the failure was because of uncommitted changes.
-    QString msg = git::Repository::lastError();
-    int kind = git::Repository::lastErrorKind();
-    if (kind == GIT_ERROR_MERGE && msg.contains("overwritten by merge")) {
-      QString text =
-          tr("You may be able to rebase by <a href='action:stash'>stashing</a> "
-             "before trying to <a href='action:merge'>merge</a>. Then "
-             "<a href='action:unstash'>unstash</a> to restore your changes.");
-      err->addEntry(LogEntry::Hint, text);
+    const QString detail = git::Repository::lastError();
+    const int kind = git::Repository::lastErrorKind();
+    if (kind == GIT_ERROR_MERGE && detail.contains("overwritten by merge")) {
+      auto err = operationError(parent, tr("merge"), detail, head.name(), true,
+          [this, branch = head.qualifiedName(), oid = head.target().id().toString()](QMessageBox *dialog) {
+        dialog->setInformativeText(dialog->informativeText() + "\n\n" +
+            tr("Stash Changes saves all tracked working-tree and staged changes. "
+               "Then retry Merge and apply the stash when you want to restore your changes."));
+        auto button = dialog->addButton(tr("Stash Changes"), QMessageBox::ActionRole);
+        button->setObjectName("StashBeforeMerge");
+        connect(button, &QPushButton::clicked, this, [this, dialog, branch, oid] {
+          dialog->accept();
+          const auto current = mRepo.head();
+          if (mWatcher || mSelectiveStashBusy || mRepo.state() != GIT_REPOSITORY_STATE_NONE) {
+            auto entry = addLogEntry(tr("Working directory"), tr("Stash"));
+            operationError(entry, tr("stash"), tr("A repository operation is active. Wait for it to finish, then try again."));
+            return;
+          }
+          if (!current.isValid() || current.qualifiedName() != branch || current.target().id().toString() != oid) {
+            auto entry = addLogEntry(tr("Working directory"), tr("Stash"));
+            operationError(entry, tr("stash"), tr("HEAD changed. Retry Merge before stashing your changes."));
+            return;
+          }
+          stash();
+        });
+      });
+      err->addEntry(LogEntry::Hint,
+          tr("<a href='action:stash'>Stash your changes</a>, then retry "
+             "<a href='action:merge'>Merge</a>. Apply the stash afterwards to restore your changes."));
+    } else {
+      operationError(parent, tr("merge"), detail, head.name());
     }
 
     return;

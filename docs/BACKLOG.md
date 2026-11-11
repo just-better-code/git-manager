@@ -1,5 +1,12 @@
 # Вхідні репорти
 
+## B091 — Кнопка Stash у помилці заблокованого Merge
+
+- Репорт користувача 2026-11-11: Merge відмовляє через незакомічену правку, а діалог лише радить stash текстом. Потрібна явна кнопка збереження змін у stash у цьому діалозі.
+- Виконавця запущено одразу; штатний stash, без автоматичного Merge/Push. Цільова перевірка збереження Index/Working у stash на тимчасовому репозиторії, центральна збірка й доставка пакета після freeze.
+- Повторний репорт у цій сесії: не працює закриття діалогу. Окремий виконавець знайшов RepoView-specific шлях із OK та ActionRole без escape button, якого попередній B088 regression не перевіряв. Додано Close, явний escape button і modal parenting; перевірити клік Close, Escape та window close в обох перспективах.
+- Доставлено `build/packages/git-manager_0.9.13_amd64.deb`, SHA-256 `8a4a33c9acca4fb15c91101b80e2a88314f80da79e5f278a5b6d47e45ac9803f`. OperationErrors **24 pass**, LogErrorDialogs **20 pass**, без failures/skips: actual Stash click, окремі Working/Index bytes із CRLF після Apply --index, незмінні HEAD/untracked, Close/Escape/window close над MergeDialog у Main/History. Screenshots `build/verification/b091/merge-stash-{main,history}.png` переглянуті. Package verifier перевірив launcher, engine, runtime/startup та apt simulation; logs `/tmp/git-manager-b091-{tests,verify}.log`. Останній опублікований GitHub Actions run `42060390691` успішний; поточні зміни перевірені локально. Особисте схвалення очікується.
+
 ## B090 — Не працює Integrate Main
 
 - Репорт користувача 2026-11-05: Integrate Main не працює; це базовий і пріоритетний сценарій. Попередні зелені тести не доводять працездатності конкретного користувацького шляху.

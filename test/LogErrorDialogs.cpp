@@ -2,6 +2,7 @@
 #include "Test.h"
 #include "git/Config.h"
 #include "dialogs/CloneDialog.h"
+#include "dialogs/MergeDialog.h"
 #include "log/LogEntry.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
@@ -31,6 +32,43 @@ class TestLogErrorDialogs : public QObject {
     }
   };
 private slots:
+  void repositoryErrorCanCloseAboveMergeDialog_data() {
+    QTest::addColumn<bool>("history");
+    QTest::addColumn<int>("method");
+    for (bool history : {false, true})
+      for (int method = 0; method != 3; ++method) {
+        const auto name = QString("%1-%2").arg(history ? "History" : "Main")
+            .arg(QStringList{"Close", "Escape", "window-close"}.at(method));
+        QTest::newRow(qPrintable(name)) << history << method;
+      }
+  }
+  void repositoryErrorCanCloseAboveMergeDialog() {
+    QFETCH(bool, history);
+    QFETCH(int, method);
+    Fixture f;
+    auto view = f.window->currentView();
+    view->setWorkspaceLayout(history ? RepoView::HistoryLayout : RepoView::WorkingTreeLayout);
+    QPointer<MergeDialog> merge = new MergeDialog(RepoView::Merge, f.repo, view);
+    merge->open();
+    QTRY_COMPARE(QApplication::activeModalWidget(), merge.data());
+    view->operationError(view->addLogEntry("target into current", "Merge"),
+        "merge", "1 uncommitted change would be overwritten by merge", "current");
+    QTRY_VERIFY(f.dialog() && f.dialog()->isVisible());
+    QPointer<QMessageBox> error = f.dialog();
+    QTRY_COMPARE(QApplication::activeModalWidget(), error.data());
+    QCOMPARE(error->parentWidget(), merge.data());
+    auto close = error->button(QMessageBox::Close);
+    QVERIFY(close);
+    QCOMPARE(error->escapeButton(), close);
+    if (method == 0) QTest::mouseClick(close, Qt::LeftButton);
+    else if (method == 1) QTest::keyClick(error, Qt::Key_Escape);
+    else QVERIFY(error->close());
+    QTRY_VERIFY(error.isNull());
+    QVERIFY(merge && merge->isVisible());
+    QTRY_COMPARE(QApplication::activeModalWidget(), merge.data());
+    merge->reject();
+    QTRY_VERIFY(merge.isNull());
+  }
   void nativeDetailsAndCloseRespondToMouseClicksWithQueuedErrors() {
     QWidget owner;
     owner.show();

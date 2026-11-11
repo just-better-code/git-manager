@@ -64,6 +64,49 @@ class TestOperationErrors : public QObject {
     return view->findChild<QMessageBox *>("GitOperationErrorDialog");
   }
 private slots:
+  void blockedMergeOffersStashAndPreservesDraft_data() {
+    QTest::addColumn<bool>("history");
+    QTest::newRow("Main") << false;
+    QTest::newRow("History") << true;
+  }
+  void blockedMergeOffersStashAndPreservesDraft() {
+    QFETCH(bool, history);
+    Fixture f;
+    write(QDir(f.root).filePath(f.file), "staged draft\n");
+    git(f.root, {"add", f.file});
+    write(QDir(f.root).filePath(f.file), "working draft\r\n");
+    write(QDir(f.root).filePath("private.bin"), QByteArray("private\0bytes", 13));
+    auto view = f.open(true);
+    if (history) view->setWorkspaceLayout(RepoView::HistoryLayout);
+    const auto head = git(f.root, {"rev-parse", "HEAD"});
+    const auto index = read(f.repo->dir().filePath("index"));
+    view->merge(RepoView::MergeFlags(RepoView::Merge) | RepoView::NoFastForward,
+                f.repo->lookupBranch("topic", GIT_BRANCH_LOCAL));
+    QTRY_VERIFY(errorDialog(view) && errorDialog(view)->isVisible());
+    auto dialog = errorDialog(view);
+    auto stash = dialog->findChild<QPushButton *>("StashBeforeMerge");
+    QVERIFY(stash);
+    QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head);
+    QCOMPARE(read(f.repo->dir().filePath("index")), index);
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QDir().mkpath(shots);
+      QVERIFY(dialog->grab().save(QDir(shots).filePath(history ? "merge-stash-history.png" : "merge-stash-main.png")));
+    }
+    QPointer<QMessageBox> error = dialog;
+    QTest::mouseClick(stash, Qt::LeftButton);
+    QTRY_VERIFY(error.isNull());
+    QTRY_VERIFY(!git(f.root, {"stash", "list"}).isEmpty());
+    QCOMPARE(git(f.root, {"show", "stash@{0}:" + f.file}), QByteArray("working draft"));
+    QCOMPARE(git(f.root, {"show", "stash@{0}^2:" + f.file}), QByteArray("staged draft"));
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("base\n"));
+    QCOMPARE(read(QDir(f.root).filePath("private.bin")), QByteArray("private\0bytes", 13));
+    QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head);
+    QVERIFY(!QFile::exists(f.repo->dir().filePath("MERGE_HEAD")));
+    git(f.root, {"stash", "apply", "--index"});
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("working draft\r\n"));
+    QCOMPARE(git(f.root, {"show", ":" + f.file}), QByteArray("staged draft"));
+  }
   void pullWithoutUpstreamShowsReasonAndPreservesRepository() {
     Fixture f; QTemporaryDir remote;
     git(remote.path(), {"init", "--bare", "-b", "main"});
