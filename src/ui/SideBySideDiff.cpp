@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "SideBySideDiff.h"
 #include "DiffEditor.h"
+#include "DiffConnections.h"
 #include "Icons.h"
 #include <QPainter>
-#include <QPainterPath>
 #include <functional>
 #include <QFontDatabase>
 #include <QLabel>
@@ -136,25 +136,6 @@ void changedWords(const QString &before, const QString &after, int oldRow,
 }
 } // namespace
 
-namespace {
-class ConnectionsWidget : public QWidget {
-public:
-  ConnectionsWidget(QWidget *parent, std::function<void(QPainter &, const QRect &)> paint)
-      : QWidget(parent), mPaint(std::move(paint)) {
-    setObjectName("DiffConnections");
-    setFixedWidth(44);
-    setCursor(Qt::ArrowCursor);
-  }
-protected:
-  void paintEvent(QPaintEvent *) override {
-    QPainter painter(this);
-    mPaint(painter, rect());
-  }
-private:
-  std::function<void(QPainter &, const QRect &)> mPaint;
-};
-}
-
 SideBySideDiff::SideBySideDiff(QWidget *parent) : QWidget(parent) {
   setObjectName("SideBySideDiff");
   auto layout = new QVBoxLayout(this);
@@ -163,7 +144,7 @@ SideBySideDiff::SideBySideDiff(QWidget *parent) : QWidget(parent) {
   mTitle = new QLabel(tr("Select a file to compare"), this);
   mTitle->setTextFormat(Qt::PlainText);
   layout->addWidget(mTitle);
-  mConnections = new ConnectionsWidget(this, [this](QPainter &painter, const QRect &rect) {
+  mConnections = new DiffConnections(this, [this](QPainter &painter, const QRect &rect) {
     paintConnections(painter, rect);
   });
   mOld = new DiffEditor(this);
@@ -587,30 +568,14 @@ void SideBySideDiff::toggleFold(int id) {
 }
 
 void SideBySideDiff::paintConnections(QPainter &painter, const QRect &rect) {
-  painter.fillRect(rect, palette().color(QPalette::Window));
-  painter.setRenderHint(QPainter::Antialiasing);
-  const bool dark = palette().color(QPalette::Base).lightness() < 128;
   for (const auto &block : mColorSpans) {
     const int oldRow = displayRowAt(0, block.row), newRow = displayRowAt(1, block.row);
     const qreal leftTop = mOld->rowY(oldRow) + mOld->viewport()->y();
     const qreal rightTop = mNew->rowY(newRow) + mNew->viewport()->y();
     const qreal leftBottom = mOld->rowY(oldRow + block.oldCount) + mOld->viewport()->y();
     const qreal rightBottom = mNew->rowY(newRow + block.newCount) + mNew->viewport()->y();
-    if (qMax(leftBottom, rightBottom) < 0 || qMin(leftTop, rightTop) > rect.height()) continue;
-    const bool added = block.oldCount == 0, removed = block.newCount == 0;
-    QColor fill(added ? (dark ? "#234d38" : "#eaffea") : removed ? (dark ? "#63343c" : "#ffebed")
-                  : (dark ? "#554a28" : "#fff4d8"));
-    QColor border(added ? "#70c879" : removed ? "#e5959c" : "#d5b668");
-    QPainterPath path;
-    const qreal width = rect.width(), middle = width / 2.;
-    path.moveTo(0, leftTop);
-    path.cubicTo(middle, leftTop, middle, rightTop, width, rightTop);
-    path.lineTo(width, rightBottom);
-    path.cubicTo(middle, rightBottom, middle, leftBottom, 0, leftBottom);
-    path.closeSubpath();
-    painter.setPen(border);
-    painter.setBrush(fill);
-    painter.drawPath(path);
+    DiffConnections::paintSpan(painter, palette(), rect, leftTop, leftBottom, rightTop, rightBottom,
+        !block.oldCount ? DiffConnections::Addition : !block.newCount ? DiffConnections::Deletion : DiffConnections::Replacement);
   }
 }
 

@@ -13,6 +13,7 @@ add_library(
   ContextMenuButton.cpp
   DetailView.cpp
   DiffEditor.cpp
+  DiffConnections.cpp
   DiffWindow.cpp
   DiffView/DiffView.cpp
   DiffView/HunkWidget.cpp

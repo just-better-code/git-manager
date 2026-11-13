@@ -7,6 +7,7 @@
 #include "ui/SideBySideDiff.h"
 #include "ui/IndexEditorDialog.h"
 #include "ui/DiffWindow.h"
+#include "ui/DiffConnections.h"
 #include "editor/TextEditor.h"
 #include "ui/BlameEditor.h"
 #include "ui/SearchField.h"
@@ -91,6 +92,151 @@ class TestWorkspace : public QObject {
     write("// Workspace\nint main() {\n  return 2;\n}\n");
   }
 private slots:
+  void doubleClickDiffWindowConnectionsMatchMainDiff_data() {
+    QTest::addColumn<bool>("history");
+    QTest::newRow("main") << false;
+    QTest::newRow("history") << true;
+  }
+  void doubleClickDiffWindowConnectionsMatchMainDiff() {
+    QTest::failOnWarning("QWidget::mapTo(): parent must be in parent hierarchy");
+    QFETCH(bool, history);
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QByteArray original;
+    for (int line = 0; line < 150; ++line) {
+      if (line) original += '\n';
+      original += "line " + QByteArray::number(line);
+    }
+    auto changed = original;
+    changed.replace("line 10\n", "changed\nextra A\nextra B\n");
+    changed.replace("line 80\nline 81\n", "");
+    changed += "\nextra tail";
+    QFile file(repo->workdir().filePath("connections.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(original), original.size()); file.close();
+    QCOMPARE(QProcess::execute("git", {"-C", repo->workdir().path(), "add", "connections.txt"}), 0);
+    QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(changed), changed.size()); file.close();
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1500, 1000); window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    view->setWorkspaceLayout(history ? RepoView::HistoryLayout : RepoView::WorkingTreeLayout);
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    QVERIFY(tree);
+    const auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+        "connections.txt", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+    QVERIFY(!matches.isEmpty());
+    tree->scrollTo(matches.first());
+    const auto point = tree->visualRect(matches.first()).center();
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+    QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+    QTRY_VERIFY(view->findChild<DiffWindow *>());
+    QPointer<DiffWindow> diff = view->findChild<DiffWindow *>();
+    auto baseline = diff->findChild<TextEditor *>("DiffWindowBaseline");
+    auto editor = diff->findChild<TextEditor *>("DiffWindowWorking");
+    auto gutter = diff->findChild<QWidget *>("DiffWindowConnections");
+    QVERIFY(baseline && editor && gutter);
+    QTRY_VERIFY(editor->isVisible() && !editor->readOnly());
+    QTRY_COMPARE(gutter->width(), 44);
+    QCOMPARE(gutter->cursor().shape(), Qt::ArrowCursor);
+    QTRY_VERIFY(qAbs(baseline->width() - editor->width()) <= 1);
+    QCOMPARE(gutter->geometry().top(), editor->geometry().top());
+    QCOMPARE(gutter->geometry().top(), baseline->geometry().top());
+    QCOMPARE(gutter->geometry().left(), baseline->geometry().right() + 1);
+    QCOMPARE(editor->geometry().left(), gutter->geometry().right() + 1);
+    const auto widths = qMakePair(baseline->width(), editor->width());
+    QTest::mousePress(gutter, Qt::LeftButton, Qt::NoModifier, gutter->rect().center());
+    QTest::mouseMove(gutter, gutter->rect().center() + QPoint(100, 0));
+    QTest::mouseRelease(gutter, Qt::LeftButton, Qt::NoModifier, gutter->rect().center() + QPoint(100, 0));
+    QCOMPARE(qMakePair(baseline->width(), editor->width()), widths);
+    // Compare the actual native gutter with the shared main-diff painter at
+    // known source boundaries, including an EOF boundary after the last line.
+    auto matchesPaint = [&] {
+      const auto actual = gutter->grab().toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+      QImage expected(actual.size(), actual.format());
+      expected.setDevicePixelRatio(actual.devicePixelRatio());
+      expected.fill(gutter->palette().color(QPalette::Window));
+      QPainter painter(&expected); painter.setRenderHint(QPainter::Antialiasing);
+      auto y = [gutter](TextEditor *source, int line) {
+        const int last = int(source->lineCount()) - 1;
+        qreal top = source->pointYFromPositionF(source->positionFromLine(qMin(line, last)));
+        if (line > last) top += source->textHeightF(last) * source->wrapCount(last);
+        return top + source->viewport()->mapToGlobal(QPoint()).y() - gutter->mapToGlobal(QPoint()).y();
+      };
+      auto span = [&](int oldLine, int oldCount, int newLine, int newCount, DiffConnections::Kind kind) {
+        DiffConnections::paintSpan(painter, gutter->palette(), gutter->rect(),
+            y(baseline, oldLine), y(baseline, oldLine + oldCount), y(editor, newLine), y(editor, newLine + newCount), kind);
+      };
+      span(10, 1, 10, 1, DiffConnections::Replacement);
+      span(11, 0, 11, 2, DiffConnections::Addition);
+      span(80, 2, 82, 0, DiffConnections::Deletion);
+      span(149, 1, 149, 1, DiffConnections::Replacement);
+      span(150, 0, 150, 1, DiffConnections::Addition);
+      painter.end();
+      return actual == expected;
+    };
+    baseline->setFirstVisibleLine(0);
+    QTRY_COMPARE(baseline->firstVisibleLine(), 0);
+    QTRY_COMPARE(editor->firstVisibleLine(), 0);
+    QTRY_VERIFY(matchesPaint());
+    baseline->setFirstVisibleLine(76);
+    QTRY_COMPARE(baseline->docLineFromVisible(baseline->firstVisibleLine()), 76);
+    QTRY_COMPARE(editor->docLineFromVisible(editor->firstVisibleLine()), 78);
+    QTRY_VERIFY(matchesPaint());
+    editor->setFirstVisibleLine(140);
+    QTRY_VERIFY(qAbs(editor->docLineFromVisible(editor->firstVisibleLine()) -
+                    baseline->docLineFromVisible(baseline->firstVisibleLine())) <= 1);
+    QTRY_VERIFY(matchesPaint());
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), changed);
+    diff->showNormal(); diff->resize(1101, 690);
+    QTRY_VERIFY(qAbs(baseline->width() - editor->width()) <= 1);
+    QTRY_VERIFY(qAbs(editor->docLineFromVisible(editor->firstVisibleLine()) -
+                    baseline->docLineFromVisible(baseline->firstVisibleLine())) <= 1);
+    QTRY_VERIFY(matchesPaint());
+    editor->beginUndoAction();
+    editor->setTargetRange(0, editor->textLength());
+    editor->replaceTarget(original.size(), original.constData());
+    editor->endUndoAction();
+    QTRY_VERIFY(diff->findChild<QLabel *>("DiffWindowPosition")->text().endsWith("/ 0"));
+    const auto blank = gutter->grab().toImage();
+    QCOMPARE(blank.pixelColor(blank.width() / 2, blank.height() / 2), gutter->palette().color(QPalette::Window));
+    editor->undo();
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), changed);
+    QTRY_VERIFY(diff->findChild<QLabel *>("DiffWindowPosition")->text().endsWith("/ 3"));
+    QString scrollState;
+    auto knownCorrespondence = [&] {
+      const int left = baseline->docLineFromVisible(baseline->firstVisibleLine());
+      const int right = editor->docLineFromVisible(editor->firstVisibleLine());
+      const int expected = left < 11 ? left : left < 80 ? left + 2 : left < 82 ? 82 : left;
+      const bool atEnd = baseline->firstVisibleLine() + baseline->linesOnScreen() >= baseline->lineCount() - 1 ||
+          editor->firstVisibleLine() + editor->linesOnScreen() >= editor->lineCount() - 1;
+      scrollState = QString("Linked scroll after Undo: left=%1 right=%2 expected=%3 EOF=%4")
+          .arg(left).arg(right).arg(expected).arg(atEnd);
+      return qAbs(right - expected) <= (atEnd ? 1 : 0);
+    };
+    QTRY_VERIFY2(knownCorrespondence(), qPrintable(scrollState));
+    baseline->setFirstVisibleLine(76);
+    QTRY_COMPARE(editor->docLineFromVisible(editor->firstVisibleLine()), 78);
+    QTRY_VERIFY(matchesPaint());
+    const auto screenshots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!screenshots.isEmpty()) {
+      QDir().mkpath(screenshots);
+      diff->showMaximized();
+      QTRY_VERIFY(diff->isMaximized());
+      QCoreApplication::processEvents();
+      baseline->setFirstVisibleLine(0);
+      QTRY_COMPARE(baseline->firstVisibleLine(), 0);
+      QTRY_COMPARE(editor->firstVisibleLine(), 0);
+      QTRY_VERIFY(qAbs(baseline->width() - editor->width()) <= 1);
+      QTRY_VERIFY(matchesPaint());
+      QVERIFY(diff->grab().save(QDir(screenshots).filePath(history ? "b096-diff-window-history.png" : "b096-diff-window-main.png")));
+    }
+    // Undo restored the original loaded Working bytes, so closing is clean.
+    QVERIFY(!editor->modify());
+    QVERIFY(diff->close()); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+
   void doubleClickDiffWindowEditsWorkingSafely_data() {
     QTest::addColumn<bool>("history");
     QTest::newRow("main") << false;

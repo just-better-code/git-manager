@@ -1,5 +1,11 @@
 # Вхідні репорти
 
+## B096 — Центральна смуга повнорозмірного diff як у головному вікні
+
+- Уточнення користувача 2026-11-13: роздільник у новому diff-вікні має бути таким самим, як у diff головного вікна, а не звичайним поділом двох редакторів.
+- Виконавець запускається одразу: спільна центральна смуга зі зв'язками між блоками, однакова геометрія/палітра, оновлення під час редагування й прокрутки; збереження Working/Undo та нерухомого центру. Центральна збірка й пакет після freeze.
+- Доставлено `build/packages/git-manager_0.9.16_amd64.deb`, SHA-256 `4a5e34ca7d1b5f32c8241e1083896fe8928b4bd631f259e91e3be3adc098ee48`. Main і DiffWindow використовують спільний DiffConnections painter: fixed 44 px, curved yellow replacement / green addition / red deletion, рівні половини та ArrowCursor. Native координати переводяться через спільного ancestor; scroll/resize/show/Undo синхронізовані. Marker updates не запускають новий text diff: Scintilla NotifyChange також спрацьовує на ChangeMarker, тому вони guarded через mApplying. Workspace **6 pass**, SideBySideDiff пройшов без skips: actual double-click Main/History, pixel correspondence/EOF/scroll/resize/Undo, нерухомий центр, exact bytes і B095 Save/close/stale. Скориговані screenshots `build/verification/b096/b096-diff-window-{main,history}.png` переглянуті. Package verifier пройшов launcher/engine/runtime/startup/APT simulation. CI доповнений новим UI slot; останній опублікований run `42060390691` успішний, ці зміни перевірені локально. Особисте схвалення очікується.
+
 ## B095 — Повнорозмірний diff із редагуванням за подвійним кліком
 
 - Уточнення користувача 2026-11-13: редагування потрібне в окремому повнорозмірному diff файла, що відкривається подвійним кліком у списку змін. Inline-реалізація B093 не відповідає потрібному сценарію.

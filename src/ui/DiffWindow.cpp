@@ -12,6 +12,10 @@
 #include <QDir>
 #include <QProcess>
 #include <QHBoxLayout>
+#include <QGridLayout>
+#include <QPainter>
+#include <QResizeEvent>
+#include <QShowEvent>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
@@ -51,21 +55,38 @@ DiffWindow::DiffWindow(const git::Repository &repo, const QString &path,
   layout->addLayout(commands);
   mSurface = new QStackedWidget(this);
   auto editable = new QWidget(mSurface);
-  auto panes = new QHBoxLayout(editable);
+  auto panes = new QGridLayout(editable);
   panes->setContentsMargins(0, 0, 0, 0);
+  panes->setHorizontalSpacing(0);
+  panes->setColumnStretch(0, 1);
+  panes->setColumnStretch(2, 1);
+  panes->setRowStretch(1, 1);
+  mConnections = new DiffConnections(editable, [this](QPainter &painter, const QRect &rect) {
+    paintConnections(painter, rect);
+  });
+  mConnections->setObjectName("DiffWindowConnections");
+  panes->addWidget(mConnections, 1, 1);
   for (int side = 0; side < 2; ++side) {
-    auto pane = new QVBoxLayout;
     mLabels[side] = new QLabel(editable);
     mLabels[side]->setObjectName(side ? "DiffWindowAfterLabel" : "DiffWindowBeforeLabel");
-    pane->addWidget(mLabels[side]);
+    panes->addWidget(mLabels[side], 0, side * 2);
     auto editor = mEditors[side] = new TextEditor(editable);
     editor->setObjectName(side ? "DiffWindowWorking" : "DiffWindowBaseline");
     editor->setStatusDiff(false);
     editor->setReadOnly(true);
+    editor->setMinimumWidth(0);
+    editor->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     editor->setMarginWidthN(TextEditor::LineNumber, 48);
-    pane->addWidget(editor, 1);
-    panes->addLayout(pane, 1);
-    connect(editor, &TextEditor::verticalScrolled, this, [this, side](int) { synchronizeScroll(side); });
+    panes->addWidget(editor, 1, side * 2);
+    connect(editor, &TextEditor::verticalScrolled, this, [this, side](int) {
+      observeNativeScroll(side); mConnections->update();
+    });
+    connect(editor, &TextEditor::updateUi, this, [this, side](Scintilla::Update) {
+      observeNativeScroll(side); mConnections->update();
+    });
+    connect(editor, &TextEditor::painted, this, [this, side] {
+      observeNativeScroll(side); mConnections->update();
+    });
   }
   mSurface->addWidget(editable);
   mReadOnly = new SideBySideDiff(mSurface);
@@ -86,6 +107,7 @@ DiffWindow::DiffWindow(const git::Repository &repo, const QString &path,
   connect(&mDiffTimer, &QTimer::timeout, this, &DiffWindow::rebuildDiff);
   connect(mEditors[1], &TextEditor::notifyChange, this, [this] {
     if (mApplying || !mReady) return;
+    mScrollAnchor = 1;
     updateControls(); mDiffTimer.start();
   });
   connect(mSave, &QPushButton::clicked, this, &DiffWindow::save);
@@ -268,19 +290,59 @@ void DiffWindow::rebuildDiff() {
   if (!mReady || mSurface->currentIndex() != 0) return;
   auto bytes = [this](int side) { return mEditors[side]->get_text_range(0, mEditors[side]->textLength()).replace("\r\n", "\n").replace('\r', '\n'); };
   mBlocks = git::IndexEditorState::blocks(bytes(0), bytes(1));
-  const bool dark = palette().color(QPalette::Base).lightness() < 128;
-  for (int side = 0; side < 2; ++side) {
-    auto editor = mEditors[side];
-    editor->markerDeleteAll(20); editor->markerDefine(20, SC_MARK_BACKGROUND);
-    const QColor color(side ? (dark ? "#234d38" : "#eaffea") : (dark ? "#63343c" : "#ffebed"));
-    editor->markerSetBack(20, color.red() | (color.green() << 8) | (color.blue() << 16));
-    for (const auto &block : mBlocks) {
-      const int start = side ? block.sourceStart : block.indexStart;
-      const int count = side ? block.sourceCount : block.indexCount;
-      for (int line = start; line < start + count; ++line) editor->markerAdd(line, 20);
+  mColorSpans.clear();
+  for (const auto &block : mBlocks) {
+    const int paired = qMin(block.indexCount, block.sourceCount);
+    if (paired) mColorSpans << ColorSpan{block.indexStart, paired, block.sourceStart, paired, DiffConnections::Replacement};
+    if (block.indexCount > paired)
+      mColorSpans << ColorSpan{block.indexStart + paired, block.indexCount - paired,
+          block.sourceStart + paired, 0, DiffConnections::Deletion};
+    if (block.sourceCount > paired)
+      mColorSpans << ColorSpan{block.indexStart + paired, 0,
+          block.sourceStart + paired, block.sourceCount - paired, DiffConnections::Addition};
+  }
+  {
+    QScopedValueRollback markerUpdate(mApplying, true);
+    for (int side = 0; side < 2; ++side) {
+      auto editor = mEditors[side];
+      for (int kind = DiffConnections::Replacement; kind <= DiffConnections::Deletion; ++kind) {
+        const int marker = 20 + kind;
+        editor->markerDeleteAll(marker); editor->markerDefine(marker, SC_MARK_BACKGROUND);
+        const QColor color = DiffConnections::fillColor(palette(), DiffConnections::Kind(kind));
+        editor->markerSetBack(marker, color.red() | (color.green() << 8) | (color.blue() << 16));
+      }
+      for (const auto &span : mColorSpans) {
+        const int start = side ? span.newStart : span.oldStart;
+        const int count = side ? span.newCount : span.oldCount;
+        for (int line = start; line < start + count; ++line) editor->markerAdd(line, 20 + span.kind);
+      }
     }
   }
+  // Undo can restore Scintilla's top line without a Qt scrollbar callback.
+  // Observe that native position before choosing the synchronization anchor.
+  for (int side = 0; side < 2; ++side) observeNativeScroll(side);
   mCurrent = qMin(mCurrent, int(mBlocks.size()) - 1); updateControls();
+  synchronizeScroll(mScrollAnchor);
+  mConnections->update();
+}
+
+qreal DiffWindow::boundaryY(int side, int line) const {
+  auto editor = mEditors[side];
+  const int last = qMax(0, int(editor->lineCount()) - 1);
+  const int sourceLine = qBound(0, line, last);
+  qreal y = editor->pointYFromPositionF(editor->positionFromLine(sourceLine));
+  if (line > last) y += editor->textHeightF(last) * qMax(1, int(editor->wrapCount(last)));
+  const auto sharedParent = mConnections->parentWidget();
+  return y + editor->viewport()->mapTo(sharedParent, QPoint()).y() - mConnections->y();
+}
+
+void DiffWindow::paintConnections(QPainter &painter, const QRect &rect) {
+  if (!mReady || mSurface->currentIndex() != 0) return;
+  for (const auto &span : mColorSpans) {
+    DiffConnections::paintSpan(painter, palette(), rect,
+        boundaryY(0, span.oldStart), boundaryY(0, span.oldStart + span.oldCount),
+        boundaryY(1, span.newStart), boundaryY(1, span.newStart + span.newCount), span.kind);
+  }
 }
 
 void DiffWindow::navigate(bool previous) {
@@ -301,7 +363,9 @@ void DiffWindow::navigate(bool previous) {
 }
 
 void DiffWindow::synchronizeScroll(int side) {
-  if (mSyncing || !mReady || mApplying || !mLink->isChecked() || mDiffTimer.isActive()) return;
+  if (mSyncing || !mReady || mApplying) return;
+  if (!mRelayoutPending) mScrollAnchor = side;
+  if (mRelayoutPending || !mLink->isChecked() || mDiffTimer.isActive()) return;
   QScopedValueRollback guard(mSyncing, true);
   const auto from = mEditors[side], to = mEditors[1 - side];
   const int line = from->docLineFromVisible(from->firstVisibleLine());
@@ -317,4 +381,33 @@ void DiffWindow::synchronizeScroll(int side) {
   }
   target = qBound(0, target + offset, int(to->lineCount()) - 1);
   to->setFirstVisibleLine(to->visibleFromDocLine(target));
+  for (int index = 0; index < 2; ++index)
+    mObservedTop[index] = mEditors[index]->firstVisibleLine();
+}
+
+void DiffWindow::observeNativeScroll(int side) {
+  const int top = mEditors[side]->firstVisibleLine();
+  if (top == mObservedTop[side]) return;
+  mObservedTop[side] = top;
+  synchronizeScroll(side);
+}
+
+void DiffWindow::scheduleScrollSynchronization() {
+  if (mRelayoutPending) return;
+  mRelayoutPending = true;
+  QTimer::singleShot(0, this, [this] {
+    mRelayoutPending = false;
+    synchronizeScroll(mScrollAnchor);
+    mConnections->update();
+  });
+}
+
+void DiffWindow::resizeEvent(QResizeEvent *event) {
+  scheduleScrollSynchronization();
+  QDialog::resizeEvent(event);
+}
+
+void DiffWindow::showEvent(QShowEvent *event) {
+  scheduleScrollSynchronization();
+  QDialog::showEvent(event);
 }
