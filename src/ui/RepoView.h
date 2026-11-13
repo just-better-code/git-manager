@@ -100,6 +100,7 @@ public:
   void promptToDiscardFiles(const QStringList &paths);
   bool isDiscardSelectionEnabled() const;
   void openIndexEditor(const QString &path = QString());
+  void trackDiffWindow(QWidget *window);
   void undoLastCommit();
   bool commitSelected(const git::CommitScopeReview &review, const QString &message, bool pushAfter = false);
 

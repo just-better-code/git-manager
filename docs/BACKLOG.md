@@ -1,5 +1,11 @@
 # Вхідні репорти
 
+## B095 — Повнорозмірний diff із редагуванням за подвійним кліком
+
+- Уточнення користувача 2026-11-13: редагування потрібне в окремому повнорозмірному diff файла, що відкривається подвійним кліком у списку змін. Inline-реалізація B093 не відповідає потрібному сценарію.
+- Виконавець запускається одразу: actual double-click у Main/History → розгорнуте вікно порівняння → редагування Working / Save, захист зовнішніх змін і закриття незбереженої чернетки. Збірка та доставка пакета централізовані після freeze.
+- Доставлено `build/packages/git-manager_0.9.15_amd64.deb`, SHA-256 `6e352f5d0249e925ccb33ddc42a2a87a4d78667d48fdcafa310a67731689eb78`. Double-click відкриває окреме maximized DiffWindow, Working одразу editable, Save/Ctrl+S, Reload, live line highlights/Undo/навігація/linked scrolling. Старий inline UI прибрано. Staged default — HEAD→Working; HEAD→Index та historical diff read-only. Workspace **5 pass**: actual double-click у Main/History, точні BOM/CRLF/EOF bytes, stale refusal, dirty close/Reload Cancel/Discard, owner close, Ctrl+S, незмінний Index, staged rename після сильних Working edits та історичні blobs. RenameTracking, SideBySideDiff і ConflictSolver пройшли без skips. Скриншоти `build/verification/b095/diff-window-{main,history}.png` переглянуті; package verifier пройшов launcher/engine/runtime/startup/APT simulation. CI замінив inline slot на double-click regression; останній опублікований Actions run `42060390691` успішний, поточні зміни перевірені локально. Особисте схвалення очікується.
+
 ## B093–B094 — Редагування в diff і відстеження перейменувань
 
 - Репорт користувача 2026-11-13: дозволити редагування змінених файлів безпосередньо з diff; визначати перейменування замість незалежних видалень/додавань.

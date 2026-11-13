@@ -17,7 +17,6 @@
 #include "git/IndexEditorState.h"
 #include <QModelIndexList>
 #include <QPointer>
-#include <QFutureWatcher>
 #include <atomic>
 #include <memory>
 #include "conf/Settings.h"
@@ -68,7 +67,6 @@ public:
   void stageSelection(bool staged);
   void refreshFileFilters(bool rememberSelection = true);
   static QList<QAction *> createFileFilterActions(QObject *parent, bool shortcuts = false);
-  bool confirmCloseWorkingDraft();
 
 private slots:
   void collapseCountChanged(int count);
@@ -94,10 +92,6 @@ private:
   void prepareBlockTransfer(const git::Patch &display, bool stage);
   void transferBlock(int block);
   void updateBlockTransferAvailability();
-  void editWorkingFile();
-  void saveWorkingDraft();
-  void cancelWorkingDraft();
-  void updateWorkingEditActions();
   void cancelForcedComparison();
   void forceComparison(const git::Patch &patch, const git::Id &oldId,
                        const QString &name, bool working);
@@ -139,12 +133,6 @@ private:
   QStackedWidget *mFileView{nullptr};
   QWidget *mFilePanel{nullptr};
   SideBySideDiff *mSideBySide{nullptr};
-  QAction *mEditWorking{nullptr}, *mSaveWorking{nullptr}, *mCancelWorking{nullptr};
-  QAction *mPreviousChange{nullptr}, *mNextChange{nullptr};
-  bool mWorkingEditing = false, mWorkingBusy = false, mWorkingLoading = false;
-  QString mWorkingPath;
-  git::IndexEditorSnapshot mWorkingBaseline;
-  QFutureWatcher<git::IndexEditorResult> mWorkingWatcher;
   QAction *mComparisonMode{nullptr};
   int mComparison = 0;
   QLineEdit *mDiffSearch{nullptr};

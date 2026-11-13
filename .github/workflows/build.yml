@@ -87,15 +87,14 @@ jobs:
             flowRecoveryUsesJournalWhileDetached flowSupportStartsFromSelectedTag \
             flowDialogSelectsCurrentTopicBranch commitDialogUsesNativeStagedContentAndRetainsDraft \
             largeComparisonPreservesRendererAndCancelsStaleResults forcedTrackedComparisonKeepsIndexAndWorkingSides \
-            inlineWorkingEditPreservesBytesDraftsAndExternalChanges \
+            doubleClickDiffWindowEditsWorkingSafely \
             -o build/ci-workspace.txt,txt; then
             cat build/ci-workspace.txt
             exit 1
           fi
           cat build/ci-workspace.txt
           build/release/test/SideBySideDiff actionCenteredInLongInsertion \
-            canonicalBlockActionsFollowSourceAndTarget centerCannotResizeAndSidesRemainEqual \
-            workingDraftUsesFullSourceAndNativeUndo
+            canonicalBlockActionsFollowSourceAndTarget centerCannotResizeAndSidesRemainEqual
 
       - name: Build and verify Ubuntu package
         run: |

@@ -835,6 +835,12 @@ void RepoView::promptToDiscardFiles(const QStringList &inputPaths) {
   worker->setFuture(QtConcurrent::run([root, paths] { return git::DiscardWorkflow::inspect(root, paths); }));
 }
 
+void RepoView::trackDiffWindow(QWidget *window) {
+  mTrackedWindows.append(window);
+  connect(window, &QObject::destroyed, this,
+          [this, window] { mTrackedWindows.removeAll(window); });
+}
+
 void RepoView::openIndexEditor(const QString &selectedPath) {
   if (mRepo.isBare()) return;
   QString path = selectedPath;
@@ -4513,12 +4519,6 @@ void RepoView::showEvent(QShowEvent *event) {
 }
 
 void RepoView::closeEvent(QCloseEvent *event) {
-  for (auto workspace : findChildren<DoubleTreeWidget *>()) {
-    if (!workspace->confirmCloseWorkingDraft()) {
-      event->ignore();
-      return;
-    }
-  }
   // Try to close tracked windows. Iterate over a copy since closing a
   // window may synchronously remove it from mTrackedWindows.
   const QList<QWidget *> trackedWindows = mTrackedWindows;

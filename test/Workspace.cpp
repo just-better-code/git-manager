@@ -6,6 +6,7 @@
 #include "ui/DetailView.h"
 #include "ui/SideBySideDiff.h"
 #include "ui/IndexEditorDialog.h"
+#include "ui/DiffWindow.h"
 #include "editor/TextEditor.h"
 #include "ui/BlameEditor.h"
 #include "ui/SearchField.h"
@@ -90,136 +91,186 @@ class TestWorkspace : public QObject {
     write("// Workspace\nint main() {\n  return 2;\n}\n");
   }
 private slots:
-  void inlineWorkingEditPreservesBytesDraftsAndExternalChanges() {
+  void doubleClickDiffWindowEditsWorkingSafely_data() {
+    QTest::addColumn<bool>("history");
+    QTest::newRow("main") << false;
+    QTest::newRow("history") << true;
+  }
+  void doubleClickDiffWindowEditsWorkingSafely() {
+    QFETCH(bool, history);
     Test::ScratchRepository repo;
     prepare(repo);
-    const auto path = repo->workdir().filePath("inline.txt");
-    auto write = [&path](const QByteArray &bytes) {
-      QFile file(path);
-      if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
-        qFatal("Fixture write failed");
+    const auto root = repo->workdir().path();
+    auto git = [&root](const QStringList &args) {
+      QProcess process;
+      process.start("git", QStringList{"-C", root} + args);
+      if (!process.waitForFinished() || process.exitCode()) qFatal("Fixture Git failed");
+      return process.readAllStandardOutput();
     };
-    auto read = [&path] {
-      QFile file(path);
+    auto write = [&root](const QString &path, const QByteArray &bytes) {
+      QFile file(QDir(root).filePath(path));
+      if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()) qFatal("Fixture write failed");
+    };
+    auto read = [&root](const QString &path) {
+      QFile file(QDir(root).filePath(path));
       if (!file.open(QIODevice::ReadOnly)) qFatal("Fixture read failed");
       return file.readAll();
     };
-    const QByteArray bom = QByteArray::fromHex("efbbbf");
-    const QByteArray indexBytes = bom + "first\r\nindex without final newline";
-    const QByteArray workingBytes = bom + "first\r\nworking without final newline";
-    write(indexBytes);
-    QCOMPARE(QProcess::execute("git", {"-C", repo->workdir().path(), "add", "inline.txt"}), 0);
-    write(workingBytes);
+    QByteArray original = QByteArray::fromHex("efbbbf");
+    for (int i = 0; i < 40; ++i) original += "unchanged line " + QByteArray::number(i) + "\r\n";
+    original += "index without final newline";
+    write("old name.txt", original);
+    git({"add", "old name.txt"}); git({"commit", "-m", "Add comparison fixture"});
+    QVERIFY(QFile::rename(QDir(root).filePath("old name.txt"), QDir(root).filePath("new name.txt")));
+    git({"add", "-A", "--", "old name.txt", "new name.txt"});
+    const auto staged = git({"show", ":new name.txt"});
+    const auto working = original + " working";
+    write("new name.txt", working);
     QSettings().setValue("workspace/diffMode", 2);
     QSettings().setValue("workspace/ignoreWhitespace", false);
     QPointer<MainWindow> window = new MainWindow(repo);
     window->resize(1500, 1000); window->show();
     QVERIFY(QTest::qWaitForWindowExposed(window));
     auto view = window->currentView();
-    view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+    view->setWorkspaceLayout(history ? RepoView::HistoryLayout : RepoView::WorkingTreeLayout);
     Test::refresh(view, true);
-    auto tree = view->findChild<TreeView *>("Unstaged");
-    auto workspace = view->findChild<DoubleTreeWidget *>();
-    QVERIFY(tree && workspace);
-    auto select = [tree](const QString &name) {
+    auto doubleClick = [view](const QString &treeName, const QString &path) {
+      auto tree = view->findChild<TreeView *>(treeName);
+      if (!tree) return false;
       const auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
-          name, 1, Qt::MatchFixedString | Qt::MatchRecursive);
+          path, 1, Qt::MatchFixedString | Qt::MatchRecursive);
       if (matches.isEmpty()) return false;
-      tree->selectionModel()->setCurrentIndex(matches.first(),
-          QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+      tree->scrollTo(matches.first());
+      tree->selectionModel()->setCurrentIndex(matches.first(), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+      QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualRect(matches.first()).center());
+      QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualRect(matches.first()).center());
       return true;
     };
-    QVERIFY(select("inline.txt"));
-    auto edit = view->findChild<QAction *>("EditDiffWorking");
-    auto save = view->findChild<QAction *>("SaveDiffWorking");
-    auto cancel = view->findChild<QAction *>("CancelDiffWorking");
-    auto source = view->findChild<TextEditor *>("DiffWorkingEditor");
-    QVERIFY(edit && save && cancel && source);
-    QTRY_VERIFY(edit->isVisible() && edit->isEnabled());
-    edit->trigger();
-    QTRY_VERIFY(source->isVisible() && !source->readOnly());
-    QCOMPARE(source->get_text_range(0, source->textLength()), workingBytes);
-    source->appendText(6, " draft");
-    const auto draft = workingBytes + " draft";
+    auto answer = [](QMessageBox::StandardButton button, bool &clicked) {
+      clicked = false;
+      QTimer::singleShot(0, [button, &clicked] {
+        auto box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (box && box->button(button)) { QTest::mouseClick(box->button(button), Qt::LeftButton); clicked = true; }
+      });
+    };
+    QVERIFY(doubleClick("Unstaged", "new name.txt"));
+    QTRY_VERIFY(view->findChild<DiffWindow *>());
+    QPointer<DiffWindow> diff = view->findChild<DiffWindow *>();
+    QTRY_VERIFY(diff->isMaximized());
+    auto editor = diff->findChild<TextEditor *>("DiffWindowWorking");
+    auto baseline = diff->findChild<TextEditor *>("DiffWindowBaseline");
+    auto save = diff->findChild<QPushButton *>("SaveDiffWindow");
+    auto reload = diff->findChild<QPushButton *>("ReloadDiffWindow");
+    auto comparison = diff->findChild<QComboBox *>("DiffWindowComparison");
+    QTRY_VERIFY(editor->isVisible() && !editor->readOnly());
+    QCOMPARE(comparison->currentIndex(), int(DiffWindow::IndexWorking));
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), working);
+    QCOMPARE(baseline->get_text_range(0, baseline->textLength()), original);
+    editor->appendText(6, " draft");
+    const auto draft = working + " draft";
     QTRY_VERIFY(save->isEnabled());
+    QTRY_VERIFY(diff->findChild<QLabel *>("DiffWindowPosition")->text().endsWith("/ 1"));
+    QVERIFY(editor->markerGet(40) & (1 << 20));
+    // Debounced diff rebuild must preserve the native Undo transaction.
+    editor->undo();
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), working);
+    editor->redo();
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), draft);
     Test::refresh(view, true);
-    QVERIFY(select("sample.cpp"));
-    QCOMPARE(source->get_text_range(0, source->textLength()), draft);
-    QVERIFY(source->isVisible());
-    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
-    if (!shots.isEmpty()) {
-      QDir().mkpath(shots);
-      QTest::qWait(100);
-      QVERIFY(window->grab().save(QDir(shots).filePath("inline-working-edit-main.png")));
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), draft);
+    const auto screenshots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!screenshots.isEmpty()) {
+      QDir().mkpath(screenshots);
+      QTest::qWait(150);
+      QVERIFY(diff->grab().save(QDir(screenshots).filePath(history ? "diff-window-history.png" : "diff-window-main.png")));
     }
-    view->setWorkspaceLayout(RepoView::HistoryLayout);
-    QTRY_VERIFY(source->isVisible());
-    QCOMPARE(source->get_text_range(0, source->textLength()), draft);
-    if (!shots.isEmpty()) {
-      QTest::qWait(100);
-      QVERIFY(window->grab().save(QDir(shots).filePath("inline-working-edit-history.png")));
-    }
-    // Cancelling a repository close keeps the pinned draft intact.
-    bool clickedCancel = false;
-    QTimer::singleShot(0, [&clickedCancel] {
-      auto dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-      if (dialog && dialog->button(QMessageBox::Cancel)) {
-        QTest::mouseClick(dialog->button(QMessageBox::Cancel), Qt::LeftButton);
-        clickedCancel = true;
-      }
-    });
-    QVERIFY(!view->close());
-    QVERIFY(clickedCancel);
-    QCOMPARE(source->get_text_range(0, source->textLength()), draft);
-    clickedCancel = false;
-    QTimer::singleShot(0, [&clickedCancel] {
-      auto dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-      if (dialog && dialog->button(QMessageBox::Cancel)) {
-        QTest::mouseClick(dialog->button(QMessageBox::Cancel), Qt::LeftButton);
-        clickedCancel = true;
-      }
-    });
-    QVERIFY(!window->close());
-    QVERIFY(clickedCancel);
-    QCOMPARE(source->get_text_range(0, source->textLength()), draft);
-    // A newer external file must win over the stale draft.
-    write("external writer\n");
-    save->trigger();
-    QTRY_VERIFY(save->isEnabled());
-    QCOMPARE(read(), QByteArray("external writer\n"));
-    QCOMPARE(source->get_text_range(0, source->textLength()), draft);
-    for (auto dialog : window->findChildren<QMessageBox *>()) dialog->close();
+    bool clicked;
+    answer(QMessageBox::Cancel, clicked); QVERIFY(!diff->close()); QVERIFY(clicked);
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), draft);
+    answer(QMessageBox::Cancel, clicked); QVERIFY(!view->close()); QVERIFY(clicked);
+    answer(QMessageBox::Cancel, clicked); QVERIFY(!window->close()); QVERIFY(clicked);
+    answer(QMessageBox::Cancel, clicked); reload->click(); QVERIFY(clicked);
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), draft);
+    write("new name.txt", "external writer\n");
+    save->click(); QTRY_VERIFY(save->isEnabled());
+    QCOMPARE(read("new name.txt"), QByteArray("external writer\n"));
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), draft);
+    QTRY_VERIFY(diff->findChild<QMessageBox *>("GitOperationErrorDialog"));
+    for (auto message : diff->findChildren<QMessageBox *>()) message->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    bool clickedDiscard = false;
-    QTimer::singleShot(0, [&clickedDiscard] {
-      auto dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-      if (dialog && dialog->button(QMessageBox::Discard)) {
-        QTest::mouseClick(dialog->button(QMessageBox::Discard), Qt::LeftButton);
-        clickedDiscard = true;
-      }
-    });
-    cancel->trigger();
-    QVERIFY(clickedDiscard);
-    QVERIFY(!source->isVisible());
-    QCOMPARE(read(), QByteArray("external writer\n"));
-    view->setWorkspaceLayout(RepoView::HistoryLayout);
-    write(workingBytes);
-    Test::refresh(view, true);
-    QVERIFY(select("inline.txt"));
-    QTRY_VERIFY(edit->isVisible());
-    edit->trigger();
-    QTRY_VERIFY(source->isVisible() && !source->readOnly());
-    source->appendText(6, " saved");
-    save->trigger();
-    QTRY_VERIFY(!source->isVisible());
-    QCOMPARE(read(), workingBytes + " saved");
-    QProcess staged;
-    staged.start("git", {"-C", repo->workdir().path(), "show", ":inline.txt"});
-    QVERIFY(staged.waitForFinished());
-    QCOMPARE(staged.exitCode(), 0);
-    QCOMPARE(staged.readAllStandardOutput(), indexBytes);
-    window->close();
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    answer(QMessageBox::Discard, clicked); reload->click(); QVERIFY(clicked);
+    QTRY_COMPARE(editor->get_text_range(0, editor->textLength()), QByteArray("external writer\n"));
+    editor->appendText(5, "saved");
+    diff->activateWindow();
+    QTRY_VERIFY(diff->isActiveWindow());
+    editor->QWidget::setFocus();
+    QTest::keyClick(editor, Qt::Key_S, Qt::ControlModifier);
+    QTRY_VERIFY(!save->isEnabled() && !editor->modify() && !editor->readOnly());
+    QCOMPARE(read("new name.txt"), QByteArray("external writer\nsaved"));
+    QCOMPARE(git({"show", ":new name.txt"}), staged);
+    QVERIFY(diff->close());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); QVERIFY(diff.isNull());
+    window->activateWindow(); Test::refresh(view, true);
+    // The tiny replacement Working file no longer resembles the staged
+    // rename. HEAD identity still comes from the actual staged comparison,
+    // including when the window starts from the Working row.
+    QVERIFY(doubleClick("Unstaged", "new name.txt"));
+    QTRY_VERIFY(view->findChild<DiffWindow *>());
+    diff = view->findChild<DiffWindow *>();
+    editor = diff->findChild<TextEditor *>("DiffWindowWorking");
+    baseline = diff->findChild<TextEditor *>("DiffWindowBaseline");
+    comparison = diff->findChild<QComboBox *>("DiffWindowComparison");
+    QTRY_VERIFY(editor->isVisible() && !editor->readOnly());
+    QCOMPARE(baseline->get_text_range(0, baseline->textLength()), original);
+    comparison->setCurrentIndex(DiffWindow::HeadWorking);
+    QCOMPARE(baseline->get_text_range(0, baseline->textLength()), original);
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), QByteArray("external writer\nsaved"));
+    comparison->setCurrentIndex(DiffWindow::HeadIndex);
+    QVERIFY(editor->readOnly());
+    QCOMPARE(baseline->get_text_range(0, baseline->textLength()), original);
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), staged);
+    QVERIFY(diff->close());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); QVERIFY(diff.isNull());
+    window->activateWindow();
+    // Staged rows immediately expose HEAD → Working, with a read-only Index selector.
+    QVERIFY(doubleClick("Staged", "new name.txt"));
+    QTRY_VERIFY(view->findChild<DiffWindow *>());
+    diff = view->findChild<DiffWindow *>();
+    editor = diff->findChild<TextEditor *>("DiffWindowWorking");
+    baseline = diff->findChild<TextEditor *>("DiffWindowBaseline");
+    comparison = diff->findChild<QComboBox *>("DiffWindowComparison");
+    save = diff->findChild<QPushButton *>("SaveDiffWindow");
+    QTRY_VERIFY(editor->isVisible() && !editor->readOnly());
+    QCOMPARE(comparison->currentIndex(), int(DiffWindow::HeadWorking));
+    QCOMPARE(baseline->get_text_range(0, baseline->textLength()), original);
+    editor->appendText(7, " staged"); save->click();
+    QTRY_VERIFY(!editor->modify() && !editor->readOnly());
+    QCOMPARE(git({"show", ":new name.txt"}), staged);
+    comparison->setCurrentIndex(DiffWindow::HeadIndex);
+    QVERIFY(editor->readOnly());
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), staged);
+    QCOMPARE(baseline->get_text_range(0, baseline->textLength()), original);
+    comparison->setCurrentIndex(DiffWindow::IndexWorking);
+    QVERIFY(!editor->readOnly());
+    editor->appendText(7, " cancel");
+    answer(QMessageBox::Discard, clicked); QVERIFY(diff->close()); QVERIFY(clicked);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); QVERIFY(diff.isNull());
+    QCOMPARE(read("new name.txt"), QByteArray("external writer\nsaved staged"));
+    window->activateWindow();
+    // Historical selection opens historical blobs, never today's Working bytes.
+    view->selectCommit(repo->head().target(), "old name.txt");
+    QTRY_VERIFY(!view->commits().isEmpty());
+    QTRY_VERIFY(doubleClick("Unstaged", "old name.txt"));
+    QTRY_VERIFY(view->findChild<DiffWindow *>());
+    diff = view->findChild<DiffWindow *>();
+    QTRY_VERIFY(diff->isMaximized());
+    QVERIFY(!diff->findChild<QPushButton *>("SaveDiffWindow")->isVisible());
+    auto historical = diff->findChild<SideBySideDiff *>();
+    QVERIFY(historical->isVisible());
+    QVERIFY(historical->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("index without final newline"));
+    QVERIFY(!historical->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("external writer"));
+    QVERIFY(diff->close()); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }
 
   void largeComparisonPreservesRendererAndCancelsStaleResults() {

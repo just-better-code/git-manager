@@ -4,8 +4,6 @@
 #include "ui/Icons.h"
 #include "ui/DiffEditor.h"
 #include "git/IndexEditorState.h"
-#include "editor/TextEditor.h"
-#include <QStringConverter>
 #include <QPlainTextEdit>
 #include <QFile>
 #include <QScrollBar>
@@ -22,44 +20,6 @@
 class TestSideBySideDiff : public QObject {
   Q_OBJECT
 private slots:
-  void workingDraftUsesFullSourceAndNativeUndo() {
-    QByteArray before, after;
-    for (int i = 0; i < 80; ++i) {
-      before += "original " + QByteArray::number(i) + "\r\n";
-      after += "working " + QByteArray::number(i) + "\r\n";
-    }
-    after.prepend(QByteArray::fromHex("efbbbf"));
-    after.chop(2);
-    SideBySideDiff view;
-    view.resize(1100, 500);
-    view.setPatch(git::Patch::fromBuffers(before, after, "draft.txt", "draft.txt", -1));
-    view.setBlockTransfer(SideBySideDiff::StageToIndex);
-    view.setRevertEnabled(true);
-    view.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&view));
-    QStringDecoder decoder(QStringConverter::Utf8, QStringConverter::Flag::ConvertInitialBom);
-    view.beginWorkingEdit("draft.txt", decoder(after));
-    auto editor = view.workingEditor();
-    QVERIFY(editor->isVisible());
-    QCOMPARE(editor->get_text_range(0, editor->textLength()), after);
-    editor->appendText(6, " draft");
-    QVERIFY(editor->modify());
-    view.find("working 70");
-    QVERIFY(editor->hasFocus());
-    QCOMPARE(editor->get_text_range(0, editor->textLength()), after + " draft");
-    editor->undo();
-    QCOMPARE(editor->get_text_range(0, editor->textLength()), after);
-    editor->gotoPos(editor->textLength());
-    QTest::keyClick(editor, Qt::Key_Return);
-    QCOMPARE(editor->get_text_range(0, editor->textLength()), after + "\r\n");
-    editor->undo();
-    QCOMPARE(editor->get_text_range(0, editor->textLength()), after);
-    for (auto button : view.findChildren<QToolButton *>()) QVERIFY(!button->isVisible());
-    view.endWorkingEdit();
-    QVERIFY(!editor->isVisible());
-    QVERIFY(view.findChild<DiffEditor *>("DiffNew")->isVisible());
-  }
-
   void actionCenteredInLongInsertion() {
     QByteArray added;
     for (int i = 0; i < 12; ++i) added += "added " + QByteArray::number(i) + '\n';

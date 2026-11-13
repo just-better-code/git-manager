@@ -1,5 +1,7 @@
 # Відповідність SmartGit
 
+0.9.15 (B095) виправляє entry point редагування: double-click по зміненому файлу відкриває окремий maximized diff із Working редактором, Save/Ctrl+S, Reload, живою підсвіткою рядків, Undo, навігацією й пов'язаною прокруткою. Inline UI з 0.9.14 прибраний як невідповідний уточненню користувача. Main/History actual double-click/save/close/stale/rename/history перевірені; Conflict Solver збережено. Пакет і скриншоти перевірені локально, особисте схвалення очікується.
+
 0.9.14 (B093–B094): у Main/History додано редагування Working у правій половині diff із Save/Cancel, захистом зовнішніх змін і чернетки під час refresh/навігації/закриття. Визначення перейменувань до staging та в історії дає один запис old→new, scoped diff обох шляхів і paired Stage/Unstage/Discard. Цільові RenameTracking, SideBySideDiff, Workspace, DiscardSelection та IndexEditorState пройшли; Main/History screenshots і встановлюваний пакет перевірені локально. Особисте схвалення очікується; повний набір повторно не запускався.
 
 Мета — сценарії й компонування зі скриншотів на базі Gittyup. Команда в меню не доводить еквівалентність SmartGit: потрібна перевірка поведінки, а для UI — перегляд зображення.

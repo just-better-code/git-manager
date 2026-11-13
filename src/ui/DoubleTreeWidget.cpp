@@ -22,8 +22,7 @@
 #include "TreeProxy.h"
 #include "TreeView.h"
 #include "SideBySideDiff.h"
-#include "editor/TextEditor.h"
-#include <QStringConverter>
+#include "DiffWindow.h"
 #include "Debug.h"
 #include "conf/Settings.h"
 #include "DiffView/DiffView.h"
@@ -238,11 +237,9 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
   mIgnoreWhitespace->setToolTip(tr("Ignore whitespace in the comparison; staging preserves the original content."));
   mIgnoreWhitespace->setChecked(QSettings().value("workspace/ignoreWhitespace", false).toBool());
   auto previous = tools->addAction(Icons::get("arrow-up"), QString());
-  mPreviousChange = previous;
   previous->setToolTip(tr("Previous change (Shift+F6)"));
   connect(previous, &QAction::triggered, this, [this] { navigateChange(true); });
   auto next = tools->addAction(Icons::get("arrow-down"), QString());
-  mNextChange = next;
   next->setToolTip(tr("Next change (F6)"));
   connect(next, &QAction::triggered, this, [this] { navigateChange(); });
 
@@ -304,57 +301,6 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
   mFileView->addWidget(mDiffView);
   mSideBySide = new SideBySideDiff(this);
   mSideBySide->setTitleVisible(false);
-  mEditWorking = tools->addAction(tr("Edit Working Tree"));
-  mEditWorking->setObjectName("EditDiffWorking");
-  mSaveWorking = tools->addAction(tr("Save"));
-  mSaveWorking->setObjectName("SaveDiffWorking");
-  mSaveWorking->setShortcut(QKeySequence::Save);
-  mSaveWorking->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-  mFileView->addAction(mSaveWorking);
-  mCancelWorking = tools->addAction(tr("Cancel Editing"));
-  mCancelWorking->setObjectName("CancelDiffWorking");
-  connect(mEditWorking, &QAction::triggered, this, &DoubleTreeWidget::editWorkingFile);
-  connect(mSaveWorking, &QAction::triggered, this, &DoubleTreeWidget::saveWorkingDraft);
-  connect(mCancelWorking, &QAction::triggered, this, &DoubleTreeWidget::cancelWorkingDraft);
-  connect(mSideBySide->workingEditor(), &TextEditor::notifyChange,
-          this, &DoubleTreeWidget::updateWorkingEditActions);
-  connect(&mWorkingWatcher, &QFutureWatcherBase::finished, this, [this] {
-    const auto result = mWorkingWatcher.result();
-    mWorkingBusy = false;
-    if (!result.ok()) {
-      if (mWorkingLoading) mWorkingEditing = false;
-      updateWorkingEditActions();
-      MainWindow::showOperationError(this, tr("Edit Working Tree"), result.error,
-                                    RepoView::parentView(this)->repo().workdir().path());
-      return;
-    }
-    if (mWorkingLoading) {
-      const auto encoding = RepoView::parentView(this)->repo().encoding();
-      QStringDecoder decoder(encoding, QStringConverter::Flag::ConvertInitialBom);
-      const QString text = decoder(result.snapshot.working);
-      QStringEncoder encoder(encoding);
-      if (decoder.hasError() || text.contains(QChar::Null) || encoder(text) != result.snapshot.working) {
-        mWorkingEditing = false;
-        updateWorkingEditActions();
-        MainWindow::showOperationError(this, tr("Edit Working Tree"),
-            tr("This file cannot be edited losslessly with the repository's text encoding."),
-            result.snapshot.workdir);
-        return;
-      }
-      mWorkingBaseline = result.snapshot;
-      mSideBySide->beginWorkingEdit(mWorkingPath, text);
-      mFileView->setCurrentWidget(mSideBySide);
-      mDiffTitle->setText(tr("Editing Working Tree — %1").arg(mWorkingPath));
-      mDiffTitle->setToolTip(tr("This draft stays open during refresh and file selection. Save or cancel editing to return to the selected comparison."));
-    } else {
-      mWorkingEditing = false;
-      mSideBySide->endWorkingEdit();
-      loadEditorContent(selectedIndices());
-      if (auto view = RepoView::parentView(this)) view->refresh();
-    }
-    updateWorkingEditActions();
-  });
-  updateWorkingEditActions();
   connect(mSideBySide, &SideBySideDiff::transferBlockRequested,
           this, &DoubleTreeWidget::transferBlock);
   connect(mSideBySide, &SideBySideDiff::revertBlockRequested, this, [this](int block) {
@@ -571,17 +517,56 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
 
   for (auto tree : {stagedFiles, unstagedFiles}) {
     connect(tree, &QTreeView::doubleClicked, this, [this, tree, repo](const QModelIndex &index) {
-      if (!mDiffTreeModel->isWorkingTree()) return;
       auto proxy = static_cast<TreeProxy *>(tree->model());
       auto source = proxy->mapToSource(index.siblingAtColumn(0));
       auto node = static_cast<Node *>(source.internalPointer());
-      if (!node || node->patchIndex() < 0 || !mDiff.patch(node->patchIndex()).isConflicted()) return;
-      auto dialog = new ConflictSolverDialog(repo, node->path(true), window());
-      dialog->setAttribute(Qt::WA_DeleteOnClose);
-      connect(dialog, &ConflictSolverDialog::resolved, this, [this] {
-        if (auto view = RepoView::parentView(this)) view->refresh();
-      });
-      dialog->open();
+      if (!node || node->hasChildren() || node->patchIndex() < 0 || !mDiff.isValid()) return;
+      auto patch = mDiff.patch(node->patchIndex());
+      auto owner = RepoView::parentView(this);
+      if (mDiff.isStatusDiff() && patch.isConflicted()) {
+        auto dialog = new ConflictSolverDialog(repo, node->path(true), window());
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(dialog, &ConflictSolverDialog::resolved, this, [this] {
+          if (auto view = RepoView::parentView(this)) view->refresh();
+        });
+        dialog->open();
+        return;
+      }
+      const auto path = source.data(Qt::EditRole).toString();
+      const bool staged = tree == stagedFiles;
+      const bool status = mDiff.isStatusDiff();
+      auto baselinePath = patch.name(git::Diff::OldFile);
+      if (status) {
+        auto paths = mDiff.paths(node->patchIndex());
+        const auto head = repo.head().isValid() ? repo.head().target() : git::Commit();
+        // Working bytes can diverge far enough that the combined status no
+        // longer pairs a staged rename. Resolve HEAD's source from the actual
+        // HEAD-to-Index comparison before narrowing the working comparison.
+        const auto stagedComparison = repo.diffTreeToIndex(
+            head.isValid() ? head.tree() : git::Tree(), git::Index(), false);
+        const int stagedIndex = stagedComparison.isValid() ? stagedComparison.indexOf(path) : -1;
+        if (stagedIndex >= 0 && stagedComparison.status(stagedIndex) == GIT_DELTA_RENAMED) {
+          baselinePath = stagedComparison.name(stagedIndex, git::Diff::OldFile);
+          paths.append(stagedComparison.paths(stagedIndex));
+          paths.removeDuplicates();
+        }
+        const auto comparison = staged
+            ? stagedComparison
+            : repo.diffIndexToWorkdir(git::Index(), nullptr, false, paths);
+        const int selected = comparison.isValid() ? comparison.indexOf(path) : -1;
+        if (selected >= 0) patch = comparison.patch(selected);
+      }
+      const QString revisions = status ? QString() : mDiff.id(node->patchIndex(), git::Diff::OldFile).toString() + ':' + mDiff.id(node->patchIndex(), git::Diff::NewFile).toString();
+      const QString key = QString::number(status) + ':' + QString::number(staged) + ':' + path + ':' + revisions;
+      for (auto existing : owner->findChildren<DiffWindow *>()) {
+        if (existing->property("comparisonKey").toString() != key) continue;
+        existing->showMaximized(); existing->raise(); existing->activateWindow(); return;
+      }
+      auto dialog = new DiffWindow(repo, path, baselinePath, patch, status, staged, owner);
+      dialog->setProperty("comparisonKey", key);
+      owner->trackDiffWindow(dialog);
+      connect(dialog, &DiffWindow::fileSaved, owner, [owner] { owner->refresh(); });
+      dialog->showMaximized();
     });
   }
 
@@ -603,7 +588,6 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
 }
 
 DoubleTreeWidget::~DoubleTreeWidget() {
-  mWorkingWatcher.waitForFinished();
   // The comparison toolbar is reparented into the workspace and may already
   // have been destroyed. Cancel workers without touching its actions here.
   ++mCompareGeneration;
@@ -719,7 +703,6 @@ QString DoubleTreeWidget::selectedFile() const {
 }
 
 void DoubleTreeWidget::setLoading() {
-  if (mWorkingEditing) return;
   cancelForcedComparison();
   resetBlockTransfer();
   ++mInventoryGeneration;
@@ -1180,11 +1163,6 @@ void DoubleTreeWidget::forceComparison(const git::Patch &native,
 }
 
 void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
-  // Watcher refresh and navigation may replace model rows while a draft is
-  // open. Keep its original path and baseline until explicit Save/Cancel.
-  if (mWorkingEditing) return;
-  mEditWorking->setVisible(false);
-  mWorkingPath.clear();
   cancelForcedComparison();
   resetBlockTransfer();
   mSideBySide->setRevertEnabled(false);
@@ -1342,98 +1320,9 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
 
   mDiffView->enable(actualView == Diff && !limited);
   if (actualView == Diff && !limited) mDiffView->updateFiles();
-  const auto info = QFileInfo(selectedRepo.workdir().filePath(name));
-  const bool editable = actualView != Blame && !limited && paths.size() == 1 &&
-      mDiff.isValid() && mDiff.isStatusDiff() && !indexComparison &&
-      patch.isValid() && !patch.isBinary() && !patch.isConflicted() &&
-      info.isFile() && !info.isSymLink() && info.size() <= 1024 * 1024 &&
-      !selectedRepo.lookupSubmodule(name).isValid();
-  mWorkingPath = editable ? name : QString();
-  mEditWorking->setVisible(editable);
-  mEditWorking->setEnabled(editable && !mBlockBusy);
-}
-
-void DoubleTreeWidget::updateWorkingEditActions() {
-  mEditWorking->setVisible(!mWorkingEditing && !mWorkingPath.isEmpty());
-  mSaveWorking->setVisible(mWorkingEditing);
-  mCancelWorking->setVisible(mWorkingEditing);
-  mSaveWorking->setEnabled(mWorkingEditing && !mWorkingBusy && mSideBySide->workingEditor()->modify());
-  mCancelWorking->setEnabled(mWorkingEditing && !mWorkingBusy);
-  mSideBySide->workingEditor()->setReadOnly(mWorkingBusy);
-  for (auto action : mViewActions) action->setEnabled(!mWorkingEditing);
-  mComparisonMode->setEnabled(!mWorkingEditing);
-  mDiffContext->setEnabled(!mWorkingEditing);
-  mIgnoreWhitespace->setEnabled(!mWorkingEditing);
-  mHighlightWords->setEnabled(!mWorkingEditing);
-  mPreviousChange->setEnabled(!mWorkingEditing);
-  mNextChange->setEnabled(!mWorkingEditing);
-}
-
-void DoubleTreeWidget::editWorkingFile() {
-  if (mWorkingEditing || mWorkingBusy || mBlockBusy || mWorkingPath.isEmpty()) return;
-  mWorkingEditing = mWorkingBusy = mWorkingLoading = true;
-  resetBlockTransfer();
-  mSideBySide->setRevertEnabled(false);
-  updateWorkingEditActions();
-  const auto workdir = RepoView::parentView(this)->repo().workdir().path();
-  const auto path = mWorkingPath;
-  mWorkingWatcher.setFuture(QtConcurrent::run([workdir, path] {
-    auto result = git::IndexEditorState::load(workdir, path);
-    if (result.ok() && !result.snapshot.workingExists)
-      result.error = QObject::tr("The working file no longer exists. Refresh before editing.");
-    return result;
-  }));
-}
-
-void DoubleTreeWidget::saveWorkingDraft() {
-  if (!mWorkingEditing || mWorkingBusy) return;
-  auto editor = mSideBySide->workingEditor();
-  const auto raw = editor->get_text_range(0, editor->textLength());
-  QStringDecoder decoder(QStringConverter::Utf8, QStringConverter::Flag::ConvertInitialBom);
-  const QString text = decoder(raw);
-  QStringEncoder encoder(RepoView::parentView(this)->repo().encoding());
-  const QByteArray bytes = encoder(text);
-  if (decoder.hasError() || encoder.hasError() || text.contains(QChar::Null)) {
-    MainWindow::showOperationError(this, tr("Save Working Tree"),
-        tr("This draft cannot be saved losslessly with the repository's text encoding."),
-        mWorkingBaseline.workdir);
-    return;
-  }
-  mWorkingBusy = true;
-  mWorkingLoading = false;
-  updateWorkingEditActions();
-  const auto snapshot = mWorkingBaseline;
-  mWorkingWatcher.setFuture(QtConcurrent::run([snapshot, bytes] {
-    return git::IndexEditorState::saveWorking(snapshot, bytes);
-  }));
-}
-
-bool DoubleTreeWidget::confirmCloseWorkingDraft() {
-  if (!mWorkingEditing) return true;
-  if (mWorkingBusy) {
-    MainWindow::showOperationError(this, tr("Edit Working Tree"),
-        tr("Wait for loading or saving the Working Tree draft before closing."),
-        RepoView::parentView(this)->repo().workdir().path());
-    return false;
-  }
-  if (mSideBySide->workingEditor()->modify() &&
-      QMessageBox::warning(this, tr("Discard Working Tree draft?"),
-          tr("Discard unsaved edits to '%1'? The file on disk will be kept. Choose Cancel to keep editing or save first.").arg(mWorkingPath),
-          QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Discard)
-    return false;
-  return true;
-}
-
-void DoubleTreeWidget::cancelWorkingDraft() {
-  if (!mWorkingEditing || !confirmCloseWorkingDraft()) return;
-  mWorkingEditing = false;
-  mSideBySide->endWorkingEdit();
-  updateWorkingEditActions();
-  loadEditorContent(selectedIndices());
 }
 
 void DoubleTreeWidget::navigateChange(bool previous) {
-  if (mWorkingEditing) return;
   if (mFileView->currentWidget() == mSideBySide) {
     mSideBySide->navigateChange(previous);
   } else {
