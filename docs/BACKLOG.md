@@ -1,5 +1,11 @@
 # Вхідні репорти
 
+## B093–B094 — Редагування в diff і відстеження перейменувань
+
+- Репорт користувача 2026-11-13: дозволити редагування змінених файлів безпосередньо з diff; визначати перейменування замість незалежних видалень/додавань.
+- Окремі виконавці: редагування Working із захистом чернеток/зовнішніх змін; rename detection та правильні Stage/Unstage/Discard для обох шляхів. Цільові перевірки на тимчасових репозиторіях, централізована збірка й пакет після freeze.
+- Доставлено `build/packages/git-manager_0.9.14_amd64.deb`, SHA-256 `3bebc3bcbe55f9351e72da3ddc3cdbf9f873a31133c67656e66ea8140241be84`. Inline Edit Working Tree / Save / Cancel Editing доступні для робочого порівняння в Main/History; BOM/CRLF/EOF, Enter, Undo, refresh/selection/close і stale save перевірені. Rename до staging та в історії має один old→new запис, пошук за обома іменами, paired Stage/Unstage/Discard зі збереженням стороннього staging/Working. RenameTracking **6 pass**, SideBySideDiff **48 pass**, Workspace **5 pass**; DiscardSelection та IndexEditorState пройшли, без skips. Main/History screenshots переглянуті; package verifier перевірив launcher/engine/runtime/startup та APT simulation. CI доповнений новими сценаріями; останній опублікований run `42060390691` успішний, ці зміни перевірені локально. Особисте схвалення користувача очікується.
+
 ## B091 — Кнопка Stash у помилці заблокованого Merge
 
 - Репорт користувача 2026-11-11: Merge відмовляє через незакомічену правку, а діалог лише радить stash текстом. Потрібна явна кнопка збереження змін у stash у цьому діалозі.

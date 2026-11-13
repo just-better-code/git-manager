@@ -66,9 +66,11 @@ public:
    */
   void patchIndices(QList<int> &list);
   Node *child(const QStringList &name, int listIndex);
+  void setPreviousPath(const QString &path) { mPreviousPath = path; }
 
 private:
   QString mName;
+  QString mPreviousPath;
   /*!
    * Index of the patch in the diff
    */

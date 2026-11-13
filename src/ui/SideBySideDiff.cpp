@@ -2,6 +2,8 @@
 #include "SideBySideDiff.h"
 #include "DiffEditor.h"
 #include "Icons.h"
+#include "editor/TextEditor.h"
+#include <QStackedWidget>
 #include <QPainter>
 #include <QPainterPath>
 #include <functional>
@@ -168,6 +170,15 @@ SideBySideDiff::SideBySideDiff(QWidget *parent) : QWidget(parent) {
   });
   mOld = new DiffEditor(this);
   mNew = new DiffEditor(this);
+  mRightPane = new QStackedWidget(this);
+  mRightPane->setMinimumWidth(0);
+  mRightPane->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+  mWorkingEditor = new TextEditor(mRightPane);
+  mWorkingEditor->setObjectName("DiffWorkingEditor");
+  mWorkingEditor->setStatusDiff(false);
+  mWorkingEditor->setMarginWidthN(TextEditor::LineNumber, 42);
+  mRightPane->addWidget(mNew);
+  mRightPane->addWidget(mWorkingEditor);
   for (auto edit : {mOld, mNew}) {
     edit->setMinimumWidth(0);
     edit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
@@ -205,9 +216,39 @@ SideBySideDiff::SideBySideDiff(QWidget *parent) : QWidget(parent) {
   comparison->addWidget(mOverviews[0]);
   comparison->addWidget(mOld, 1);
   comparison->addWidget(mConnections);
-  comparison->addWidget(mNew, 1);
+  comparison->addWidget(mRightPane, 1);
   comparison->addWidget(mOverviews[1]);
   layout->addLayout(comparison, 1);
+}
+
+void SideBySideDiff::beginWorkingEdit(const QString &path, const QString &text) {
+  mEditingWorking = true;
+  const int context = mContextLines;
+  mContextLines = -1;
+  render();
+  mContextLines = context;
+  mWorkingEditor->setReadOnly(false);
+  mWorkingEditor->load(path, text);
+  int firstEol = 0;
+  while (firstEol < text.size() && text[firstEol] != QLatin1Char('\r') &&
+         text[firstEol] != QLatin1Char('\n')) ++firstEol;
+  mWorkingEditor->setEOLMode(firstEol < text.size() && text[firstEol] == QLatin1Char('\r')
+      ? (text.mid(firstEol, 2) == QStringLiteral("\r\n") ? SC_EOL_CRLF : SC_EOL_CR)
+      : SC_EOL_LF);
+  mRightPane->setCurrentWidget(mWorkingEditor);
+  mOverviews[0]->hide();
+  mOverviews[1]->hide();
+  updateRevertButtons();
+  mConnections->update();
+  mWorkingEditor->QWidget::setFocus();
+}
+
+void SideBySideDiff::endWorkingEdit() {
+  mEditingWorking = false;
+  mRightPane->setCurrentWidget(mNew);
+  mOverviews[0]->show();
+  mOverviews[1]->show();
+  render();
 }
 
 SideBySideDiff::~SideBySideDiff() {
@@ -236,6 +277,11 @@ void SideBySideDiff::resizeEvent(QResizeEvent *event) {
 }
 
 void SideBySideDiff::updateRevertButtons() {
+  if (mEditingWorking) {
+    for (auto button : mRevertButtons) button->hide();
+    for (auto button : mTransferButtons) button->hide();
+    return;
+  }
   // Allocate only viewport controls, not a widget for every change in a large
   // file. Reuse them while scrolling; each button keeps its current block ID.
   const auto position = [this](QToolButton *button, int x, qreal top, qreal bottom) {
@@ -543,7 +589,7 @@ int SideBySideDiff::displayRowAt(int side, int fullRow) const {
 }
 
 void SideBySideDiff::synchronizeScroll(int side) {
-  if (mSyncingScroll || mRows.isEmpty()) return;
+  if (mEditingWorking || mSyncingScroll || mRows.isEmpty()) return;
   QScopedValueRollback guard(mSyncingScroll, true);
   DiffEditor *editors[] = {mOld, mNew};
   const int top = editors[side]->firstVisibleRow();
@@ -587,6 +633,7 @@ void SideBySideDiff::toggleFold(int id) {
 }
 
 void SideBySideDiff::paintConnections(QPainter &painter, const QRect &rect) {
+  if (mEditingWorking) { painter.fillRect(rect, palette().color(QPalette::Window)); return; }
   painter.fillRect(rect, palette().color(QPalette::Window));
   painter.setRenderHint(QPainter::Antialiasing);
   const bool dark = palette().color(QPalette::Base).lightness() < 128;
@@ -629,6 +676,7 @@ void SideBySideDiff::setMessage(const QString &message) {
 }
 
 void SideBySideDiff::navigateChange(bool previous) {
+  if (mEditingWorking) return;
   if (mBlocks.isEmpty()) return;
   const int next = mCurrentChange < 0 ? (previous ? mBlocks.size() - 1 : 0)
       : (mCurrentChange + (previous ? -1 : 1) + mBlocks.size()) % mBlocks.size();
@@ -649,6 +697,11 @@ void SideBySideDiff::jumpToChange(int block) {
 }
 
 void SideBySideDiff::find(const QString &text, bool previous) {
+  if (mEditingWorking) {
+    mWorkingEditor->find(text, !previous);
+    mWorkingEditor->QWidget::setFocus();
+    return;
+  }
   if (text.isEmpty() || mRows.isEmpty()) return;
   auto first = mOld->hasFocus() ? mOld : mNew;
   auto other = first == mOld ? mNew : mOld;

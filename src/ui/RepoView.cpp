@@ -756,11 +756,30 @@ void RepoView::discardSelection() {
   promptToDiscardFiles(paths);
 }
 
-void RepoView::promptToDiscardFiles(const QStringList &paths) {
-  if (mDiscardBusy || paths.isEmpty() || mRepo.isBare()) return;
+void RepoView::promptToDiscardFiles(const QStringList &inputPaths) {
+  if (mDiscardBusy || inputPaths.isEmpty() || mRepo.isBare()) return;
   if (auto existing = findChild<QMessageBox *>("DiscardSelectionConfirmation")) {
     existing->raise(); existing->activateWindow(); return;
   }
+  QStringList paths = inputPaths;
+  // A renamed row selects both endpoints. Native status does not pair an
+  // unstaged deletion with its untracked destination; include both before
+  // the worker captures the exact files for confirmation and stale checks.
+  const auto status = mCommits->status();
+  if (status.isValid()) {
+    for (int i = 0; i < status.count(); ++i) {
+      if (status.status(i) != GIT_DELTA_RENAMED) continue;
+      const auto endpoints = status.paths(i);
+      for (const auto &prefix : inputPaths) {
+        if (endpoints.first() == prefix || endpoints.first().startsWith(prefix + '/') ||
+            endpoints.last() == prefix || endpoints.last().startsWith(prefix + '/')) {
+          paths.append(endpoints);
+          break;
+        }
+      }
+    }
+  }
+  paths.removeDuplicates();
   const auto root = mRepo.workdir().path();
   auto report = [this](const QString &text) {
     auto dialog = new QMessageBox(QMessageBox::Warning, tr("Unable to discard changes"), text, QMessageBox::Ok, this);
@@ -4494,6 +4513,12 @@ void RepoView::showEvent(QShowEvent *event) {
 }
 
 void RepoView::closeEvent(QCloseEvent *event) {
+  for (auto workspace : findChildren<DoubleTreeWidget *>()) {
+    if (!workspace->confirmCloseWorkingDraft()) {
+      event->ignore();
+      return;
+    }
+  }
   // Try to close tracked windows. Iterate over a copy since closing a
   // window may synchronously remove it from mTrackedWindows.
   const QList<QWidget *> trackedWindows = mTrackedWindows;

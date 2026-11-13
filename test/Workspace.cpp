@@ -46,6 +46,8 @@
 #include <QScopeGuard>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QAbstractButton>
+#include <QTimer>
 #include <QMenu>
 #include <QContextMenuEvent>
 #include <QToolBar>
@@ -88,6 +90,138 @@ class TestWorkspace : public QObject {
     write("// Workspace\nint main() {\n  return 2;\n}\n");
   }
 private slots:
+  void inlineWorkingEditPreservesBytesDraftsAndExternalChanges() {
+    Test::ScratchRepository repo;
+    prepare(repo);
+    const auto path = repo->workdir().filePath("inline.txt");
+    auto write = [&path](const QByteArray &bytes) {
+      QFile file(path);
+      if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
+        qFatal("Fixture write failed");
+    };
+    auto read = [&path] {
+      QFile file(path);
+      if (!file.open(QIODevice::ReadOnly)) qFatal("Fixture read failed");
+      return file.readAll();
+    };
+    const QByteArray bom = QByteArray::fromHex("efbbbf");
+    const QByteArray indexBytes = bom + "first\r\nindex without final newline";
+    const QByteArray workingBytes = bom + "first\r\nworking without final newline";
+    write(indexBytes);
+    QCOMPARE(QProcess::execute("git", {"-C", repo->workdir().path(), "add", "inline.txt"}), 0);
+    write(workingBytes);
+    QSettings().setValue("workspace/diffMode", 2);
+    QSettings().setValue("workspace/ignoreWhitespace", false);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1500, 1000); window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    auto workspace = view->findChild<DoubleTreeWidget *>();
+    QVERIFY(tree && workspace);
+    auto select = [tree](const QString &name) {
+      const auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+          name, 1, Qt::MatchFixedString | Qt::MatchRecursive);
+      if (matches.isEmpty()) return false;
+      tree->selectionModel()->setCurrentIndex(matches.first(),
+          QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+      return true;
+    };
+    QVERIFY(select("inline.txt"));
+    auto edit = view->findChild<QAction *>("EditDiffWorking");
+    auto save = view->findChild<QAction *>("SaveDiffWorking");
+    auto cancel = view->findChild<QAction *>("CancelDiffWorking");
+    auto source = view->findChild<TextEditor *>("DiffWorkingEditor");
+    QVERIFY(edit && save && cancel && source);
+    QTRY_VERIFY(edit->isVisible() && edit->isEnabled());
+    edit->trigger();
+    QTRY_VERIFY(source->isVisible() && !source->readOnly());
+    QCOMPARE(source->get_text_range(0, source->textLength()), workingBytes);
+    source->appendText(6, " draft");
+    const auto draft = workingBytes + " draft";
+    QTRY_VERIFY(save->isEnabled());
+    Test::refresh(view, true);
+    QVERIFY(select("sample.cpp"));
+    QCOMPARE(source->get_text_range(0, source->textLength()), draft);
+    QVERIFY(source->isVisible());
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QDir().mkpath(shots);
+      QTest::qWait(100);
+      QVERIFY(window->grab().save(QDir(shots).filePath("inline-working-edit-main.png")));
+    }
+    view->setWorkspaceLayout(RepoView::HistoryLayout);
+    QTRY_VERIFY(source->isVisible());
+    QCOMPARE(source->get_text_range(0, source->textLength()), draft);
+    if (!shots.isEmpty()) {
+      QTest::qWait(100);
+      QVERIFY(window->grab().save(QDir(shots).filePath("inline-working-edit-history.png")));
+    }
+    // Cancelling a repository close keeps the pinned draft intact.
+    bool clickedCancel = false;
+    QTimer::singleShot(0, [&clickedCancel] {
+      auto dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (dialog && dialog->button(QMessageBox::Cancel)) {
+        QTest::mouseClick(dialog->button(QMessageBox::Cancel), Qt::LeftButton);
+        clickedCancel = true;
+      }
+    });
+    QVERIFY(!view->close());
+    QVERIFY(clickedCancel);
+    QCOMPARE(source->get_text_range(0, source->textLength()), draft);
+    clickedCancel = false;
+    QTimer::singleShot(0, [&clickedCancel] {
+      auto dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (dialog && dialog->button(QMessageBox::Cancel)) {
+        QTest::mouseClick(dialog->button(QMessageBox::Cancel), Qt::LeftButton);
+        clickedCancel = true;
+      }
+    });
+    QVERIFY(!window->close());
+    QVERIFY(clickedCancel);
+    QCOMPARE(source->get_text_range(0, source->textLength()), draft);
+    // A newer external file must win over the stale draft.
+    write("external writer\n");
+    save->trigger();
+    QTRY_VERIFY(save->isEnabled());
+    QCOMPARE(read(), QByteArray("external writer\n"));
+    QCOMPARE(source->get_text_range(0, source->textLength()), draft);
+    for (auto dialog : window->findChildren<QMessageBox *>()) dialog->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    bool clickedDiscard = false;
+    QTimer::singleShot(0, [&clickedDiscard] {
+      auto dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (dialog && dialog->button(QMessageBox::Discard)) {
+        QTest::mouseClick(dialog->button(QMessageBox::Discard), Qt::LeftButton);
+        clickedDiscard = true;
+      }
+    });
+    cancel->trigger();
+    QVERIFY(clickedDiscard);
+    QVERIFY(!source->isVisible());
+    QCOMPARE(read(), QByteArray("external writer\n"));
+    view->setWorkspaceLayout(RepoView::HistoryLayout);
+    write(workingBytes);
+    Test::refresh(view, true);
+    QVERIFY(select("inline.txt"));
+    QTRY_VERIFY(edit->isVisible());
+    edit->trigger();
+    QTRY_VERIFY(source->isVisible() && !source->readOnly());
+    source->appendText(6, " saved");
+    save->trigger();
+    QTRY_VERIFY(!source->isVisible());
+    QCOMPARE(read(), workingBytes + " saved");
+    QProcess staged;
+    staged.start("git", {"-C", repo->workdir().path(), "show", ":inline.txt"});
+    QVERIFY(staged.waitForFinished());
+    QCOMPARE(staged.exitCode(), 0);
+    QCOMPARE(staged.readAllStandardOutput(), indexBytes);
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+
   void largeComparisonPreservesRendererAndCancelsStaleResults() {
     Test::ScratchRepository repo;
     prepare(repo);

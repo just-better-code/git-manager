@@ -69,14 +69,14 @@ jobs:
             test_OperationErrors test_LogErrorDialogs test_BranchNaming test_ClipboardActions test_ConflictSolver \
             test_FilePresentation test_CommitWorkflow test_CommitGraphPicker test_MergeTarget test_RepositoryGroups \
             test_CommitPublication test_BranchTracking test_InteractiveRebase test_NativeHistoryRoutes \
-            test_SubtreeWorkflow test_SplitCheckpointGc test_SideBySideDiff test_commitMessageTemplate
+            test_SubtreeWorkflow test_SplitCheckpointGc test_SideBySideDiff test_RenameTracking test_commitMessageTemplate
 
       - name: Verify Git Flow, file operations and controls
         run: |
           ctest --test-dir build/release --parallel "$BUILD_JOBS" \
             --output-on-failure --no-tests=error --timeout 300 \
             --output-junit "$GITHUB_WORKSPACE/build/ci-results.xml" \
-            -R '^(GitFlow|GitFlowSequentialRecovery|FlowToolbar|FlowFinishOptions|GitFlowRemoteStart|DiscardSelection|SettingsDialog|DiffChecks|ToolbarMenus|CommandIcons|OperationErrors|LogErrorDialogs|BranchNaming|ClipboardActions|ConflictSolver|FilePresentation|CommitWorkflow|CommitGraphPicker|MergeTarget|RepositoryGroups|CommitPublication|BranchTracking|InteractiveRebase|NativeHistoryRoutes|SubtreeWorkflow|SplitCheckpointGc|commitMessageTemplate)$'
+            -R '^(GitFlow|GitFlowSequentialRecovery|FlowToolbar|FlowFinishOptions|GitFlowRemoteStart|DiscardSelection|SettingsDialog|DiffChecks|ToolbarMenus|CommandIcons|OperationErrors|LogErrorDialogs|BranchNaming|ClipboardActions|ConflictSolver|FilePresentation|CommitWorkflow|CommitGraphPicker|MergeTarget|RepositoryGroups|CommitPublication|BranchTracking|InteractiveRebase|NativeHistoryRoutes|SubtreeWorkflow|SplitCheckpointGc|RenameTracking|commitMessageTemplate)$'
 
       - name: Verify Main and History workspaces
         run: |
@@ -87,13 +87,15 @@ jobs:
             flowRecoveryUsesJournalWhileDetached flowSupportStartsFromSelectedTag \
             flowDialogSelectsCurrentTopicBranch commitDialogUsesNativeStagedContentAndRetainsDraft \
             largeComparisonPreservesRendererAndCancelsStaleResults forcedTrackedComparisonKeepsIndexAndWorkingSides \
+            inlineWorkingEditPreservesBytesDraftsAndExternalChanges \
             -o build/ci-workspace.txt,txt; then
             cat build/ci-workspace.txt
             exit 1
           fi
           cat build/ci-workspace.txt
           build/release/test/SideBySideDiff actionCenteredInLongInsertion \
-            canonicalBlockActionsFollowSourceAndTarget centerCannotResizeAndSidesRemainEqual
+            canonicalBlockActionsFollowSourceAndTarget centerCannotResizeAndSidesRemainEqual \
+            workingDraftUsesFullSourceAndNativeUndo
 
       - name: Build and verify Ubuntu package
         run: |

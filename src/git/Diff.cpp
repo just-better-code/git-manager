@@ -138,7 +138,17 @@ Patch Diff::patch(int index) const {
   return Patch(patch);
 }
 
-QString Diff::name(int index) const { return d->delta(index)->new_file.path; }
+QString Diff::name(int index, File file) const {
+  const auto delta = d->delta(index);
+  return QString::fromUtf8(file == OldFile ? delta->old_file.path : delta->new_file.path);
+}
+
+QStringList Diff::paths(int index) const {
+  QStringList result{name(index)};
+  const auto old = name(index, OldFile);
+  if (!old.isEmpty() && !result.contains(old)) result.append(old);
+  return result;
+}
 
 bool Diff::isBinary(int index) const {
   return d->delta(index)->flags & GIT_DIFF_FLAG_BINARY;
@@ -157,6 +167,8 @@ int Diff::indexOf(const QString &name) const {
     if (name == this->name(i))
       return i;
   }
+  for (int i = 0; i < count; ++i)
+    if (name == this->name(i, OldFile)) return i;
 
   return -1;
 }
@@ -165,8 +177,10 @@ void Diff::merge(const Diff &diff) { git_diff_merge(d->diff, diff); }
 
 void Diff::findSimilar(bool untracked) {
   git_diff_find_options opts = GIT_DIFF_FIND_OPTIONS_INIT;
+  // Do not let diff.renames=false disable the workspace's rename identity.
+  opts.flags = GIT_DIFF_FIND_RENAMES;
   if (untracked)
-    opts.flags = GIT_DIFF_FIND_FOR_UNTRACKED;
+    opts.flags |= GIT_DIFF_FIND_FOR_UNTRACKED;
 
   if (!isValid())
     return;
@@ -177,7 +191,8 @@ void Diff::findSimilar(bool untracked) {
 void Diff::setAllStaged(bool staged, bool yieldFocus) {
   QStringList paths;
   for (int i = 0; i < count(); ++i)
-    paths.append(name(i));
+    paths.append(this->paths(i));
+  paths.removeDuplicates();
   index().setStaged(paths, staged, yieldFocus);
 }
 

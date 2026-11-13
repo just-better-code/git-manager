@@ -10,6 +10,8 @@ class QLabel;
 class QPainter;
 class QToolButton;
 class DiffOverview;
+class TextEditor;
+class QStackedWidget;
 
 class SideBySideDiff : public QWidget {
   Q_OBJECT
@@ -28,6 +30,9 @@ public:
   void navigateChange(bool previous = false);
   void find(const QString &text, bool previous = false);
   int changeCount() const { return mBlocks.size(); }
+  void beginWorkingEdit(const QString &path, const QString &text);
+  void endWorkingEdit();
+  TextEditor *workingEditor() const { return mWorkingEditor; }
 signals:
   void revertBlockRequested(int block);
   void transferBlockRequested(int block);
@@ -53,6 +58,9 @@ private:
   QLabel *mTitle;
   DiffEditor *mOld;
   DiffEditor *mNew;
+  TextEditor *mWorkingEditor;
+  QStackedWidget *mRightPane;
+  bool mEditingWorking = false;
   QWidget *mConnections = nullptr;
   DiffOverview *mOverviews[2]{};
   QList<QToolButton *> mRevertButtons;

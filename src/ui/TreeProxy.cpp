@@ -53,8 +53,15 @@ bool TreeProxy::filterAcceptsRow(int source_row,
   if (!index.isValid())
     return false;
 
-  if (!QSortFilterProxyModel::filterAcceptsRow(source_row, source_parent))
-    return false;
+  if (!QSortFilterProxyModel::filterAcceptsRow(source_row, source_parent)) {
+    // EditRole stays the destination path for file actions. A rename's
+    // displayed old → new identity additionally makes its source searchable.
+    const auto patchIndex = index.data(DiffTreeModel::PatchIndexRole).toInt();
+    const auto status = index.data(DiffTreeModel::StatusRole).toString();
+    if (patchIndex < 0 || !status.contains('R') ||
+        !filterRegularExpression().match(index.data(Qt::DisplayRole).toString()).hasMatch())
+      return false;
+  }
 
   auto model = static_cast<DiffTreeModel *>(sourceModel());
   if (model->hasChildren(index)) return false; // ancestors are accepted recursively

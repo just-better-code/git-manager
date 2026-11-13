@@ -16,6 +16,10 @@ Checkout/upload-artifact зафіксовані SHA офіційних v6 releas
 
 ## Компоненти
 
+B093–B094 (0.9.14): Edit Working Tree у звичайному diff відкриває native TextEditor праворуч, Save/Cancel керують pinned draft незалежно від refresh/selection/перспективи. Історичні commits, Index-only, binary/conflict/symlink та автоматично обмежені великі порівняння не редагуються. Під час редагування контекст розгорнутий, блокові записи й зв'язана прокрутка призупинені; Save перебудовує comparison. `IndexEditorState::saveWorking` перевіряє baseline Working/HEAD і не змінює Index. Existing BOM/CRLF/EOF зберігаються, Enter використовує перший наявний тип EOL. Закриття repo/window запитує відкидання зміненої чернетки. Workspace::inlineWorkingEditPreservesBytesDraftsAndExternalChanges перевіряє actual bytes, stale/close/cancel, збереження з History; SideBySideDiff::workingDraftUsesFullSourceAndNativeUndo — Undo/пошук/CRLF Enter.
+
+Rename detection має explicit RENAMES | FOR_UNTRACKED у working diff. `Repository::status` спочатку об'єднує raw HEAD→Index та Index→Working deltas, потім визначає rename: detection до merge губив edits destination через old-path matching libgit2. Scoped diff отримує `Diff::paths()` обох endpoints із literal pathspec; UI identity лишається new path, display/filter включають old path. Index::setStaged розгортає endpoints перед записом, RepoView розгортає Discard selection на UI thread перед native snapshot worker. Не створювати Repository wrappers у worker: registry не синхронізований; native Discard зберігає підтримку split index. RenameTracking перевіряє змішане staging, odd filenames, exact old/new display bytes, history, обидві перспективи й actual Discard.
+
 - `src/ui/MainWindow.*` — перемикання репозиторіїв через ліву колонку й навігація гілок.
 - `src/ui/RepoView.*` — перспективи, зв'язок панелей із репозиторієм, refresh.
 - `src/ui/DetailView.*`, `DoubleTreeWidget.*` — commit, файли, staging, Unified і blame.
