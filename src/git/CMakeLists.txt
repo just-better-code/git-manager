@@ -6,6 +6,7 @@ add_library(
   Blob.cpp
   Branch.cpp
   BranchCleanup.cpp
+  BranchDeletion.cpp
   Command.cpp
   Commit.cpp
   CommitScope.cpp
@@ -24,6 +25,7 @@ add_library(
   InteractiveRebase.cpp
   Object.cpp
   Patch.cpp
+  PullRebase.cpp
   Rebase.cpp
   ResetWorkflow.cpp
   Reference.cpp

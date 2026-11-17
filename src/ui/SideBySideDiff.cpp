@@ -176,8 +176,12 @@ SideBySideDiff::SideBySideDiff(QWidget *parent) : QWidget(parent) {
       connect(oldBar, &QScrollBar::valueChanged, this, [this] { synchronizeScroll(0); });
       connect(newBar, &QScrollBar::valueChanged, this, [this] { synchronizeScroll(1); });
     } else {
-      connect(oldBar, &QScrollBar::valueChanged, newBar, &QScrollBar::setValue);
-      connect(newBar, &QScrollBar::valueChanged, oldBar, &QScrollBar::setValue);
+      connect(oldBar, &QScrollBar::valueChanged, this, [this, newBar](int value) {
+        if (!mSyncingScroll) newBar->setValue(value);
+      });
+      connect(newBar, &QScrollBar::valueChanged, this, [this, oldBar](int value) {
+        if (!mSyncingScroll) oldBar->setValue(value);
+      });
     }
   }
   auto comparison = new QHBoxLayout;
@@ -308,7 +312,65 @@ void SideBySideDiff::updateRevertButtons() {
 
 void SideBySideDiff::setTitleVisible(bool visible) { mTitle->setVisible(visible); }
 
-void SideBySideDiff::setPatch(const git::Patch &patch) {
+SideBySideDiff::SourcePosition SideBySideDiff::sourcePosition(int side, int row, int column) const {
+  const int full = fullRowAt(side, row);
+  return {mSourceBoundaries[side].value(full), column};
+}
+
+int SideBySideDiff::sourceRow(int side, int line) const {
+  if (mRows.isEmpty()) return 0;
+  for (int row = 0; row < mRows.size(); ++row) {
+    const int number = side ? mRows[row].newNumber : mRows[row].oldNumber;
+    if (number > line) return row;
+  }
+  return mRows.size() - 1;
+}
+
+SideBySideDiff::Viewport SideBySideDiff::viewport() const {
+  Viewport state;
+  DiffEditor *editors[] = {mOld, mNew};
+  for (int side = 0; side < 2; ++side) {
+    auto editor = editors[side];
+    state.top[side] = sourcePosition(side, editor->firstVisibleRow());
+    const auto cursor = editor->textCursor();
+    state.cursor[side] = sourcePosition(side, cursor.blockNumber(), cursor.positionInBlock());
+    const QTextCursor anchor(editor->document()->findBlock(cursor.anchor()));
+    state.anchor[side] = sourcePosition(side, anchor.blockNumber(),
+        cursor.anchor() - anchor.block().position());
+    state.horizontal[side] = editor->horizontalScrollBar()->value();
+  }
+  state.currentChange = mCurrentChange;
+  for (const int row : mExpanded) state.expanded.insert(mSourceBoundaries[0].value(row));
+  return state;
+}
+
+void SideBySideDiff::restoreViewport(const Viewport &state) {
+  QScopedValueRollback guard(mSyncingScroll, true);
+  DiffEditor *editors[] = {mOld, mNew};
+  for (int side = 0; side < 2; ++side) {
+    auto editor = editors[side];
+    auto position = [&](const SourcePosition &source) {
+      const int row = displayRowAt(side, sourceRow(side, source.line));
+      const auto block = editor->document()->findBlockByNumber(row);
+      return block.position() + qBound(0, source.column, qMax(0, block.length() - 1));
+    };
+    QTextCursor cursor(editor->document());
+    cursor.setPosition(position(state.anchor[side]));
+    cursor.setPosition(position(state.cursor[side]), QTextCursor::KeepAnchor);
+    editor->setTextCursor(cursor);
+    editor->verticalScrollBar()->setValue(displayRowAt(side, sourceRow(side, state.top[side].line)));
+    editor->horizontalScrollBar()->setValue(state.horizontal[side]);
+  }
+  mCurrentChange = qMin(state.currentChange, int(mBlocks.size()) - 1);
+  updateRevertButtons();
+  updateOverviews();
+}
+
+void SideBySideDiff::setPatch(const git::Patch &patch, const QString &identity) {
+  const bool preserve = !identity.isEmpty() && identity == mComparisonIdentity && !mRows.isEmpty();
+  const auto state = preserve ? viewport() : Viewport();
+  mComparisonIdentity = identity;
+  ++mRenderGeneration;
   mRows.clear();
   mBlocks.clear();
   mExpanded.clear();
@@ -378,12 +440,15 @@ void SideBySideDiff::setPatch(const git::Patch &patch) {
     mOldSource = QString::fromUtf8(oldSource);
     mNewSource = QString::fromUtf8(newSource);
   }
+  if (preserve)
+    for (const int line : state.expanded) mExpanded.insert(sourceRow(0, line));
   render();
   if (patch.isValid() && patch.isBinary()) {
     mOld->setPlainText(tr("Binary content — use Unified/Image view to inspect this file."));
   } else if (patch.isValid() && mBlocks.isEmpty()) {
     setMessage(tr("%1 — No textual changes").arg(name));
-  } else if (!mBlocks.isEmpty()) navigateChange();
+  } else if (preserve && !mRows.isEmpty()) restoreViewport(state);
+  else if (!mBlocks.isEmpty()) navigateChange();
 }
 
 void SideBySideDiff::render() {
@@ -510,7 +575,11 @@ void SideBySideDiff::render() {
   mOld->setChangeBorders(borders[0]);
   mNew->setChangeBorders(borders[1]);
   mConnections->update();
-  QTimer::singleShot(0, this, [this] { updateRevertButtons(); updateOverviews(); });
+  const auto generation = mRenderGeneration;
+  QTimer::singleShot(0, this, [this, generation] {
+    if (generation != mRenderGeneration) return;
+    updateRevertButtons(); updateOverviews();
+  });
 }
 
 int SideBySideDiff::fullRowAt(int side, int displayedRow) const {
@@ -580,6 +649,8 @@ void SideBySideDiff::paintConnections(QPainter &painter, const QRect &rect) {
 }
 
 void SideBySideDiff::setMessage(const QString &message) {
+  mComparisonIdentity.clear();
+  ++mRenderGeneration;
   mRows.clear();
   mBlocks.clear();
   mOldSource.clear();

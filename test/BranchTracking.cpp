@@ -22,6 +22,7 @@
 #include <QTimer>
 #include <QTreeWidget>
 #include "git/BranchCleanup.h"
+#include "git/BranchDeletion.h"
 #include "git/Branch.h"
 #include "git/Config.h"
 
@@ -177,6 +178,90 @@ private slots:
     QVERIFY(deletion->text().contains("ahead"));
     deletion->reject();
     QVERIFY(fixture.repo->lookupRef("refs/heads/ahead").isValid());
+  }
+  void deletionRemovesOnlyReviewedLinkedWorktreeAndBranch() {
+    Fixture fixture; QTemporaryDir temporary;
+    const auto path = QDir(temporary.path()).filePath("linked worktree");
+    git(fixture.root, {"worktree", "add", path, "missing"});
+    const auto reviewed = git::BranchDeletion::inspect(fixture.root, "refs/heads/missing");
+    QVERIFY2(reviewed.error.isEmpty(), qPrintable(reviewed.error));
+    QCOMPARE(reviewed.worktrees, QStringList{path}); QVERIFY(!reviewed.dirty);
+    QVERIFY(!git::BranchDeletion::remove(fixture.root, reviewed).error.isEmpty());
+    QVERIFY(QFileInfo::exists(path));
+    const auto result = git::BranchDeletion::remove(fixture.root, reviewed, true);
+    QVERIFY2(result.error.isEmpty(), qPrintable(result.error)); QVERIFY(result.changed);
+    QVERIFY(!QFileInfo::exists(path));
+    QVERIFY(!fixture.repo->lookupRef("refs/heads/missing").isValid());
+    QVERIFY(fixture.repo->gitConfig().value<QString>("branch.missing.remote").isEmpty());
+    QCOMPARE(read(fixture.repo->dir().filePath("index")), fixture.index);
+    QCOMPARE(read(QDir(fixture.root).filePath("sample.txt")), fixture.working);
+  }
+  void deletionRequiresSeparateDirtyConfirmationAndRejectsChangedBytes() {
+    Fixture fixture; QTemporaryDir temporary;
+    const auto path = QDir(temporary.path()).filePath("linked");
+    git(fixture.root, {"worktree", "add", path, "missing"});
+    QFile file(QDir(path).filePath("untracked.txt")); QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("first bytes"); file.close();
+    const auto reviewed = git::BranchDeletion::inspect(fixture.root, "refs/heads/missing");
+    QVERIFY2(reviewed.error.isEmpty(), qPrintable(reviewed.error)); QVERIFY(reviewed.dirty);
+    QVERIFY(!git::BranchDeletion::remove(fixture.root, reviewed, true, false).error.isEmpty());
+    QVERIFY(file.open(QIODevice::WriteOnly)); file.write("other bytes"); file.close();
+    QVERIFY(!git::BranchDeletion::remove(fixture.root, reviewed, true, true).error.isEmpty());
+    QCOMPARE(read(file.fileName()), QByteArray("other bytes"));
+    const auto fresh = git::BranchDeletion::inspect(fixture.root, "refs/heads/missing");
+    const auto result = git::BranchDeletion::remove(fixture.root, fresh, true, true);
+    QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+    QVERIFY(!QFileInfo::exists(path));
+  }
+  void deletionProtectsMainCurrentLockedAndPendingWorktrees() {
+    Fixture fixture; QTemporaryDir temporary;
+    const auto mainRef = QString::fromUtf8(git(fixture.root, {"symbolic-ref", "HEAD"}));
+    QVERIFY(!git::BranchDeletion::inspect(fixture.root, mainRef).error.isEmpty());
+    const auto path = QDir(temporary.path()).filePath("linked");
+    git(fixture.root, {"worktree", "add", path, "missing"});
+    QVERIFY(!git::BranchDeletion::inspect(path, "refs/heads/missing").error.isEmpty());
+    git(fixture.root, {"worktree", "lock", path});
+    QVERIFY(!git::BranchDeletion::inspect(fixture.root, "refs/heads/missing").error.isEmpty());
+    git(fixture.root, {"worktree", "unlock", path});
+    const auto gitdir = QString::fromUtf8(git(path, {"rev-parse", "--absolute-git-dir"}));
+    QFile pending(QDir(gitdir).filePath("MERGE_HEAD")); QVERIFY(pending.open(QIODevice::WriteOnly));
+    pending.write(fixture.base + '\n'); pending.close();
+    QVERIFY(!git::BranchDeletion::inspect(fixture.root, "refs/heads/missing").error.isEmpty());
+    QVERIFY(pending.remove());
+    git(path, {"switch", "--detach"});
+    QVERIFY(QDir().mkpath(QDir(gitdir).filePath("rebase-merge")));
+    QFile owner(QDir(gitdir).filePath("rebase-merge/head-name"));
+    QVERIFY(owner.open(QIODevice::WriteOnly)); owner.write("refs/heads/missing\n"); owner.close();
+    QVERIFY(!git::BranchDeletion::inspect(fixture.root, "refs/heads/missing").error.isEmpty());
+    QVERIFY(owner.remove()); QVERIFY(QDir(gitdir).rmdir("rebase-merge"));
+    git(fixture.root, {"worktree", "remove", path});
+  }
+  void deletionRejectsMovedOrLockedBranchBeforeRemovingDirectory() {
+    Fixture fixture; QTemporaryDir temporary;
+    const auto path = QDir(temporary.path()).filePath("linked");
+    git(fixture.root, {"worktree", "add", path, "missing"});
+    const auto reviewed = git::BranchDeletion::inspect(fixture.root, "refs/heads/missing");
+    const auto lockPath = fixture.repo->dir().filePath("refs/heads/missing.lock");
+    QFile lock(lockPath); QVERIFY(lock.open(QIODevice::WriteOnly));
+    QVERIFY(!git::BranchDeletion::remove(fixture.root, reviewed, true).error.isEmpty());
+    QVERIFY(QFileInfo::exists(path)); lock.close(); QVERIFY(lock.remove());
+    git(fixture.root, {"update-ref", "refs/heads/missing", QString::fromLatin1(fixture.ahead)});
+    QVERIFY(!git::BranchDeletion::remove(fixture.root, reviewed, true).error.isEmpty());
+    QVERIFY(QFileInfo::exists(path));
+    git(fixture.root, {"worktree", "remove", path});
+  }
+  void deletionErrorSurvivesNotifierGitCalls() {
+    Fixture fixture;
+    QFile lock(fixture.repo->dir().filePath("refs/heads/missing.lock"));
+    QVERIFY(lock.open(QIODevice::WriteOnly));
+    auto branch = git::Branch(fixture.repo->lookupRef("refs/heads/missing"));
+    const auto connection = connect(fixture.repo->notifier(), &git::RepositoryNotifier::referenceRemoved,
+        this, [&fixture] { fixture.repo->lookupRef("refs/heads/nonexistent-after-notify"); });
+    const auto error = branch.remove();
+    disconnect(connection);
+    QVERIFY2(!error.isEmpty(), "The operation error must be captured before notifier callbacks run");
+    QVERIFY(error.contains("lock", Qt::CaseInsensitive));
+    QVERIFY(fixture.repo->lookupRef("refs/heads/missing").isValid());
   }
   void trackExistingCachedBranchChangesOnlyTrackingConfig() {
     Fixture f;

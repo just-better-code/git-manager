@@ -213,19 +213,24 @@ Branch Branch::rename(const QString &name) {
   return branch;
 }
 
-void Branch::remove(bool force) {
+QString Branch::remove(bool force) {
   // Remember name.
   QString name = this->name();
 
   Repository repo = this->repo();
   emit repo.notifier()->referenceAboutToBeRemoved(*this);
 
-  if (force ? git_reference_delete(d.data()) : git_branch_delete(d.data()))
+  QString error;
+  if (force ? git_reference_delete(d.data()) : git_branch_delete(d.data())) {
+    // Notifier callbacks can execute Git and replace its thread-local error.
+    error = Repository::lastError();
     d.clear(); // Invalidate this branch.
+  }
 
   // We have to notify even if removal failed and the branch is still valid.
   // Clients can check this branch to see if the branch was really removed.
   emit repo.notifier()->referenceRemoved(name);
+  return error;
 }
 
 bool Branch::isRebase() const {

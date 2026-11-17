@@ -17,7 +17,9 @@ public:
   explicit SideBySideDiff(QWidget *parent = nullptr);
   ~SideBySideDiff() override;
   void setTitleVisible(bool visible);
-  void setPatch(const git::Patch &patch);
+  // A nonempty identity denotes the same selected file and comparison sources.
+  // Refreshes retain source positions; explicit navigation uses a new identity.
+  void setPatch(const git::Patch &patch, const QString &identity = QString());
   void setMessage(const QString &message);
   void setRevertEnabled(bool enabled);
   enum BlockTransfer { NoTransfer, StageToIndex, UnstageFromIndex };
@@ -50,6 +52,17 @@ private:
   void updateOverviews();
   int fullRowAt(int side, int displayedRow) const;
   int displayRowAt(int side, int fullRow) const;
+  struct SourcePosition { int line = 0, column = 0; };
+  struct Viewport {
+    SourcePosition top[2], cursor[2], anchor[2];
+    int horizontal[2]{};
+    int currentChange = -1;
+    QSet<int> expanded;
+  };
+  Viewport viewport() const;
+  void restoreViewport(const Viewport &state);
+  SourcePosition sourcePosition(int side, int row, int column = 0) const;
+  int sourceRow(int side, int line) const;
   QLabel *mTitle;
   DiffEditor *mOld;
   DiffEditor *mNew;
@@ -71,6 +84,8 @@ private:
   QHash<int, int> mFoldRows[2];
   QSet<int> mExpanded;
   QString mOldSource, mNewSource, mOldPath, mNewPath;
+  QString mComparisonIdentity;
+  quint64 mRenderGeneration = 0;
   QList<int> mChanges[2];
   int mCurrentChange = -1;
   int mContextLines = -1;

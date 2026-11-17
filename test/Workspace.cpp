@@ -5,6 +5,7 @@
 #include "ui/DoubleTreeWidget.h"
 #include "ui/DetailView.h"
 #include "ui/SideBySideDiff.h"
+#include "ui/DiffEditor.h"
 #include "ui/IndexEditorDialog.h"
 #include "ui/DiffWindow.h"
 #include "ui/DiffConnections.h"
@@ -32,6 +33,8 @@
 #include <QFile>
 #include <QProcess>
 #include <QPlainTextEdit>
+#include <QScrollBar>
+#include <QTextBlock>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QPointer>
@@ -92,6 +95,86 @@ class TestWorkspace : public QObject {
     write("// Workspace\nint main() {\n  return 2;\n}\n");
   }
 private slots:
+  void backgroundRefreshRetainsDiffViewport_data() {
+    QTest::addColumn<bool>("history");
+    QTest::newRow("main") << false;
+    QTest::newRow("history") << true;
+  }
+  void backgroundRefreshRetainsDiffViewport() {
+    QFETCH(bool, history);
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QByteArray before;
+    for (int line = 0; line < 240; ++line)
+      before += "line " + QByteArray::number(line) + QByteArray(180, 'x') + '\n';
+    QFile file(repo->workdir().filePath("viewport.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(before), before.size()); file.close();
+    QCOMPARE(QProcess::execute("git", {"-C", repo->workdir().path(), "add", "viewport.txt"}), 0);
+    auto after = before;
+    after.replace("line 10x", "changed 10x");
+    after.replace("line 220x", "changed 220x");
+    QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(after), after.size()); file.close();
+    QSettings().setValue("workspace/diffMode", 2);
+    QSettings().setValue("workspace/diffContext", -1);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1500, 1000); window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    view->setWorkspaceLayout(history ? RepoView::HistoryLayout : RepoView::WorkingTreeLayout);
+    Test::refresh(view, true);
+    auto files = view->findChild<DoubleTreeWidget *>(); QVERIFY(files);
+    auto tree = view->findChild<TreeView *>("Unstaged"); QVERIFY(tree);
+    const auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+        "viewport.txt", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+    QVERIFY(!matches.isEmpty());
+    tree->selectionModel()->setCurrentIndex(matches.first(),
+        QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    auto side = view->findChild<SideBySideDiff *>(); QVERIFY(side);
+    auto editor = side->findChild<DiffEditor *>("DiffNew"); QVERIFY(editor);
+    QTRY_VERIFY(editor->toPlainText().contains("changed 220"));
+    QTextCursor cursor(editor->document()->findBlockByNumber(165));
+    cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, 8);
+    cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 11);
+    editor->setTextCursor(cursor);
+    editor->verticalScrollBar()->setValue(150);
+    QTRY_COMPARE(editor->firstVisibleRow(), 150);
+    QVERIFY(editor->horizontalScrollBar()->maximum() > 50);
+    editor->horizontalScrollBar()->setValue(50);
+    const int position = cursor.position(), anchor = cursor.anchor();
+    // A standalone comparison owns its draft and must not reload when its
+    // repository's changed-file inventory is refreshed.
+    tree->scrollTo(matches.first());
+    const auto point = tree->visualRect(matches.first()).center();
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+    QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+    QTRY_VERIFY(view->findChild<DiffWindow *>());
+    QPointer<DiffWindow> standalone = view->findChild<DiffWindow *>();
+    auto working = standalone->findChild<TextEditor *>("DiffWindowWorking"); QVERIFY(working);
+    QTRY_VERIFY(!working->readOnly());
+    working->setFirstVisibleLine(150);
+    const int standaloneTop = working->firstVisibleLine();
+    QFile unrelated(repo->workdir().filePath("000-unrelated.txt"));
+    QVERIFY(unrelated.open(QIODevice::WriteOnly)); unrelated.write("new file\n"); unrelated.close();
+    Test::refresh(view, true);
+    QTRY_COMPARE(files->selectedFile(), QString("viewport.txt"));
+    QTRY_COMPARE(editor->firstVisibleRow(), 150);
+    QCOMPARE(editor->horizontalScrollBar()->value(), 50);
+    QCOMPARE(editor->textCursor().position(), position);
+    QCOMPARE(editor->textCursor().anchor(), anchor);
+    QCOMPARE(working->firstVisibleLine(), standaloneTop);
+    Test::refresh(view, true);
+    QTRY_COMPARE(editor->firstVisibleRow(), 150);
+    QCOMPARE(editor->textCursor().anchor(), anchor);
+    standalone->close(); delete standalone.data();
+    const auto screenshots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!screenshots.isEmpty()) {
+      QDir().mkpath(screenshots);
+      QVERIFY(window->grab().save(QDir(screenshots).filePath(
+          history ? "refresh-viewport-history.png" : "refresh-viewport-main.png")));
+    }
+    delete window.data();
+  }
+
   void doubleClickDiffWindowConnectionsMatchMainDiff_data() {
     QTest::addColumn<bool>("history");
     QTest::newRow("main") << false;

@@ -613,6 +613,8 @@ void MainWindow::observeOperationLog(LogEntry *root, const QString &repository,
       dialog->setProperty("commonOperationError", true);
       dialog->setObjectName("GitOperationErrorDialog");
       dialog->setAttribute(Qt::WA_DeleteOnClose);
+      dialog->setWindowModality(Qt::WindowModal);
+      dialog->setEscapeButton(QMessageBox::Close);
       dialog->setTextFormat(Qt::PlainText);
       dialog->setInformativeText(reason);
       dialog->setDetailedText(details);

@@ -703,6 +703,8 @@ QString DoubleTreeWidget::selectedFile() const {
 }
 
 void DoubleTreeWidget::setLoading() {
+  if (!mLoadingDiff) storeSelection();
+  mLoadingDiff = true;
   cancelForcedComparison();
   resetBlockTransfer();
   ++mInventoryGeneration;
@@ -711,8 +713,12 @@ void DoubleTreeWidget::setLoading() {
   // Clear the file list's rows, the diff view, and the blame editor, then
   // let the file list and the diff view paint their own spinner over the
   // now-empty content while we wait.
+  // Keep the read-only source surface until its replacement arrives. Clearing
+  // it here loses cursor/fold/source anchors on every background status refresh.
+  // All write controls and their snapshots were invalidated above.
+  mIgnoreSelectionChange = true;
   mDiffTreeModel->setDiff(git::Diff());
-  mSideBySide->setPatch(git::Patch());
+  mIgnoreSelectionChange = false;
 
   mEditor->clear();
   mDiffView->setDiff(git::Diff());
@@ -747,7 +753,8 @@ void DoubleTreeWidget::setDiff(const git::Diff &diff, const QString &file,
   mComparisonMode->setVisible(diff.isValid() && diff.isStatusDiff());
 
   // Remember selection.
-  storeSelection();
+  if (!mLoadingDiff) storeSelection();
+  mLoadingDiff = false;
 
   // Reset model.
   // because of this, the content in the view is shown.
@@ -1279,7 +1286,14 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
     const bool allowWrites = RepoView::parentView(this)->workspaceLayout() == RepoView::WorkingTreeLayout;
     mSideBySide->setHighlightWords(mHighlightWords->isChecked());
     mSideBySide->setContextLines(mContextLines);
-    mSideBySide->setPatch(patch);
+    QStringList identity{selectedRepo.workdir().path(), name,
+        workingComparison ? QStringLiteral("index-working") : indexComparison
+        ? QStringLiteral("head-index") : (mDiff.isValid() && mDiff.isStatusDiff())
+        ? QStringLiteral("head-working") : QStringLiteral("history")};
+    if (mDiff.isValid() && !mDiff.isStatusDiff())
+      for (const auto &revision : RepoView::parentView(this)->commits())
+        identity << revision.id().toString();
+    mSideBySide->setPatch(patch, patch.isValid() ? identity.join(QChar::Null) : QString());
     if (allowWrites && (workingComparison || indexComparison) && patch.isValid() &&
         !patch.isBinary() && !patch.isConflicted() && mSideBySide->changeCount() > 0)
       prepareBlockTransfer(patch, workingComparison);

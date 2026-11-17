@@ -4,9 +4,13 @@
 #include "ui/RepoView.h"
 #include "ui/RemoteCallbacks.h"
 #include "dialogs/ConfigDialog.h"
+#include "dialogs/NewBranchDialog.h"
+#include "ui/ReferenceList.h"
 #include "git/Config.h"
 #include "git/Branch.h"
 #include <QFile>
+#include <QCheckBox>
+#include <QLineEdit>
 #include <QHostAddress>
 #include <QMessageBox>
 #include <QProcess>
@@ -23,7 +27,9 @@ class TestPushWorkflow : public QObject {
     QProcess process;
     process.start("git", QStringList{"-C", root} + args);
     if (!process.waitForFinished(30000) || process.exitCode() != expected)
-      qFatal("Fixture Git failed: %s", process.readAllStandardError().constData());
+      qFatal("Fixture Git failed in %s: git %s (expected %d, actual %d): %s",
+          qPrintable(root), qPrintable(args.join(' ')), expected, process.exitCode(),
+          process.readAllStandardError().constData());
     return process.readAllStandardOutput().trimmed();
   }
   static void write(const QString &path, const QByteArray &bytes, bool executable = false) {
@@ -51,6 +57,7 @@ class TestPushWorkflow : public QObject {
     }
     RepoView *open(const git::Repository &selected = {}) {
       const auto actual = selected.isValid() ? selected : static_cast<git::Repository>(repo);
+      actual.appConfig().setValue("autofetch.enable", false);
       window = new MainWindow(actual); window->show();
       if (!QTest::qWaitForWindowExposed(window)) qFatal("Fixture window did not open");
       auto view = window->currentView();
@@ -97,12 +104,86 @@ private slots:
     git(f.root, {"config", "branch.main.merge", "refs/heads/deploy"});
     QVERIFY(!git::Branch(f.repo->head()).upstream().isValid());
     auto view = f.open(); QSignalSpy finished(view, &RepoView::remoteOperationFinished);
-    view->push(); QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    view->push();
+    auto review = view->findChild<QMessageBox *>("PushDestinationReviewDialog"); QVERIFY(review);
+    QVERIFY(git(backup, {"for-each-ref", "--format=%(refname)"}).isEmpty());
+    review->findChild<QPushButton *>("PushConfiguredDestination")->click();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
     QVERIFY(finished.first()[1].toBool());
     QCOMPARE(git(backup, {"rev-parse", "refs/heads/deploy"}), git(f.root, {"rev-parse", "HEAD"}));
     QVERIFY(git(f.bare, {"for-each-ref", "--format=%(refname)"}).isEmpty());
     QCOMPARE(f.config("branch.main.remote"), QByteArray("backup"));
     QCOMPARE(f.config("branch.main.merge"), QByteArray("refs/heads/deploy"));
+  }
+  void localCreationRequiresExplicitTracking() {
+    Fixture f;
+    git(f.root, {"push", "--set-upstream", "origin", "main"});
+    git(f.root, {"config", "branch.autoSetupMerge", "inherit"});
+    auto view = f.open();
+    view->promptToCreateBranch();
+    QPointer<NewBranchDialog> dialog = view->findChild<NewBranchDialog *>(); QVERIFY(dialog);
+    const auto track = dialog->findChild<QCheckBox *>("NewBranchTrack"); QVERIFY(track && !track->isChecked());
+    dialog->findChild<QLineEdit *>("NewBranchName")->setText("feature/local");
+    QVERIFY(!dialog->upstream().isValid());
+    dialog->findChild<QPushButton *>("CreateBranch")->click();
+    QTRY_COMPARE(git(f.root, {"branch", "--show-current"}), QByteArray("feature/local"));
+    QVERIFY(f.config("branch.feature/local.remote").isEmpty());
+    QVERIFY(f.config("branch.feature/local.merge").isEmpty());
+    QTRY_VERIFY(dialog.isNull());
+    view->promptToCreateBranch();
+    dialog = view->findChild<NewBranchDialog *>(); QVERIFY(dialog);
+    dialog->findChild<QCheckBox *>("NewBranchTrack")->setChecked(true);
+    dialog->findChild<ReferenceList *>("NewBranchUpstream")->select(f.repo->lookupRef("refs/remotes/origin/main"));
+    dialog->findChild<QLineEdit *>("NewBranchName")->setText("explicit-track");
+    dialog->findChild<QPushButton *>("CreateBranch")->click();
+    QTRY_COMPARE(f.config("branch.explicit-track.merge"), QByteArray("refs/heads/main"));
+    QCOMPARE(f.config("branch.explicit-track.remote"), QByteArray("origin"));
+  }
+  void differentUpstreamRequiresReviewedDestination_data() {
+    QTest::addColumn<QString>("choice");
+    for (const auto choice : {"cancel", "escape", "configured", "publish", "reject", "config-changed", "branch-changed", "remote-changed"})
+      QTest::newRow(choice) << QString(choice);
+  }
+  void differentUpstreamRequiresReviewedDestination() {
+    QFETCH(QString, choice);
+    Fixture f;
+    git(f.root, {"push", "--set-upstream", "origin", "main"});
+    const auto base = git(f.bare, {"rev-parse", "refs/heads/main"});
+    git(f.root, {"checkout", "-b", "feature/topic"});
+    git(f.root, {"branch", "--set-upstream-to=origin/main"});
+    git(f.root, {"-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Feature"});
+    const auto feature = git(f.root, {"rev-parse", "HEAD"});
+    if (choice == "reject") write(f.repo->dir().filePath("hooks/pre-push"), "#!/bin/sh\necho rejected-by-project-policy >&2\nexit 1\n", true);
+    auto view = f.open(); QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->push();
+    auto review = view->findChild<QMessageBox *>("PushDestinationReviewDialog"); QVERIFY(review && review->isVisible());
+    QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/main"}), base);
+    QVERIFY(git(f.bare, {"for-each-ref", "--format=%(refname)", "refs/heads/feature/topic"}).isEmpty());
+    QCOMPARE(f.config("branch.feature/topic.merge"), QByteArray("refs/heads/main"));
+    QCOMPARE(finished.size(), 0);
+    if (choice == "cancel" || choice == "escape") {
+      if (choice == "escape") QTest::keyClick(review, Qt::Key_Escape);
+      else review->button(QMessageBox::Cancel)->click();
+      QCOMPARE(finished.size(), 0);
+      QCOMPARE(f.config("branch.feature/topic.merge"), QByteArray("refs/heads/main"));
+      QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/main"}), base);
+      return;
+    }
+    if (choice == "config-changed") git(f.root, {"config", "branch.feature/topic.merge", "refs/heads/changed"});
+    if (choice == "branch-changed") git(f.root, {"checkout", "main"});
+    if (choice == "remote-changed") git(f.root, {"remote", "set-url", "origin", f.storage.filePath("changed.git")});
+    review->findChild<QPushButton *>(choice == "configured" ? "PushConfiguredDestination" : "PublishSameNameAndTrack")->click();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    const bool success = choice == "configured" || choice == "publish";
+    QCOMPARE(finished.last()[1].toBool(), success);
+    QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/main"}), choice == "configured" ? feature : base);
+    if (choice == "publish") {
+      QCOMPARE(git(f.bare, {"rev-parse", "refs/heads/feature/topic"}), feature);
+      QCOMPARE(f.config("branch.feature/topic.merge"), QByteArray("refs/heads/feature/topic"));
+    } else {
+      QVERIFY(git(f.bare, {"for-each-ref", "--format=%(refname)", "refs/heads/feature/topic"}).isEmpty());
+      QCOMPARE(f.config("branch.feature/topic.merge"), choice == "config-changed" ? QByteArray("refs/heads/changed") : QByteArray("refs/heads/main"));
+    }
   }
   void ordinaryPushToExistingRemoteBranchRepairsMissingTracking() {
     Fixture f;
@@ -290,6 +371,7 @@ private slots:
     Fixture bareWindow(""); const auto bareRepo = git::Repository::open(bareSource);
     auto bareView = bareWindow.open(bareRepo); QSignalSpy bareFinished(bareView, &RepoView::remoteOperationFinished);
     bareView->push(); QTRY_COMPARE_WITH_TIMEOUT(bareFinished.size(), 1, 10000);
+    QCOMPARE(bareFinished.first()[0].toString(), QString("push"));
     QVERIFY(bareFinished.last()[1].toBool());
     QCOMPARE(git(destination, {"rev-parse", "refs/heads/main"}), git(f.root, {"rev-parse", "main"}));
     QCOMPARE(git(bareSource, {"config", "branch.main.remote"}), QByteArray("origin"));

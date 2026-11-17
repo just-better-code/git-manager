@@ -166,6 +166,7 @@ private:
   int fileCountExpansionThreshold{100};
 
   uint32_t mSetDiffCounter{0};
+  bool mLoadingDiff = false;
 
   friend class TestTreeView;
 };

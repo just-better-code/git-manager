@@ -6,16 +6,33 @@
 #include "log/LogEntry.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
+#include "ui/RemoteCallbacks.h"
+#include "git/AnnotatedCommit.h"
+#include "git/Commit.h"
 #include <QClipboard>
 #include <QFile>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QProcess>
+#include <QSignalSpy>
 #include <QThread>
 #include <QTextEdit>
 #include <memory>
 
 class TestLogErrorDialogs : public QObject {
   Q_OBJECT
+  static QByteArray git(const QString &path, const QStringList &args) {
+    QProcess process;
+    process.start("git", QStringList{"-C", path} + args);
+    if (!process.waitForFinished(30000) || process.exitCode())
+      qFatal("Fixture Git failed: %s", process.readAllStandardError().constData());
+    return process.readAllStandardOutput().trimmed();
+  }
+  static void write(const QString &path, const QByteArray &bytes) {
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
+      qFatal("Fixture file write failed");
+  }
   struct Fixture {
     Test::ScratchRepository repo;
     std::unique_ptr<MainWindow> window;
@@ -32,6 +49,93 @@ class TestLogErrorDialogs : public QObject {
     }
   };
 private slots:
+  void actualOperationErrorsAlwaysClose_data() {
+    QTest::addColumn<bool>("history");
+    QTest::addColumn<QString>("operation");
+    QTest::addColumn<int>("method");
+    for (bool history : {false, true})
+      for (const auto operation : {"log", "remote-rejection", "merge", "fetch", "push"})
+        for (int method = 0; method < 3; ++method) {
+          const auto name = QString("%1-%2-%3").arg(history ? "History" : "Main", operation)
+              .arg(QStringList{"Close", "Escape", "window-close"}.at(method));
+          QTest::newRow(qPrintable(name)) << history << QString(operation) << method;
+        }
+  }
+  void actualOperationErrorsAlwaysClose() {
+    QFETCH(bool, history);
+    QFETCH(QString, operation);
+    QFETCH(int, method);
+    Fixture f;
+    const auto path = f.repo->workdir().path();
+    const auto file = QDir(path).filePath("merge.txt");
+    write(file, "base\n");
+    git(path, {"add", "merge.txt"});
+    git(path, {"-c", "commit.gpgsign=false", "commit", "-m", "Base"});
+    const auto branch = git(path, {"branch", "--show-current"});
+    git(path, {"checkout", "-b", "topic"});
+    write(file, "incoming\n");
+    git(path, {"add", "merge.txt"});
+    git(path, {"-c", "commit.gpgsign=false", "commit", "-m", "Incoming"});
+    const auto target = git(path, {"rev-parse", "HEAD"});
+    git(path, {"checkout", QString::fromUtf8(branch)});
+    write(file, "uncommitted\n");
+    const auto originalHead = git(path, {"rev-parse", "HEAD"});
+    const auto originalStatus = git(path, {"status", "--porcelain"});
+    auto view = f.window->currentView();
+    Test::refresh(view);
+    view->setWorkspaceLayout(history ? RepoView::HistoryLayout : RepoView::WorkingTreeLayout);
+    view->setLogVisible(false);
+    QDialog modal(f.window.get());
+    modal.setWindowModality(Qt::WindowModal);
+    modal.show();
+    QTRY_COMPARE(QApplication::activeModalWidget(), &modal);
+    QString dialogName = "GitOperationErrorDialog";
+    if (operation == "log") {
+      view->addLogEntry("selected files", "Stage")->addEntry(LogEntry::Error, "native stage failure");
+    } else if (operation == "remote-rejection") {
+      RemoteCallbacks callbacks(RemoteCallbacks::Send, view->addLogEntry("origin", "Push"),
+          QString(), "origin", view, f.repo);
+      callbacks.rejected("refs/heads/topic", "fixture rejection");
+    } else if (operation == "merge") {
+      view->merge(RepoView::MergeFlags(RepoView::Merge) | RepoView::NoFastForward,
+          f.repo->lookupCommit(QString::fromLatin1(target)).annotatedCommit(),
+          view->addLogEntry("topic into current", "Merge"));
+    } else if (operation == "fetch") {
+      dialogName = "FetchErrorDialog";
+      auto remote = f.repo->addRemote("offline", QDir(path).filePath("missing.git"));
+      QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+      view->fetch(remote);
+      QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+      QVERIFY(!finished.first()[1].toBool());
+    } else {
+      dialogName = "PushErrorDialog";
+      view->push();
+    }
+    QTRY_VERIFY(modal.findChild<QMessageBox *>(dialogName));
+    QPointer<QMessageBox> error = modal.findChild<QMessageBox *>(dialogName);
+    QTRY_VERIFY(error->isVisible());
+    QTRY_COMPARE(QApplication::activeModalWidget(), error.data());
+    QCOMPARE(error->parentWidget(), &modal);
+    auto close = error->button(QMessageBox::Close);
+    QVERIFY(close && close->isVisible() && close->isEnabled());
+    QCOMPARE(error->escapeButton(), close);
+    QVERIFY(error->findChild<QPushButton *>("CopyOperationError"));
+    QVERIFY(error->findChild<QPushButton *>("ShowOperationErrorOutput"));
+    if (operation == "merge") QVERIFY(error->findChild<QPushButton *>("StashBeforeMerge"));
+    if (operation == "fetch") QVERIFY(error->findChild<QPushButton *>("ConfigureFetchRemotes"));
+    if (operation == "push") QVERIFY(error->findChild<QPushButton *>("ConfigurePushRemotes"));
+    if (method == 0) QTest::mouseClick(close, Qt::LeftButton);
+    else if (method == 1) QTest::keyClick(error, Qt::Key_Escape);
+    else QVERIFY(error->close());
+    QTRY_VERIFY(error.isNull());
+    QVERIFY(modal.isVisible());
+    QTRY_COMPARE(QApplication::activeModalWidget(), &modal);
+    QCOMPARE(git(path, {"rev-parse", "HEAD"}), originalHead);
+    QCOMPARE(git(path, {"status", "--porcelain"}), originalStatus);
+    QFile working(file); QVERIFY(working.open(QIODevice::ReadOnly));
+    QCOMPARE(working.readAll(), QByteArray("uncommitted\n"));
+    modal.reject();
+  }
   void repositoryErrorCanCloseAboveMergeDialog_data() {
     QTest::addColumn<bool>("history");
     QTest::addColumn<int>("method");
