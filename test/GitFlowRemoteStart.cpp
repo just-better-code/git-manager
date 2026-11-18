@@ -8,6 +8,7 @@
 #include <QComboBox>
 #include <QFile>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
@@ -173,14 +174,12 @@ private slots:
     auto view = window->currentView(); QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
     QPointer<GitFlowDialog> dialog = new GitFlowDialog(view); dialog->show(); dialog->selectOperation("feature", "start");
     auto choice = dialog->findChild<QComboBox *>("FlowStartFetch");
-    QVERIFY(choice && !choice->isVisible());
+    QVERIFY(choice && choice->isVisible());
     auto advanced = dialog->findChild<QToolButton *>("AdvancedFlowFinish");
-    QVERIFY(advanced && advanced->isVisible() && !advanced->isChecked());
-    QTest::mouseClick(advanced, Qt::LeftButton);
-    QTRY_VERIFY(choice->isVisible());
+    QVERIFY(advanced && !advanced->isVisible());
     QCOMPARE(choice->currentData().toInt(), int(Options::Configured));
     choice->setCurrentIndex(choice->findData(fetch ? Options::Enabled : Options::Disabled));
-    dialog->findChild<QComboBox *>("FlowBranchName")->setEditText("offline-choice");
+    dialog->findChild<QLineEdit *>("FlowStartName")->setText("offline-choice");
     screenshot(dialog, fetch ? "flow-start-fetch.png" : "flow-start-no-fetch.png");
     auto engine = dialog->findChild<Flow *>(); QVERIFY(engine); QSignalSpy finished(engine, &Flow::finished);
     write(tracePath, {});

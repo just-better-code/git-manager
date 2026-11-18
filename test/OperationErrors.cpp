@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
 #include "git/Config.h"
+#include "log/LogEntry.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
 #include "ui/ReferenceWidget.h"
@@ -63,6 +64,49 @@ class TestOperationErrors : public QObject {
     return view->findChild<QMessageBox *>("GitOperationErrorDialog");
   }
 private slots:
+  void blockedMergeOffersStashAndPreservesDraft_data() {
+    QTest::addColumn<bool>("history");
+    QTest::newRow("Main") << false;
+    QTest::newRow("History") << true;
+  }
+  void blockedMergeOffersStashAndPreservesDraft() {
+    QFETCH(bool, history);
+    Fixture f;
+    write(QDir(f.root).filePath(f.file), "staged draft\n");
+    git(f.root, {"add", f.file});
+    write(QDir(f.root).filePath(f.file), "working draft\r\n");
+    write(QDir(f.root).filePath("private.bin"), QByteArray("private\0bytes", 13));
+    auto view = f.open(true);
+    if (history) view->setWorkspaceLayout(RepoView::HistoryLayout);
+    const auto head = git(f.root, {"rev-parse", "HEAD"});
+    const auto index = read(f.repo->dir().filePath("index"));
+    view->merge(RepoView::MergeFlags(RepoView::Merge) | RepoView::NoFastForward,
+                f.repo->lookupBranch("topic", GIT_BRANCH_LOCAL));
+    QTRY_VERIFY(errorDialog(view) && errorDialog(view)->isVisible());
+    auto dialog = errorDialog(view);
+    auto stash = dialog->findChild<QPushButton *>("StashBeforeMerge");
+    QVERIFY(stash);
+    QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head);
+    QCOMPARE(read(f.repo->dir().filePath("index")), index);
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QDir().mkpath(shots);
+      QVERIFY(dialog->grab().save(QDir(shots).filePath(history ? "merge-stash-history.png" : "merge-stash-main.png")));
+    }
+    QPointer<QMessageBox> error = dialog;
+    QTest::mouseClick(stash, Qt::LeftButton);
+    QTRY_VERIFY(error.isNull());
+    QTRY_VERIFY(!git(f.root, {"stash", "list"}).isEmpty());
+    QCOMPARE(git(f.root, {"show", "stash@{0}:" + f.file}), QByteArray("working draft"));
+    QCOMPARE(git(f.root, {"show", "stash@{0}^2:" + f.file}), QByteArray("staged draft"));
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("base\n"));
+    QCOMPARE(read(QDir(f.root).filePath("private.bin")), QByteArray("private\0bytes", 13));
+    QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head);
+    QVERIFY(!QFile::exists(f.repo->dir().filePath("MERGE_HEAD")));
+    git(f.root, {"stash", "apply", "--index"});
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("working draft\r\n"));
+    QCOMPARE(git(f.root, {"show", ":" + f.file}), QByteArray("staged draft"));
+  }
   void pullWithoutUpstreamShowsReasonAndPreservesRepository() {
     Fixture f; QTemporaryDir remote;
     git(remote.path(), {"init", "--bare", "-b", "main"});
@@ -299,7 +343,7 @@ private slots:
     QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 15000); QVERIFY(!finished.first()[1].toBool());
     auto dialog = view->findChild<QMessageBox *>("PushErrorDialog"); QVERIFY(dialog);
     QVERIFY(dialog->text().contains("destination refs/heads/main"));
-    QVERIFY(dialog->text().contains("Fetch")); QVERIFY(dialog->text().contains("merge"));
+    QVERIFY(dialog->text().contains("Fetch")); QVERIFY(dialog->text().contains("Force With Lease"));
     QVERIFY(dialog->findChild<QPushButton *>("FetchRejectedPushRemote"));
     QCOMPARE(git(remote.path(), {"rev-parse", "main"}), remoteBefore);
     QVERIFY(!dialog->text().contains("-11"));
@@ -337,6 +381,92 @@ private slots:
     QCoreApplication::processEvents();
     QVERIFY(!errorDialog(view));
     QCOMPARE(view->findChildren<QMessageBox *>("FetchErrorDialog").size(), 1);
+    auto dialog = view->findChild<QMessageBox *>("FetchErrorDialog");
+    QVERIFY(dialog->text().contains(f.root));
+    QVERIFY(dialog->text().contains("offline"));
+    QVERIFY(dialog->text().contains("Fetch"));
+    QVERIFY(!dialog->informativeText().isEmpty());
+    QVERIFY(dialog->findChild<QPushButton *>("ConfigureFetchRemotes"));
+    auto copy = dialog->findChild<QPushButton *>("CopyOperationError");
+    QVERIFY(copy);
+    copy->click();
+    const auto copied = QApplication::clipboard()->text();
+    QVERIFY(copied.contains(f.root));
+    QVERIFY(copied.contains("offline"));
+    QVERIFY(copied.contains(dialog->informativeText()));
+  }
+  void repeatedManualFetchFailuresShareOneDialog() {
+    Fixture f;
+    auto first = f.repo->addRemote("first-offline", QDir(f.root).filePath("missing-first.git"));
+    auto second = f.repo->addRemote("second-offline", QDir(f.root).filePath("missing-second.git"));
+    auto view = f.open(); QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->fetch(first);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    auto dialog = view->findChild<QMessageBox *>("FetchErrorDialog");
+    QVERIFY(dialog && dialog->isVisible());
+    view->fetch(second);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 10000);
+    QCOMPARE(view->findChildren<QMessageBox *>("FetchErrorDialog").size(), 1);
+    QVERIFY(dialog->text().contains("first-offline"));
+    QVERIFY(dialog->text().contains("second-offline"));
+    QVERIFY(!errorDialog(view));
+  }
+  void manualFetchFailureAppearsAboveModalDialog() {
+    Fixture f;
+    auto remote = f.repo->addRemote("offline", QDir(f.root).filePath("missing.git"));
+    auto view = f.open();
+    QDialog modal(f.window);
+    modal.setWindowModality(Qt::WindowModal);
+    modal.show();
+    QTRY_COMPARE(QApplication::activeModalWidget(), &modal);
+    QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    view->fetch(remote);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    auto dialog = modal.findChild<QMessageBox *>("FetchErrorDialog");
+    QVERIFY(dialog && dialog->isVisible());
+    QTRY_COMPARE(QApplication::activeModalWidget(), dialog);
+    dialog->accept();
+  }
+  void automaticFetchFailuresStaySilentAndReportAvailability() {
+    Fixture f;
+    const auto remote = f.repo->addRemote("origin", QDir(f.root).filePath("missing.git"));
+    auto view = f.open();
+    QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    QSignalSpy availability(view, &RepoView::fetchAvailabilityChanged);
+    f.repo->appConfig().setValue("autofetch.enable", true);
+    // Opening/restarting the timer and its timeout use the same automatic path.
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+      view->startFetchTimer();
+      QTRY_COMPARE_WITH_TIMEOUT(finished.size(), attempt, 10000);
+      QVERIFY(!finished.last()[1].toBool());
+      QCOMPARE(availability.size(), attempt);
+      const auto notification = availability.last();
+      QCOMPARE(notification[1].toString(), QString("origin"));
+      QCOMPARE(notification[2].toString(), remote.url());
+      QCOMPARE(notification[3].toString(), remote.url());
+      QVERIFY(!notification[4].toBool());
+      QVERIFY(!notification[5].toString().isEmpty());
+      QCoreApplication::processEvents();
+      QVERIFY(view->findChildren<QMessageBox *>().isEmpty());
+    }
+    int errors = 0;
+    for (auto entry : view->findChildren<LogEntry *>())
+      if (entry->kind() == LogEntry::Error) {
+        QVERIFY(entry->errorDialogHandled());
+        QVERIFY(!entry->text().isEmpty());
+        ++errors;
+      }
+    QVERIFY(errors >= 2);
+  }
+  void automaticFetchWithoutRemoteIsSilent() {
+    Fixture f; auto view = f.open();
+    QSignalSpy finished(view, &RepoView::remoteOperationFinished);
+    f.repo->appConfig().setValue("autofetch.enable", true);
+    view->startFetchTimer();
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(!finished.first()[1].toBool());
+    QCoreApplication::processEvents();
+    QVERIFY(view->findChildren<QMessageBox *>().isEmpty());
   }
 };
 TEST_MAIN(TestOperationErrors)

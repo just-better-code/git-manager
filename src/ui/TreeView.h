@@ -122,6 +122,8 @@ private:
   QString mName;
   std::unique_ptr<ViewDelegate> mFileListDelegatePtr;
   std::unique_ptr<ViewDelegate> mFileTreeDelegatePtr;
+  std::unique_ptr<ViewDelegate> mDocumentListDelegatePtr;
+  std::unique_ptr<ViewDelegate> mDocumentTreeDelegatePtr;
   int mDelegateCol{false};
 
   bool mLoading{false};

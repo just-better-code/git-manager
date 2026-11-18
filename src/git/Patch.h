@@ -39,6 +39,7 @@ public:
   Repository repo() const;
 
   QString name(Diff::File file = Diff::NewFile) const;
+  qint64 fileSize(Diff::File file) const;
   git_delta_t status() const;
   bool isUntracked() const;
   bool isConflicted() const;

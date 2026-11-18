@@ -32,6 +32,12 @@ const QString kStyleSheet = "QToolBar {"
                             "  border: none;"
                             "  border-radius: 4px;"
                             "  padding-right: 12px"
+                            "}"
+                            "QToolButton:enabled:hover:!pressed {"
+                            "  background: palette(mid)"
+                            "}"
+                            "QToolButton:enabled:pressed {"
+                            "  background: palette(dark)"
                             "}";
 template <typename T> struct SettingsEntry {
   QString key;

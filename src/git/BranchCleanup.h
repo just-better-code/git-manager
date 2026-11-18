@@ -10,6 +10,7 @@ struct MissingUpstreamBranch {
   QByteArray fetchMappings, rawUrls, resolvedFetchUrl;
   bool pruned = false;
   bool advertisedMissing = false;
+  bool unmerged = false;
 };
 struct BranchCleanupResult {
   QList<MissingUpstreamBranch> branches;
@@ -20,6 +21,7 @@ class BranchCleanup {
 public:
   static BranchCleanupResult inspect(const QString &workdir, const QString &remote,
       const QStringList &advertised = {}, bool advertisementKnown = false);
-  static BranchCleanupResult remove(const QString &workdir, const MissingUpstreamBranch &branch);
+  static BranchCleanupResult remove(const QString &workdir, const MissingUpstreamBranch &branch,
+      bool deleteUnmerged = false);
 };
 }

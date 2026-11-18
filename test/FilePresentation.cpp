@@ -7,6 +7,7 @@
 #include "ui/RepoView.h"
 #include "ui/TreeView.h"
 #include <QFile>
+#include <QDialog>
 #include <QHeaderView>
 #include <QProcess>
 #include <QSettings>
@@ -103,6 +104,67 @@ private slots:
             ? "file-states-main.png" : "file-states-history.png")));
       }
     }
+  }
+  void documentIndicatorKeepsNativeStaging() {
+    const auto previous = Settings::instance()->value(Setting::Id::ShowChangedFilesAsList, false);
+    Settings::instance()->setValue(Setting::Id::ShowChangedFilesAsList, true);
+    const auto restore = qScopeGuard([&] { Settings::instance()->setValue(Setting::Id::ShowChangedFilesAsList, previous); });
+    Fixture f;
+    auto view = f.open();
+    auto unstaged = view->findChild<TreeView *>("Unstaged");
+    auto staged = view->findChild<TreeView *>("Staged");
+    QVERIFY(unstaged && staged);
+    QTRY_VERIFY(file(unstaged, "modified.txt").isValid());
+    QCOMPARE(file(unstaged, "modified.txt").data(Qt::CheckStateRole).toInt(), int(Qt::Unchecked));
+    QCOMPARE(file(unstaged, "partial.txt").data(Qt::CheckStateRole).toInt(), int(Qt::PartiallyChecked));
+    QCOMPARE(file(staged, "staged.txt").data(Qt::CheckStateRole).toInt(), int(Qt::Checked));
+    auto workingBytes = [&f](const QString &name) {
+      QFile source(QDir(f.root).filePath(name));
+      if (!source.open(QIODevice::ReadOnly)) qFatal("Working file read failed");
+      return source.readAll();
+    };
+    const auto modifiedBytes = workingBytes("modified.txt");
+    const auto partialBytes = workingBytes("partial.txt");
+    const auto target = unstaged->checkRect(file(unstaged, "modified.txt"));
+    QVERIFY(target.isValid() && unstaged->visualRect(file(unstaged, "modified.txt")).contains(target.center()));
+    QTest::mouseClick(unstaged->viewport(), Qt::LeftButton, Qt::NoModifier, target.center());
+    QTRY_COMPARE(git(f.root, {"show", ":modified.txt"}), QByteArray("modified\n"));
+    QTRY_VERIFY(file(staged, "modified.txt").isValid());
+    QCOMPARE(workingBytes("modified.txt"), modifiedBytes);
+    QTest::mouseClick(staged->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      staged->checkRect(file(staged, "modified.txt")).center());
+    QTRY_COMPARE(git(f.root, {"show", ":modified.txt"}), QByteArray("base\n"));
+    QCOMPARE(workingBytes("modified.txt"), modifiedBytes);
+
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QDir().mkpath(shots);
+      view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+      QTest::qWait(50);
+      QVERIFY(f.window->grab().save(QDir(shots).filePath("document-staging-main.png")));
+      view->setWorkspaceLayout(RepoView::HistoryLayout);
+      QTest::qWait(50);
+      QVERIFY(f.window->grab().save(QDir(shots).filePath("document-staging-history.png")));
+      view->setWorkspaceLayout(RepoView::WorkingTreeLayout);
+      QCoreApplication::processEvents();
+    }
+
+    unstaged->clearSelection();
+    staged->clearSelection();
+    view->commit();
+    auto dialog = view->findChild<QDialog *>("WorkspaceCommitDialog");
+    QTRY_VERIFY(dialog && dialog->isVisible());
+    auto files = dialog->findChild<TreeView *>("CommitFiles");
+    QVERIFY(files);
+    QTRY_VERIFY(file(files, "partial.txt").isValid());
+    QCOMPARE(file(files, "partial.txt").data(Qt::CheckStateRole).toInt(), int(Qt::PartiallyChecked));
+    if (!shots.isEmpty()) {
+      QVERIFY(dialog->grab().save(QDir(shots).filePath("document-staging-commit.png")));
+    }
+    QTest::mouseClick(files->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      files->checkRect(file(files, "partial.txt")).center());
+    QTRY_COMPARE(git(f.root, {"show", ":partial.txt"}), QByteArray("partial working\n"));
+    QCOMPARE(workingBytes("partial.txt"), partialBytes);
   }
 };
 TEST_MAIN(TestFilePresentation)

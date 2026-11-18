@@ -20,6 +20,74 @@
 class TestSideBySideDiff : public QObject {
   Q_OBJECT
 private slots:
+  void refreshRetainsSourceViewportAndCursor() {
+    QByteArray before;
+    for (int line = 0; line < 260; ++line)
+      before += "line " + QByteArray::number(line) + QByteArray(180, 'x') + '\n';
+    QByteArray after = before;
+    after.replace("line 10x", "changed 10x");
+    after.replace("line 220x", "changed 220x");
+    auto patch = git::Patch::fromBuffers(before, after, "refresh.txt", "refresh.txt", -1);
+    SideBySideDiff view;
+    view.resize(1100, 420); view.setContextLines(-1);
+    view.setPatch(patch, "index-working:refresh.txt"); view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto oldEditor = view.findChild<DiffEditor *>("DiffOld");
+    auto newEditor = view.findChild<DiffEditor *>("DiffNew");
+    QVERIFY(oldEditor && newEditor);
+    QTextCursor cursor(newEditor->document()->findBlockByNumber(165));
+    cursor.setPosition(cursor.position() + 7);
+    cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 12);
+    newEditor->setTextCursor(cursor);
+    newEditor->verticalScrollBar()->setValue(150);
+    QTRY_COMPARE(newEditor->firstVisibleRow(), 150);
+    QVERIFY(newEditor->horizontalScrollBar()->maximum() > 50);
+    oldEditor->horizontalScrollBar()->setValue(35);
+    newEditor->horizontalScrollBar()->setValue(50);
+    const int oldTop = oldEditor->firstVisibleRow();
+    const int oldHorizontal = oldEditor->horizontalScrollBar()->value();
+    const int position = cursor.position(), anchor = cursor.anchor();
+    view.setPatch(patch, "index-working:refresh.txt");
+    QCoreApplication::processEvents();
+    QCOMPARE(oldEditor->firstVisibleRow(), oldTop);
+    QCOMPARE(newEditor->firstVisibleRow(), 150);
+    QCOMPARE(newEditor->textCursor().position(), position);
+    QCOMPARE(newEditor->textCursor().anchor(), anchor);
+    QCOMPARE(oldEditor->horizontalScrollBar()->value(), oldHorizontal);
+    QCOMPARE(newEditor->horizontalScrollBar()->value(), 50);
+    // A queued update for the old comparison must not restore over navigation
+    // to a different source pair with the same pathname.
+    view.setPatch(patch, "head-index:refresh.txt");
+    QCoreApplication::processEvents();
+    QVERIFY(newEditor->firstVisibleRow() < 30);
+    QVERIFY(!newEditor->textCursor().hasSelection());
+  }
+
+  void refreshRetainsExpandedContext() {
+    QByteArray before;
+    for (int line = 0; line < 180; ++line)
+      before += "line " + QByteArray::number(line) + '\n';
+    auto after = before;
+    after.replace("line 10\n", "changed 10\n");
+    after.replace("line 160\n", "changed 160\n");
+    const auto patch = git::Patch::fromBuffers(before, after, "fold.txt", "fold.txt", -1);
+    SideBySideDiff view;
+    view.resize(1100, 420); view.setContextLines(2);
+    view.setPatch(patch, "fold"); view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto editor = view.findChild<DiffEditor *>("DiffNew"); QVERIFY(editor);
+    // Search expands the actual hidden context without changing source text.
+    view.find("line 90");
+    QVERIFY(editor->toPlainText().contains("line 90"));
+    const int top = editor->firstVisibleRow();
+    const auto selected = editor->textCursor().selectedText();
+    view.setPatch(patch, "fold");
+    QCoreApplication::processEvents();
+    QCOMPARE(editor->firstVisibleRow(), top);
+    QCOMPARE(editor->textCursor().selectedText(), selected);
+    QVERIFY(editor->toPlainText().contains("line 90"));
+  }
+
   void actionCenteredInLongInsertion() {
     QByteArray added;
     for (int i = 0; i < 12; ++i) added += "added " + QByteArray::number(i) + '\n';

@@ -32,6 +32,14 @@ expected=$(cat "$dir/head")
 branch=$(cat "$dir/branch")
 test "$(git rev-parse --verify HEAD)" = "$expected" || exit 1
 test "$(git symbolic-ref -q HEAD)" = "$branch" || exit 1
+if test -f "$dir/upstream-ref"; then
+  upstream=$(cat "$dir/upstream-ref")
+  test "$(git rev-parse --symbolic-full-name '@{upstream}')" = "$upstream" || exit 1
+  test "$(git rev-parse --verify "$upstream")" = "$(cat "$dir/onto")" || exit 1
+  git config --local --null --list > "$dir/config-current"
+  cmp -s "$dir/pull-config" "$dir/config-current" || exit 1
+  rm "$dir/config-current"
+fi
 git diff --quiet --ignore-submodules=none || exit 1
 git diff --cached --quiet --ignore-submodules=none || exit 1
 git ls-files --others -z > "$dir/untracked-current"
@@ -514,6 +522,24 @@ git::InteractiveRebaseResult git::InteractiveRebase::start(const InteractiveReba
   if ((plan.containsMerges && !acceptFlatten) || (plan.published && !acceptPublished)) {
     result.error = QObject::tr("Review and explicitly accept merge flattening and known published history before starting."); return result;
   }
+  if (!snapshot.onto.isEmpty()) {
+    QByteArray target;
+    if (!hexId(snapshot.onto) || !snapshot.upstreamRef.startsWith("refs/remotes/")) {
+      result.error = QObject::tr("The reviewed Pull target is invalid."); return result;
+    }
+    result.error = run(plan.workdir, {"config", "--local", "--null", "--list"}, target);
+    if (!result.ok() || target != snapshot.pullConfig) {
+      result.error = QObject::tr("Repository configuration changed. Fetch and review Pull again."); return result;
+    }
+    result.error = run(plan.workdir, {"rev-parse", "--symbolic-full-name", "@{upstream}"}, target);
+    if (!result.ok() || QString::fromUtf8(target).trimmed() != snapshot.upstreamRef) {
+      result.error = QObject::tr("The Pull upstream changed. Fetch and review again."); return result;
+    }
+    result.error = run(plan.workdir, {"rev-parse", "--verify", snapshot.upstreamRef}, target);
+    if (!result.ok() || QString::fromLatin1(target).trimmed() != snapshot.onto) {
+      result.error = QObject::tr("The Pull target changed. Fetch and review again."); return result;
+    }
+  }
   QHash<QString, QString> original;
   QHash<QString, InteractiveRebaseEntry> sourceEntries;
   for (const auto &entry : plan.entries) { original.insert(entry.id, entry.message); sourceEntries.insert(entry.id, entry); }
@@ -563,7 +589,7 @@ git::InteractiveRebaseResult git::InteractiveRebase::start(const InteractiveReba
   if (seen.size() != original.size()) { result.error = QObject::tr("Keep every original row in the plan; use Drop to remove a commit."); return result; }
   QByteArray ignored;
   QStringList commits; for (const auto &entry : plan.entries) commits << entry.id;
-  result.error = protectUntracked(plan.workdir, {plan.base, plan.head}, commits, &ignored);
+  result.error = protectUntracked(plan.workdir, {plan.base, plan.head, snapshot.onto}, commits, &ignored);
   if (!result.ok()) return result;
   QByteArray flags;
   result.error = protectFlags(plan.workdir, &flags); if (!result.ok()) return result;
@@ -591,6 +617,11 @@ git::InteractiveRebaseResult git::InteractiveRebase::start(const InteractiveReba
   save("sequence-editor", sequenceEditor, true); save("message-editor", messageEditor, true);
   save("todo", todo); save("head", plan.head.toLatin1() + '\n'); save("branch", plan.branch.toUtf8() + '\n');
   save("owner", owner.toLatin1() + '\n');
+  if (!snapshot.onto.isEmpty()) {
+    save("onto", snapshot.onto.toLatin1() + '\n');
+    save("upstream-ref", snapshot.upstreamRef.toUtf8() + '\n');
+    save("pull-config", snapshot.pullConfig);
+  }
   save("untracked", ignored); save("flags", flags);
   for (auto it = messages.begin(); it != messages.end(); ++it) save("message-" + it.key(), it.value());
   manifest["files"] = hashes;
@@ -598,6 +629,7 @@ git::InteractiveRebaseResult git::InteractiveRebase::start(const InteractiveReba
   if (!result.ok()) return result;
   QStringList args{"-c", "rebase.updateRefs=false", "-c", "rebase.autoStash=false", "-c", "rebase.autoSquash=false",
       "rebase", "--interactive", "--no-autosquash", "--no-autostash", "--force-rebase"};
+  if (!snapshot.onto.isEmpty()) args << "--onto" << snapshot.onto;
   if (plan.root) args << "--root"; else args << plan.base;
   QByteArray out; int code = -1;
   result.error = run(plan.workdir, args, out, &code, dir);

@@ -62,6 +62,13 @@ const QString kStyleSheet = "QToolButton {"
                             "  border-radius: 4px;"
                             "  padding: 0px 4px 0px 4px"
                             "}"
+                            "QToolButton:enabled:hover:!pressed {"
+                            "  background: palette(mid)"
+                            "}"
+                            "QToolButton:enabled:pressed,"
+                            "QToolButton:enabled:checked:pressed {"
+                            "  background: palette(dark)"
+                            "}"
                             "QToolButton#first {"
                             "  border-top-right-radius: 0px;"
                             "  border-bottom-right-radius: 0px"
@@ -78,6 +85,12 @@ const QString kStyleSheet = "QToolButton {"
                             "QToolButton::menu-button {"
                             "  border: none;"
                             "  width: 10px"
+                            "}"
+                            "QToolButton::menu-button:enabled:hover:!pressed {"
+                            "  background: palette(mid)"
+                            "}"
+                            "QToolButton::menu-button:enabled:pressed {"
+                            "  background: palette(dark)"
                             "}";
 
 void drawPopupChevron(qreal width, qreal height, QPainter &painter,
@@ -825,6 +838,14 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
   mFlowAction->setMenu(mFlowMenu);
   connect(mFlowAction, &QAction::triggered, this, &ToolBar::openFlowPrimary);
   connect(mFlowMenu, &QMenu::aboutToShow, this, &ToolBar::requestFlowContext);
+  connect(mFlowMenu, &QMenu::aboutToHide, this, [this] {
+    // A selected action is triggered after aboutToHide. Keep it alive until
+    // that event has finished, then rebuild from the latest asynchronous read.
+    QTimer::singleShot(0, this, [this] {
+      if (mFlowMenuRebuildPending && !mFlowMenu->isVisible())
+        applyFlowContext(mFlowContext);
+    });
+  });
   mFlowTimer = new QTimer(this);
   mFlowTimer->setSingleShot(true);
   mFlowTimer->setInterval(40);
@@ -1347,6 +1368,13 @@ void ToolBar::applyFlowContext(const git::GitFlowContext &context) {
   mFlowAction->setIcon(Icons::flow(action));
   mFlowAction->setProperty("flowPrimaryAction", action);
   mFlowAction->setEnabled(currentView() && !currentView()->repo().isBare());
+  // aboutToShow starts a context read. Replacing its actions while the menu is
+  // open can delete the hovered/pressed action before mouseRelease triggers it.
+  if (mFlowMenu->isVisible()) {
+    mFlowMenuRebuildPending = true;
+    return;
+  }
+  mFlowMenuRebuildPending = false;
   mFlowMenu->clear();
   QPointer<RepoView> owner = currentView();
   auto operation = [this, owner](const QString &label, const QString &topic,

@@ -67,6 +67,73 @@ class TestWorkspacePanels : public QObject {
     QTest::newRow("History") << int(RepoView::HistoryLayout);
   }
 private slots:
+  void commitAndStatusRefreshKeepLiveGeometry_data() { perspectives(); }
+  void commitAndStatusRefreshKeepLiveGeometry() {
+    QFETCH(int, perspective);
+    QTemporaryDir directory; auto repository = prepare(directory.path());
+    QPointer<MainWindow> window = new MainWindow(repository);
+    window->resize(1500, 960); window->show();
+    const auto cleanup = qScopeGuard([&] { if (window) delete window; });
+    auto repo = window->currentView();
+    QTRY_VERIFY_WITH_TIMEOUT(!repo->isLoading(), 15000);
+    repo->setWorkspaceLayout(RepoView::WorkspaceLayout(perspective));
+    window->resetPerspective();
+    auto outer = qobject_cast<QSplitter *>(window->centralWidget());
+    auto navigation = window->findChild<QSplitter *>("RepositoryNavigation");
+    auto details = repo->findChild<QSplitter *>("WorkspaceDetailsSplitter");
+    auto files = repo->panelWidget(RepoView::FilesPanel);
+    auto fileSplitter = files ? files->findChild<QSplitter *>(QString(), Qt::FindDirectChildrenOnly) : nullptr;
+    QVERIFY(outer && navigation && details && fileSplitter);
+    outer->setSizes({290, 1200});
+    navigation->setSizes({350, 570});
+    repo->setSizes(perspective == RepoView::WorkingTreeLayout
+        ? QList<int>{250, 360, 250, 0} : QList<int>{480, 350, 0});
+    if (perspective == RepoView::HistoryLayout) details->setSizes({740, 450});
+    QCoreApplication::processEvents();
+    const auto windowSize = window->size();
+    const auto outerSizes = outer->sizes(), navigationSizes = navigation->sizes();
+    const auto rootSizes = repo->sizes(), detailSizes = details->sizes();
+    const auto fileSizes = fileSplitter->sizes();
+    QVERIFY(rootSizes.first() > 0);
+    QVERIFY(rootSizes.last() == 0);
+    const auto head = git(directory.path(), {"rev-parse", "HEAD"});
+
+    QSignalSpy status(repo, &RepoView::statusChanged);
+    QVERIFY(repo->commit(QStringLiteral("Panel geometry")));
+    QTRY_VERIFY_WITH_TIMEOUT(!status.isEmpty(), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!repo->isLoading(), 15000);
+    QVERIFY(git(directory.path(), {"rev-parse", "HEAD"}) != head);
+    QCoreApplication::processEvents();
+    QCOMPARE(window->size(), windowSize);
+    QCOMPARE(outer->sizes(), outerSizes);
+    QCOMPARE(navigation->sizes(), navigationSizes);
+    QCOMPARE(repo->sizes(), rootSizes);
+    QCOMPARE(details->sizes(), detailSizes);
+    QCOMPARE(fileSplitter->sizes(), fileSizes);
+
+    auto errorLog = repo->addLogEntry("Fixture operation", "Geometry error");
+    errorLog->setErrorDialogHandled();
+    errorLog->addEntry(LogEntry::Error, "Fixture failure");
+    QCoreApplication::processEvents();
+    QCOMPARE(window->size(), windowSize);
+    QCOMPARE(outer->sizes(), outerSizes);
+    QCOMPARE(navigation->sizes(), navigationSizes);
+    QCOMPARE(repo->sizes(), rootSizes);
+    QCOMPARE(details->sizes(), detailSizes);
+    QCOMPARE(fileSplitter->sizes(), fileSizes);
+
+    status.clear();
+    repo->refresh();
+    QTRY_VERIFY_WITH_TIMEOUT(!status.isEmpty(), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!repo->isLoading(), 15000);
+    QCoreApplication::processEvents();
+    QCOMPARE(window->size(), windowSize);
+    QCOMPARE(outer->sizes(), outerSizes);
+    QCOMPARE(navigation->sizes(), navigationSizes);
+    QCOMPARE(repo->sizes(), rootSizes);
+    QCOMPARE(details->sizes(), detailSizes);
+    QCOMPARE(fileSplitter->sizes(), fileSizes);
+  }
   void hideAndFocusRestore_data() { perspectives(); }
   void hideAndFocusRestore() {
     QFETCH(int, perspective);

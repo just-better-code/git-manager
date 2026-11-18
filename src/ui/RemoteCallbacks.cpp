@@ -206,6 +206,18 @@ void RemoteCallbacks::delta(int total, int current) {
 
 bool RemoteCallbacks::negotiation(
     const QList<git::Remote::PushUpdate> &updates) {
+  if (mCanceled)
+    return false;
+  if (!mLeaseDestination.isEmpty()) {
+    if (updates.size() != 1 ||
+        QString::fromUtf8(updates.first().dstName) != mLeaseDestination ||
+        updates.first().srcId != mLeaseExpected ||
+        updates.first().dstId != mLeaseSource) {
+      mLeaseRejected = true;
+      git_error_set_str(GIT_ERROR_NET, "The remote destination changed since review. Fetch and review it again before retrying.");
+      return false;
+    }
+  }
   if (!mRepo.isValid())
     return true;
 
@@ -244,11 +256,13 @@ bool RemoteCallbacks::negotiation(
   // Write updates.
   QTextStream out(&process);
   for (const git::Remote::PushUpdate &update : updates)
-    out << update.dstName << " " << update.dstId.toString() << " "
-        << update.srcName << " " << update.srcId.toString() << Qt::endl;
+    out << update.srcName << " " << update.dstId.toString() << " "
+        << update.dstName << " " << update.srcId.toString() << Qt::endl;
   process.closeWriteChannel();
 
   if (loop.exec()) {
+    if (mCanceled)
+      return false;
     QString error = process.readAllStandardError();
     if (error.isEmpty())
       error = process.errorString();
@@ -260,6 +274,13 @@ bool RemoteCallbacks::negotiation(
   }
 
   return true;
+}
+
+void RemoteCallbacks::setPushLease(const QString &destination, const git::Id &expected,
+                                   const git::Id &source) {
+  mLeaseDestination = destination;
+  mLeaseExpected = expected;
+  mLeaseSource = source;
 }
 
 QString RemoteCallbacks::keyFilePath() const {

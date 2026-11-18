@@ -324,19 +324,23 @@ Diff Repository::status(const Index &index, Diff::Callbacks *callbacks,
       tree = commit.tree();
   }
 
-  Diff diff = diffTreeToIndex(tree, index, ignoreWhitespace);
-  Diff workdir = diffIndexToWorkdir(index, callbacks, ignoreWhitespace);
+  // Merge path-preserving deltas first: libgit2 merges by old_file.path and
+  // cannot combine a detected HEAD→Index rename with edits at its new path.
+  Diff diff = diffTreeToIndex(tree, index, ignoreWhitespace, {}, false);
+  Diff workdir = diffIndexToWorkdir(index, callbacks, ignoreWhitespace, {}, false);
   if (!diff.isValid() || !workdir.isValid())
     return Diff();
 
   diff.merge(workdir);
+  diff.findSimilar(true);
   diff.setIndex(index);
 
   return diff.count() ? diff : Diff();
 }
 
 Diff Repository::diffTreeToIndex(const Tree &tree, const Index &index,
-                                 bool ignoreWhitespace, const QStringList &paths) const {
+                                 bool ignoreWhitespace, const QStringList &paths,
+                                 bool detectRenames) const {
   git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
   opts.flags |= GIT_DIFF_INCLUDE_TYPECHANGE;
 
@@ -356,12 +360,15 @@ Diff Repository::diffTreeToIndex(const Tree &tree, const Index &index,
 
   git_diff *diff = nullptr;
   git_diff_tree_to_index(&diff, d->repo, tree, index, &opts);
-  return Diff(diff);
+  Diff result(diff);
+  if (detectRenames) result.findSimilar();
+  return result;
 }
 
 Diff Repository::diffIndexToWorkdir(const Index &index,
                                     Diff::Callbacks *callbacks,
-                                    bool ignoreWhitespace, const QStringList &paths) const {
+                                    bool ignoreWhitespace, const QStringList &paths,
+                                    bool detectRenames) const {
   git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
   opts.flags |= GIT_DIFF_INCLUDE_TYPECHANGE;
 #ifndef USE_SYSTEM_LIBGIT2
@@ -397,7 +404,9 @@ Diff Repository::diffIndexToWorkdir(const Index &index,
 
   git_diff *diff = nullptr;
   git_diff_index_to_workdir(&diff, d->repo, index, &opts);
-  return Diff(diff);
+  Diff result(diff);
+  if (detectRenames) result.findSimilar(true);
+  return result;
 }
 
 Reference Repository::head() const {

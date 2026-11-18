@@ -156,7 +156,23 @@ void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
   QStringList changedFiles;
   Repository repo(git_index_owner(d->index));
   RepositoryNotifier *notifier = repo.notifier();
-  for (const QString &file : files) {
+  // A rename is one selection, but updating the index requires both entries.
+  // Resolve this before the first write, including already staged renames whose
+  // destination has acquired further working changes.
+  QStringList selected = files;
+  const auto status = repo.status(*this);
+  const auto stagedChanges = repo.stagedDiff(*this);
+  for (const auto &diff : {status, stagedChanges}) {
+    if (!diff.isValid()) continue;
+    for (int i = 0; i < diff.count(); ++i) {
+      if (diff.status(i) != GIT_DELTA_RENAMED) continue;
+      const auto paths = diff.paths(i);
+      if (selected.contains(paths.first()) || selected.contains(paths.last()))
+        selected.append(paths);
+    }
+  }
+  selected.removeDuplicates();
+  for (const QString &file : selected) {
     QByteArray path = file.toUtf8();
     const auto oldEntry = entry(file);
     const uint16_t oldValid = oldEntry ? oldEntry->flags & GIT_INDEX_ENTRY_VALID : 0;

@@ -109,15 +109,15 @@ public:
 
   // status/diff
   Diff stagedDiff(const Index &index) const;
-  Diff status(const Index &index, Diff::Callbacks *callbacks,
+  Diff status(const Index &index, Diff::Callbacks *callbacks = nullptr,
               bool ignoreWhitespace = false) const;
   Diff diffTreeToIndex(const Tree &tree, const Index &index = Index(),
                        bool ignoreWhitespace = false,
-                       const QStringList &paths = QStringList()) const;
+                       const QStringList &paths = QStringList(), bool detectRenames = true) const;
   Diff diffIndexToWorkdir(const Index &index = Index(),
                           Diff::Callbacks *callbacks = nullptr,
                           bool ignoreWhitespace = false,
-                          const QStringList &paths = QStringList()) const;
+                          const QStringList &paths = QStringList(), bool detectRenames = true) const;
 
   // refs
   QList<Reference> refs() const;

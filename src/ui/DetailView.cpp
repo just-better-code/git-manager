@@ -473,7 +473,7 @@ DetailView::DetailView(const git::Repository &repo, QWidget *parent)
   titleFont.setPointSize(titleFont.pointSize() + 3);
   title->setFont(titleFont);
   dialogLayout->addWidget(title);
-  auto hint = new QLabel(tr("Select staged content below and provide a commit message. Checkboxes update the index."), mCommitDialog);
+  auto hint = new QLabel(tr("Select staged content below and provide a commit message. Click a file's status icon to stage or unstage it."), mCommitDialog);
   hint->setWordWrap(true);
   dialogLayout->addWidget(hint);
   mCommitFiles = new DiffTreeModel(repo, mCommitDialog);

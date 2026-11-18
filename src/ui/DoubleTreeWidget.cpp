@@ -22,6 +22,7 @@
 #include "TreeProxy.h"
 #include "TreeView.h"
 #include "SideBySideDiff.h"
+#include "DiffWindow.h"
 #include "Debug.h"
 #include "conf/Settings.h"
 #include "DiffView/DiffView.h"
@@ -516,17 +517,56 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
 
   for (auto tree : {stagedFiles, unstagedFiles}) {
     connect(tree, &QTreeView::doubleClicked, this, [this, tree, repo](const QModelIndex &index) {
-      if (!mDiffTreeModel->isWorkingTree()) return;
       auto proxy = static_cast<TreeProxy *>(tree->model());
       auto source = proxy->mapToSource(index.siblingAtColumn(0));
       auto node = static_cast<Node *>(source.internalPointer());
-      if (!node || node->patchIndex() < 0 || !mDiff.patch(node->patchIndex()).isConflicted()) return;
-      auto dialog = new ConflictSolverDialog(repo, node->path(true), window());
-      dialog->setAttribute(Qt::WA_DeleteOnClose);
-      connect(dialog, &ConflictSolverDialog::resolved, this, [this] {
-        if (auto view = RepoView::parentView(this)) view->refresh();
-      });
-      dialog->open();
+      if (!node || node->hasChildren() || node->patchIndex() < 0 || !mDiff.isValid()) return;
+      auto patch = mDiff.patch(node->patchIndex());
+      auto owner = RepoView::parentView(this);
+      if (mDiff.isStatusDiff() && patch.isConflicted()) {
+        auto dialog = new ConflictSolverDialog(repo, node->path(true), window());
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(dialog, &ConflictSolverDialog::resolved, this, [this] {
+          if (auto view = RepoView::parentView(this)) view->refresh();
+        });
+        dialog->open();
+        return;
+      }
+      const auto path = source.data(Qt::EditRole).toString();
+      const bool staged = tree == stagedFiles;
+      const bool status = mDiff.isStatusDiff();
+      auto baselinePath = patch.name(git::Diff::OldFile);
+      if (status) {
+        auto paths = mDiff.paths(node->patchIndex());
+        const auto head = repo.head().isValid() ? repo.head().target() : git::Commit();
+        // Working bytes can diverge far enough that the combined status no
+        // longer pairs a staged rename. Resolve HEAD's source from the actual
+        // HEAD-to-Index comparison before narrowing the working comparison.
+        const auto stagedComparison = repo.diffTreeToIndex(
+            head.isValid() ? head.tree() : git::Tree(), git::Index(), false);
+        const int stagedIndex = stagedComparison.isValid() ? stagedComparison.indexOf(path) : -1;
+        if (stagedIndex >= 0 && stagedComparison.status(stagedIndex) == GIT_DELTA_RENAMED) {
+          baselinePath = stagedComparison.name(stagedIndex, git::Diff::OldFile);
+          paths.append(stagedComparison.paths(stagedIndex));
+          paths.removeDuplicates();
+        }
+        const auto comparison = staged
+            ? stagedComparison
+            : repo.diffIndexToWorkdir(git::Index(), nullptr, false, paths);
+        const int selected = comparison.isValid() ? comparison.indexOf(path) : -1;
+        if (selected >= 0) patch = comparison.patch(selected);
+      }
+      const QString revisions = status ? QString() : mDiff.id(node->patchIndex(), git::Diff::OldFile).toString() + ':' + mDiff.id(node->patchIndex(), git::Diff::NewFile).toString();
+      const QString key = QString::number(status) + ':' + QString::number(staged) + ':' + path + ':' + revisions;
+      for (auto existing : owner->findChildren<DiffWindow *>()) {
+        if (existing->property("comparisonKey").toString() != key) continue;
+        existing->showMaximized(); existing->raise(); existing->activateWindow(); return;
+      }
+      auto dialog = new DiffWindow(repo, path, baselinePath, patch, status, staged, owner);
+      dialog->setProperty("comparisonKey", key);
+      owner->trackDiffWindow(dialog);
+      connect(dialog, &DiffWindow::fileSaved, owner, [owner] { owner->refresh(); });
+      dialog->showMaximized();
     });
   }
 
@@ -652,17 +692,19 @@ QList<QModelIndex> DoubleTreeWidget::selectedIndices() const {
 QString DoubleTreeWidget::selectedFile() const {
   QModelIndexList indexes = stagedFiles->selectionModel()->selectedIndexes();
   if (!indexes.isEmpty()) {
-    return indexes.first().data(Qt::DisplayRole).toString();
+    return indexes.first().data(Qt::EditRole).toString();
   }
 
   indexes = unstagedFiles->selectionModel()->selectedIndexes();
   if (!indexes.isEmpty()) {
-    return indexes.first().data(Qt::DisplayRole).toString();
+    return indexes.first().data(Qt::EditRole).toString();
   }
   return "";
 }
 
 void DoubleTreeWidget::setLoading() {
+  if (!mLoadingDiff) storeSelection();
+  mLoadingDiff = true;
   cancelForcedComparison();
   resetBlockTransfer();
   ++mInventoryGeneration;
@@ -671,8 +713,12 @@ void DoubleTreeWidget::setLoading() {
   // Clear the file list's rows, the diff view, and the blame editor, then
   // let the file list and the diff view paint their own spinner over the
   // now-empty content while we wait.
+  // Keep the read-only source surface until its replacement arrives. Clearing
+  // it here loses cursor/fold/source anchors on every background status refresh.
+  // All write controls and their snapshots were invalidated above.
+  mIgnoreSelectionChange = true;
   mDiffTreeModel->setDiff(git::Diff());
-  mSideBySide->setPatch(git::Patch());
+  mIgnoreSelectionChange = false;
 
   mEditor->clear();
   mDiffView->setDiff(git::Diff());
@@ -707,7 +753,8 @@ void DoubleTreeWidget::setDiff(const git::Diff &diff, const QString &file,
   mComparisonMode->setVisible(diff.isValid() && diff.isStatusDiff());
 
   // Remember selection.
-  storeSelection();
+  if (!mLoadingDiff) storeSelection();
+  mLoadingDiff = false;
 
   // Reset model.
   // because of this, the content in the view is shown.
@@ -1162,15 +1209,17 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
     auto repo = RepoView::parentView(this)->repo();
     bool staged = indexes.first().data(Qt::CheckStateRole).toInt() == Qt::Checked;
     auto head = repo.head().isValid() ? repo.head().target() : git::Commit();
+    const int selectedPatch = mDiff.indexOf(name);
+    const auto comparisonPaths = selectedPatch >= 0 ? mDiff.paths(selectedPatch) : QStringList{name};
     int mode = mComparison;
     if (mode == 0) mode = staged ? 2 : 1;
     workingComparison = mode == 1;
     indexComparison = mode == 2;
     if (mode == 2)
       comparison = repo.diffTreeToIndex(head.isValid() ? head.tree() : git::Tree(),
-                                        git::Index(), false, {name});
+                                        git::Index(), false, comparisonPaths);
     else if (mode == 1)
-      comparison = repo.diffIndexToWorkdir(git::Index(), nullptr, false, {name});
+      comparison = repo.diffIndexToWorkdir(git::Index(), nullptr, false, comparisonPaths);
   }
   int patchIndex = comparison.isValid() ? comparison.indexOf(name) : -1;
   auto patch = mRequestedView != Blame && patchIndex >= 0 ? comparison.patch(patchIndex) : git::Patch();
@@ -1237,7 +1286,14 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
     const bool allowWrites = RepoView::parentView(this)->workspaceLayout() == RepoView::WorkingTreeLayout;
     mSideBySide->setHighlightWords(mHighlightWords->isChecked());
     mSideBySide->setContextLines(mContextLines);
-    mSideBySide->setPatch(patch);
+    QStringList identity{selectedRepo.workdir().path(), name,
+        workingComparison ? QStringLiteral("index-working") : indexComparison
+        ? QStringLiteral("head-index") : (mDiff.isValid() && mDiff.isStatusDiff())
+        ? QStringLiteral("head-working") : QStringLiteral("history")};
+    if (mDiff.isValid() && !mDiff.isStatusDiff())
+      for (const auto &revision : RepoView::parentView(this)->commits())
+        identity << revision.id().toString();
+    mSideBySide->setPatch(patch, patch.isValid() ? identity.join(QChar::Null) : QString());
     if (allowWrites && (workingComparison || indexComparison) && patch.isValid() &&
         !patch.isBinary() && !patch.isConflicted() && mSideBySide->changeCount() > 0)
       prepareBlockTransfer(patch, workingComparison);
