@@ -160,7 +160,9 @@ Diff Commit::diff(const git::Commit &commit, int contextLines,
 
   git_diff *diff = nullptr;
   git_diff_tree_to_tree(&diff, repo, old, tree(), &opts);
-  return Diff(diff);
+  Diff result(diff);
+  result.findSimilar();
+  return result;
 }
 
 Tree Commit::tree() const {

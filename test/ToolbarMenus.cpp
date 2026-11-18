@@ -10,6 +10,7 @@
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QFile>
+#include <QImage>
 #include <QListWidget>
 #include <QMenu>
 #include <QPointer>
@@ -22,6 +23,14 @@
 
 class TestToolbarMenus : public QObject {
   Q_OBJECT
+  static int changedPixels(const QImage &before, const QImage &after) {
+    if (before.size() != after.size()) return 0;
+    int changed = 0;
+    for (int y = 0; y < before.height(); ++y)
+      for (int x = 0; x < before.width(); ++x)
+        changed += before.pixel(x, y) != after.pixel(x, y);
+    return changed;
+  }
   static QByteArray git(const QString &root, const QStringList &args) {
     QProcess process; process.start("git", QStringList{"-C", root} + args); process.closeWriteChannel();
     if (!process.waitForFinished(30000) || process.exitCode()) qFatal("Toolbar fixture Git failed: %s", process.readAllStandardError().constData());
@@ -61,6 +70,48 @@ private slots:
     if (qEnvironmentVariableIsEmpty("GIT_MANAGER_GIT_FLOW")) {
       const auto engine = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../../tools/git-flow");
       if (QFileInfo(engine).isExecutable()) qputenv("GIT_MANAGER_GIT_FLOW", engine.toUtf8());
+    }
+  }
+  void pressedFeedbackInBothToolbarModes() {
+    Preferences preferences;
+    Test::ScratchRepository repository;
+    repository->appConfig().setValue("autofetch.enable", false);
+    QPointer<MainWindow> window = new MainWindow(repository);
+    const auto cleanup = qScopeGuard([&] { if (window) delete window; });
+    window->resize(1000, 700);
+    window->show();
+    auto toolbar = window->toolBar();
+    for (bool textBelowIcons : {false, true}) {
+      toolbar->applyCommands({"perspective"}, textBelowIcons);
+      auto action = command(toolbar, "perspective"); QVERIFY(action);
+      auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action));
+      QVERIFY(button && button->isEnabled());
+      const QImage idle = button->grab().toImage();
+      button->setDown(true);
+      const QImage pressed = button->grab().toImage();
+      button->setDown(false);
+      QVERIFY2(changedPixels(idle, pressed) > idle.width() * idle.height() / 4,
+               "Toolbar press must change the button surface visibly");
+      const QString screenshots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+      if (!screenshots.isEmpty()) {
+        QVERIFY(QDir().mkpath(screenshots));
+        const QString mode = textBelowIcons ? "text" : "compact";
+        QVERIFY(idle.save(QDir(screenshots).filePath("toolbar-" + mode + "-idle.png")));
+        QVERIFY(pressed.save(QDir(screenshots).filePath("toolbar-" + mode + "-pressed.png")));
+      }
+
+      button->setCheckable(true);
+      button->setChecked(true);
+      const QImage checked = button->grab().toImage();
+      button->setDown(true);
+      const QImage checkedPressed = button->grab().toImage();
+      button->setDown(false);
+      QVERIFY2(changedPixels(checked, checkedPressed) > checked.width() * checked.height() / 4,
+               "A checked toolbar button must still show a distinct press");
+      if (!screenshots.isEmpty()) {
+        const QString mode = textBelowIcons ? "text" : "compact";
+        QVERIFY(checkedPressed.save(QDir(screenshots).filePath("toolbar-" + mode + "-checked-pressed.png")));
+      }
     }
   }
   void rightClickOpensExistingDropdownWithIcons() {

@@ -55,6 +55,10 @@ void DiffTreeModel::createDiffTree() {
     QString path = mDiff.name(patchNum);
     auto pathParts = path.split("/");
     mRoot->addChild(pathParts, patchNum, 0, mListView);
+    if (mDiff.status(patchNum) == GIT_DELTA_RENAMED) {
+      const auto item = index(path);
+      if (item.isValid()) node(item)->setPreviousPath(mDiff.name(patchNum, git::Diff::OldFile));
+    }
   }
 }
 
@@ -273,6 +277,8 @@ QVariant DiffTreeModel::data(const QModelIndex &index, int role) const {
 
     case Qt::ToolTipRole: {
       QString text = node->path();
+      if (node->patchIndex() >= 0 && mDiff.status(node->patchIndex()) == GIT_DELTA_RENAMED)
+        text = mDiff.name(node->patchIndex(), git::Diff::OldFile) + QStringLiteral(" → ") + mDiff.name(node->patchIndex());
       const auto state = fileStateText(index);
       if (!state.isEmpty()) text += '\n' + state;
       if (data(index, AssumeUnchangedRole).toBool()) text += tr("\nAssume unchanged");
@@ -472,6 +478,9 @@ Node *DiffTreeModel::node(const QModelIndex &index) const {
 
 QVariant DiffTreeModel::getDisplayRole(const QModelIndex &index) const {
   Node *node = this->node(index);
+  if (index.column() == 0 && node->patchIndex() >= 0 &&
+      mDiff.status(node->patchIndex()) == GIT_DELTA_RENAMED)
+    return mDiff.name(node->patchIndex(), git::Diff::OldFile) + QStringLiteral(" → ") + mDiff.name(node->patchIndex());
   if (asList() && mMultiColumn) {
     QFileInfo fileInfo(node->path(true));
     switch (index.column()) {
@@ -537,6 +546,10 @@ void Node::addChild(const QStringList &pathPart, int patchIndex,
 git::Index::StagedState
 Node::stageState(const git::Index &idx, ParentStageState searchingState) const {
   git::Index::StagedState childState = mPatchIndex >= 0 ? idx.isStaged(path(true)) : git::Index::Disabled;
+  if (!mPreviousPath.isEmpty()) {
+    const auto previous = idx.isStaged(mPreviousPath);
+    if (previous != childState) childState = git::Index::PartiallyStaged;
+  }
   for (auto child : mChildren) {
     if (child->fileCount() == 0) continue;
 

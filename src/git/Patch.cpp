@@ -113,6 +113,12 @@ Patch::Patch(git_patch *patch) : d(patch, git_patch_free) {
 
 Repository Patch::repo() const { return git_patch_owner(d.data()); }
 
+qint64 Patch::fileSize(Diff::File file) const {
+  if (!isValid()) return 0;
+  const auto delta = git_patch_get_delta(d.data());
+  return file == Diff::OldFile ? delta->old_file.size : delta->new_file.size;
+}
+
 QString Patch::name(Diff::File file) const {
   const git_diff_delta *delta = git_patch_get_delta(d.data());
   return (file == Diff::NewFile) ? delta->new_file.path : delta->old_file.path;

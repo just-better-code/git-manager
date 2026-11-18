@@ -591,6 +591,18 @@ bool GitFlow::run(const QStringList &arguments, const QString &initialRemote) {
   env.insert("GIT_TERMINAL_PROMPT", "0");
   env.insert("GIT_EDITOR", "true");
   env.insert("GIT_MERGE_AUTOEDIT", "no");
+  // Starting a local topic must not inherit the parent's tracking settings.
+  // Explicit Track remains an engine operation with its own upstream choice.
+  if (effective.size() >= 2 && effective[1] == "start") {
+    bool valid = false;
+    const int count = env.value("GIT_CONFIG_COUNT", "0").toInt(&valid);
+    if (!valid || count < 0 || count > 1000) { mLock.reset(); return false; }
+    env.insert(QString("GIT_CONFIG_KEY_%1").arg(count), "branch.autoSetupMerge");
+    env.insert(QString("GIT_CONFIG_VALUE_%1").arg(count), "false");
+    env.insert(QString("GIT_CONFIG_KEY_%1").arg(count + 1), "branch.autoSetupRebase");
+    env.insert(QString("GIT_CONFIG_VALUE_%1").arg(count + 1), "never");
+    env.insert("GIT_CONFIG_COUNT", QString::number(count + 2));
+  }
   if (mEngineArguments.contains("--git-manager-update-merge")) {
     bool valid = false;
     int count = env.value("GIT_CONFIG_COUNT", "0").toInt(&valid);

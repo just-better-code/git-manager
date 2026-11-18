@@ -11,6 +11,9 @@ struct InteractiveRebaseEntry {
 };
 struct InteractiveRebasePlan {
   QString workdir, gitdir, branch, head, oldest, base;
+  // Optional reviewed Pull target; ordinary interactive plans leave these empty.
+  QString onto, upstreamRef;
+  QByteArray pullConfig;
   QList<InteractiveRebaseEntry> entries;
   bool root = false, containsMerges = false, published = false;
 };

@@ -40,6 +40,7 @@ private:
   ReferenceList *mUpstream;
   ReferenceList *mRefs;
   QCheckBox *mCheckout;
+  QCheckBox *mTrack;
 };
 
 #endif

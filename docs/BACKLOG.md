@@ -1,5 +1,119 @@
 # Вхідні репорти
 
+## B097–B102 — Worktree Delete, viewport diff, tracking/Push, закриття помилок і Pull після rebase
+
+- Нові репорти користувача 2026-11-17; реалізацію розпочато окремими виконавцями, збірка централізована після freeze.
+- B097: Delete Branch перевіряє зайнятість worktree, показує шлях і пропонує явне видалення linked worktree та гілки; dirty removal — лише з окремим force-підтвердженням.
+- B098: поява сторонніх changed files не скидає позицію поточного diff.
+- B099/B102: нова гілка не успадковує базовий upstream; перший Push публікує однойменну гілку з tracking після успіху. Для вже налаштованої різнойменної цілі — явний вибір.
+- B100: видиме Close, Escape та хрестик у діалогах помилок, включно з Fetch/Push та modal parenting.
+- B101: Pull розпізнає patch-equivalent історію після серверного rebase й пропонує явну синхронізацію без merge зі збереженням унікальних комітів і recovery.
+- Цільовий пакет — 0.9.17. Особисте схвалення після доставки очікується.
+- Доставлено `build/packages/git-manager_0.9.17_amd64.deb`, SHA-256 `5ca8ac300225fe7f3cca3a7862905ff4664e00b82715f4714e82a7e61ca40c3c`. Package verifier пройшов launcher/runtime/engine/startup та APT upgrade simulation 0.9.16 → 0.9.17. Код зафіксовано в `feeca65f`.
+- Цільові GitFlow, SideBySideDiff, InteractiveRebase, BranchTracking, LogErrorDialogs пройшли; після інтеграційних виправлень RemoteActions, PushWorkflow та PullRebase також пройшли без failures. Workspace viewport Main/History — 4 pass, без skips; screenshots `build/verification/b097/refresh-viewport-{main,history}.png` переглянуті. Виявлені стартовий invalid-diff crash та regression звичайного divergent Pull виправлено до пакування; Push fixtures усунули autofetch race і припущення про server hooks у local transport.
+- Межі: rewritten-history пропозиція консервативна для лінійних unambiguous patches; merge/shallow/repeated patches потребують явної інтеграції. Синхронізація не викликає завершальний auto-Push у Sync. Locked/main/current/pending worktree не видаляються; force в іншому linked worktree потребує окремого підтвердження втрати файлів.
+- GitHub Actions для `feeca65f`: [44112121220](https://github.com/just-better-code/git-manager/actions/runs/44112121220) — success. Особиста перевірка користувачем залишається відкритою.
+
+## B096 — Центральна смуга повнорозмірного diff як у головному вікні
+
+- Уточнення користувача 2026-11-13: роздільник у новому diff-вікні має бути таким самим, як у diff головного вікна, а не звичайним поділом двох редакторів.
+- Виконавець запускається одразу: спільна центральна смуга зі зв'язками між блоками, однакова геометрія/палітра, оновлення під час редагування й прокрутки; збереження Working/Undo та нерухомого центру. Центральна збірка й пакет після freeze.
+- Доставлено `build/packages/git-manager_0.9.16_amd64.deb`, SHA-256 `4a5e34ca7d1b5f32c8241e1083896fe8928b4bd631f259e91e3be3adc098ee48`. Main і DiffWindow використовують спільний DiffConnections painter: fixed 44 px, curved yellow replacement / green addition / red deletion, рівні половини та ArrowCursor. Native координати переводяться через спільного ancestor; scroll/resize/show/Undo синхронізовані. Marker updates не запускають новий text diff: Scintilla NotifyChange також спрацьовує на ChangeMarker, тому вони guarded через mApplying. Workspace **6 pass**, SideBySideDiff пройшов без skips: actual double-click Main/History, pixel correspondence/EOF/scroll/resize/Undo, нерухомий центр, exact bytes і B095 Save/close/stale. Скориговані screenshots `build/verification/b096/b096-diff-window-{main,history}.png` переглянуті. Package verifier пройшов launcher/engine/runtime/startup/APT simulation. CI доповнений новим UI slot; останній опублікований run `42060390691` успішний, ці зміни перевірені локально. Особисте схвалення очікується.
+
+## B095 — Повнорозмірний diff із редагуванням за подвійним кліком
+
+- Уточнення користувача 2026-11-13: редагування потрібне в окремому повнорозмірному diff файла, що відкривається подвійним кліком у списку змін. Inline-реалізація B093 не відповідає потрібному сценарію.
+- Виконавець запускається одразу: actual double-click у Main/History → розгорнуте вікно порівняння → редагування Working / Save, захист зовнішніх змін і закриття незбереженої чернетки. Збірка та доставка пакета централізовані після freeze.
+- Доставлено `build/packages/git-manager_0.9.15_amd64.deb`, SHA-256 `6e352f5d0249e925ccb33ddc42a2a87a4d78667d48fdcafa310a67731689eb78`. Double-click відкриває окреме maximized DiffWindow, Working одразу editable, Save/Ctrl+S, Reload, live line highlights/Undo/навігація/linked scrolling. Старий inline UI прибрано. Staged default — HEAD→Working; HEAD→Index та historical diff read-only. Workspace **5 pass**: actual double-click у Main/History, точні BOM/CRLF/EOF bytes, stale refusal, dirty close/Reload Cancel/Discard, owner close, Ctrl+S, незмінний Index, staged rename після сильних Working edits та історичні blobs. RenameTracking, SideBySideDiff і ConflictSolver пройшли без skips. Скриншоти `build/verification/b095/diff-window-{main,history}.png` переглянуті; package verifier пройшов launcher/engine/runtime/startup/APT simulation. CI замінив inline slot на double-click regression; останній опублікований Actions run `42060390691` успішний, поточні зміни перевірені локально. Особисте схвалення очікується.
+
+## B093–B094 — Редагування в diff і відстеження перейменувань
+
+- Репорт користувача 2026-11-13: дозволити редагування змінених файлів безпосередньо з diff; визначати перейменування замість незалежних видалень/додавань.
+- Окремі виконавці: редагування Working із захистом чернеток/зовнішніх змін; rename detection та правильні Stage/Unstage/Discard для обох шляхів. Цільові перевірки на тимчасових репозиторіях, централізована збірка й пакет після freeze.
+- Доставлено `build/packages/git-manager_0.9.14_amd64.deb`, SHA-256 `3bebc3bcbe55f9351e72da3ddc3cdbf9f873a31133c67656e66ea8140241be84`. Inline Edit Working Tree / Save / Cancel Editing доступні для робочого порівняння в Main/History; BOM/CRLF/EOF, Enter, Undo, refresh/selection/close і stale save перевірені. Rename до staging та в історії має один old→new запис, пошук за обома іменами, paired Stage/Unstage/Discard зі збереженням стороннього staging/Working. RenameTracking **6 pass**, SideBySideDiff **48 pass**, Workspace **5 pass**; DiscardSelection та IndexEditorState пройшли, без skips. Main/History screenshots переглянуті; package verifier перевірив launcher/engine/runtime/startup та APT simulation. CI доповнений новими сценаріями; останній опублікований run `42060390691` успішний, ці зміни перевірені локально. Особисте схвалення користувача очікується.
+
+## B092 — Не встановлюється переданий пакет
+
+- Репорт користувача 2026-11-11: пакет не встановлюється, тексту помилки немає. Уточнюється, на якому кроці зупиняється відкриття/встановлення.
+- Read-only перевірка: встановлено 0.9.11; APT simulation дозволяє оновлення до локальної 0.9.13 без нових залежностей і видалень. Діагностика способу відкриття .deb та перевірка пакета тривають; виконавець перевіряє шлях доставки.
+- Повторний package verifier пройшов: 0.9.13 запускається, engine 2.1.0, launcher/runtime та APT simulation коректні; SHA-256 збігається з B091. Виконавець перевірив MIME фактичного файла та встановлені Discover/PackageKit: явної несправності association немає, запуск інсталятора не перевірено. Повторно передано пряме посилання на пакет і команду `sudo apt install` з абсолютним шляхом. Причина користувацького збою й фактичне встановлення ще не підтверджені; код і пакет не змінювалися.
+
+## B091 — Кнопка Stash у помилці заблокованого Merge
+
+- Репорт користувача 2026-11-11: Merge відмовляє через незакомічену правку, а діалог лише радить stash текстом. Потрібна явна кнопка збереження змін у stash у цьому діалозі.
+- Виконавця запущено одразу; штатний stash, без автоматичного Merge/Push. Цільова перевірка збереження Index/Working у stash на тимчасовому репозиторії, центральна збірка й доставка пакета після freeze.
+- Повторний репорт у цій сесії: не працює закриття діалогу. Окремий виконавець знайшов RepoView-specific шлях із OK та ActionRole без escape button, якого попередній B088 regression не перевіряв. Додано Close, явний escape button і modal parenting; перевірити клік Close, Escape та window close в обох перспективах.
+- Доставлено `build/packages/git-manager_0.9.13_amd64.deb`, SHA-256 `8a4a33c9acca4fb15c91101b80e2a88314f80da79e5f278a5b6d47e45ac9803f`. OperationErrors **24 pass**, LogErrorDialogs **20 pass**, без failures/skips: actual Stash click, окремі Working/Index bytes із CRLF після Apply --index, незмінні HEAD/untracked, Close/Escape/window close над MergeDialog у Main/History. Screenshots `build/verification/b091/merge-stash-{main,history}.png` переглянуті. Package verifier перевірив launcher, engine, runtime/startup та apt simulation; logs `/tmp/git-manager-b091-{tests,verify}.log`. Останній опублікований GitHub Actions run `42060390691` успішний; поточні зміни перевірені локально. Особисте схвалення очікується.
+
+## B090 — Не працює Integrate Main
+
+- Репорт користувача 2026-11-05: Integrate Main не працює; це базовий і пріоритетний сценарій. Попередні зелені тести не доводять працездатності конкретного користувацького шляху.
+- Негайно запустити виконавця: відтворення від кнопки до actual Git state на тимчасових репозиторіях, виправлення й цільова регресія. Збірка, перевірка та доставка пакета централізовані після freeze.
+- Уточнення: користувач натискав пункт у dropdown. Причина підтверджена failing baseline: `aboutToShow` запускав async context read, а `applyFlowContext()` видаляв натиснутий QAction через `clear()` до mouseRelease. Відкритий список тепер зберігається; перебудова виконується після закриття меню й завершення QAction::triggered.
+- Окреме уточнення про Start Feature зняте користувачем: основна кнопка фактично показує Finish Feature. Read-only перевірка підтвердила configured parent і відсутність нових локальних parent commits; робочий репозиторій не використовувався для пробних інтеграцій. Для появи Integrate важливий configured parent фічі, а не довільна production branch.
+- Доставлено `build/packages/git-manager_0.9.12_amd64.deb`, SHA-256 `d043659ec4b7312d90c847b47b30ae1566a6aaed8b9f30e42c2bd3bdff526cfc`. Package verifier перевірив launcher, engine, runtime/startup та apt simulation. FlowToolbar **17 pass**, ToolbarMenus **7 pass**, без failures/skips: actual dropdown press → async refresh → release → Run → parent/feature blobs, Full/Light × Main/History; автоматичний base→feature context без ручного refresh. Logs `/tmp/git-manager-b090-{regression-before.txt,final-tests.log,package-verify.log}`. Особисте схвалення користувача очікується.
+
+## B089 — Недоступний remote досі не позначається
+
+- Повторний репорт користувача: автоматичні перевірки не позначають відсутній remote репозиторій у sidebar. Перевірити реальний error/diagnostics → classification → normalized path → sidebar, зберегти тиху фонову поведінку B087.
+- Виконавця запущено одразу; збірка й перевірки централізовані.
+- 0.9.11: у availability передаються також server diagnostics; класифікатор розпізнає Git daemon/SSH/GitLab відмови. RepositoryGroups пройшов, включно з двома actual automatic Fetch через локальний TCP Git protocol та перевіркою перекреслення/tooltip без popup. Набір додано в GitHub Actions. Загальний timeout/auth failure не оголошується відсутнім remote.
+
+## B086–B088 — Amend, тихий фоновий Fetch та кнопки помилки
+
+- B086: окрема кнопка Amend Commit не виконує коміт. Відтворити actual click/submit, перевірити commit/index/Working на тимчасовій fixture.
+- B087: не показувати повідомлень про невдалу фонову перевірку доступності host/remote; періодичні невдачі мають бути тихими. Явні операції користувача зберігають повідомлення про помилки.
+- B088: Close не закриває діалог повідомлення, Show Details не відкриває деталі. Перевірити справжні кліки й повторні повідомлення.
+- Виконавці запускаються одразу; області розділені, збірка й перевірки централізовані після freeze.
+- B086: standalone Amend скидав selected paths, на відміну від Commit. Тепер stage/commit лише вибраного scope, без selection — поточний Index. Actual toolbar/Submit у Main/History з незміненим message перевіряє amended blob і збереження стороннього staging/Working; clean/partial і dialog Stage/Unstage теж пройшли.
+- B087: automatic Fetch не відкриває error dialogs, але зберігає diagnostics/availability. Ручні помилки об'єднуються в один видимий діалог.
+- B088: error dialog належить активному modal descendant, визначеному через QObject parents через межі вікон. Actual mouse clicks Details show/hide, оновлення відкритих деталей і Close пройшли, включно з modal operation.
+- Доставлено `build/packages/git-manager_0.9.11_amd64.deb`; package verifier перевірив app/engine/launcher/runtime/startup/apt simulation. SHA-256 `29ccb314067bc6c572322db4d63599127dc3b10061ab4b3361c53f5ec850218d`. CommitWorkflow, OperationErrors, LogErrorDialogs, RepositoryGroups: усі чотири CTest suites пройшли. Особисте схвалення очікується.
+
+## B085 — Позначати недоступний remote репозиторій у лівій панелі
+
+- Репорт користувача після startup Fetch: `ERROR: Repository not found`. Якщо фактичний Fetch повідомив, що remote репозиторій відсутній або недоступний, перекреслювати назву відповідного локального репозиторію в лівій панелі й показувати tooltip із причиною та назвою remote. Не стверджувати, що remote видалено: можлива відмова в доступі.
+- Стан прив'язати до нормалізованого шляху, врахувати ручний і фоновий Fetch, Open/Recent/group/filter рядки; успішний Fetch прибирає позначку. Загальні мережеві збої не повинні перекреслювати назву. Не змінювати Git config або remote.
+- Виконавця запущено одразу; production і цільові тести, без локального build/commit. Центральна збірка після freeze.
+- Доставлено 0.9.10: actual Fetch completion передає path/remote/URL/outcome у sidebar; session state перекреслює Open/Recent/group/filter rows і показує причину в tooltip. Успіх скидає лише matching remote; stale URL й timeout не створюють нової позначки. RepositoryGroups **5 pass**, без skips, включно з real Fetch зняттям позначки; screenshot перекреслення переглянуто. Package verifier пройшов: `build/packages/git-manager_0.9.10_amd64.deb`, SHA-256 `0076072d22ec1a21912c917b819cb485c9bda8badd50dcdb296a9d5e098b9ed8`. Особиста перевірка очікується; remote недоступність не доводить його видалення.
+
+## B084 — Документні індикатори staging у списках файлів
+
+- Референс користувача 2026-10-30: `.reference/codex-clipboard-xyUC3I.png`. У верхньому unstaged списку жовтий контур документа; у нижньому staged — документ із позначкою. Замінити лише візуалізацію staging checkbox у Main і Commit, зберегти штатні Stage/Unstage через клік, клавіатуру, accessibility та окремий partial стан.
+- Виконавця запущено одразу. Власність: production і цільові UI-тести; збірка й коміт централізовані після freeze.
+- Доставлено 0.9.9: контур документа для Unstaged, документ із галочкою для Staged, мінус для Partial. Native check role/hit area збережені; Space канонізує column 0 й перевіряє checkability. Файлові tree/list delegates зберігають текстові стани, Commit hint оновлений. FilePresentation **5 pass**, без skips, після фінальної правки підказки цільовий сценарій повторно пройшов. Перевірені actual index blobs і незмінність Working bytes, Main/History/Commit screenshots переглянуті. Package verifier пройшов: `build/packages/git-manager_0.9.9_amd64.deb`, SHA-256 `bc15943ba1e9c2fe2cbda2be6fbc2b669dbf1bd221ca19726509ec83d0172607`. Особиста перевірка користувачем очікується.
+
+## B083 — Кнопки не показують стан натиснення
+
+- Репорт користувача 2026-10-30: після регресії кнопки не мають видимого відгуку під час натиснення.
+- Перевірити глобальну тему, локальні стилі й власне малювання кнопок, повернути чіткий стан `pressed` у світлій і темній темах, зберігши іконки, палітру й компактний toolbar. Не додавати декоративної анімації замість звичайного Qt feedback.
+- Виконавця запущено одразу. Власність: стилі/код кнопок і цільова UI-перевірка; збірка централізована після freeze.
+- Причина: локальні QSS ToolBar/CommitToolBar задавали геометрію без pressed background; у темі System немає глобального pressed override CustomTheme. Додано локальні palette-based hover/pressed, checked+pressed та menu-button pressed, без зміни іконок чи геометрії. Targeted ToolbarMenus pressed feedback (compact/text, checked) та actual dropdown пройшли; idle/pressed screenshots переглянуті. Доставлено `build/packages/git-manager_0.9.8_amd64.deb`, package verifier пройшов; SHA-256 `2c1d7db1ea3594837e6492cbf39ce4c143e0805f68b0143dbc0a1a6b7ce821b1`. Особиста перевірка очікується.
+
+## B082 — Помилка «Repository not found» під час запуску
+
+- Репорт користувача: на старті Git Manager з'являється діалог `ERROR: Repository not found`.
+- Дослідити startup auto-fetch, автентифікацію та обробку remote; порівняти з ручним Fetch. Фактичні помилки мають залишатися діалогами з контекстом репозиторію, remote й операції. Не змінювати робочі репозиторії і не виводити приватні URL або секрети.
+- Виконавця запущено одразу. Власність: відповідний код і цільові тести; збірка та коміт централізовані після freeze.
+- Підтверджено startup Automatic Fetch; remote/auth path спільний із ручним Fetch. Підготовлено контекстний діалог (операція, repository, remote, raw reason, Configure Remotes, Copy Error). Центральна збірка й три targeted fetch rows пройшли (5 pass з init/cleanup), без skips. Причина серверної відмови не встановлена; очікуємо Copy Error користувача. Новий пакет ще не доставлено, доступ до користувацьких remote/config не змінено.
+- Повторно користувач підтвердив: старий діалог і Copy Error не мали додаткових даних. Доставлено діагностичну 0.9.7 (`build/packages/git-manager_0.9.7_amd64.deb`), package verifier пройшов. SHA-256 `e93c8019c9a46778d7e632b90db1b7fe53547fb2ea3efb9c1d49af74bdd3cee0`. OperationErrors **19 pass**, без skips. CI 0.9.6 відмовив лише на застарілому очікуванні слова merge; перевірку оновлено під явний Force With Lease. Причину відмови реального remote ще не встановлено.
+
+## B081 — Дії з гілкою з дерева та клавіша Delete
+
+- Референс `.reference/Screenshot_20261030_085104.png`: ПКМ локальної гілки містить Checkout, Merge, Rebase, Fast-Forward Merge, Push, Push To, Log, Reset, Reset Advanced, Rename, Delete, Set Tracked Branch, Stop Tracking і Copy.
+- Клавіша Delete на вибраній гілці має відкривати чинний діалог видалення. Пункти меню повинні викликати реальні підтримувані дії з конкретної вибраної гілки, без заглушок; небезпечні сценарії лишаються під чинним review/confirmation. Зберегти команди для remote branches, tags і stash.
+- Виконавця запущено одразу; зміни обмежені ReferenceView та цільовим тестом, збірка централізована після freeze.
+- Доставлено у 0.9.6. Меню підключене до чинних handlers; Delete працює на вибраній неактивній локальній гілці. Прибрано legacy перенаправлення selection на HEAD у persistent tree; робочий контекст збережений на HEAD. BranchTracking: **29 pass**, без skips; screenshot меню переглянутий.
+
+## B077–B080 — Стабільність панелей, rebase Push, видалені remote-гілки, New Feature
+
+- B077: під час комітів вікно й панелі самовільно змінюють розміри; зберігати геометрію користувача при refresh/commit.
+- B078: non-fast-forward після rebase не означає нові remote-правки. Приклад користувача: `7cb04c5b` і `ac8f07cf` мають ідентичні правки за range-diff. Потрібні Fetch, review і явний Force Push із lease; без автоматичного force та без безумовної поради merge.
+- B079: відсутні remote-гілки не блокують Fetch; review дозволяє явно видалити навіть unmerged local branch; видалені remote refs мають зникати з дерева.
+- B080: New Feature — звичайне текстове Name на всю ширину, вдвічі вужчий діалог, без Advanced Options.
+- Чотирьох medium-виконавців запущено одразу; збірка й цільові перевірки централізовано після freeze. Особиста перевірка ще очікується.
+- Доставлено `build/packages/git-manager_0.9.6_amd64.deb`, SHA-256 `1cbf3245b127fba92de48c6c27e4b956ccbefba9ee5c39907bf13fcdb58d46e2`. Package verifier пройшов із фактичним запуском binary та engine. Output відкривається лише явно; Main/History geometry перевірені після commit/error/refresh. PushWorkflow, BranchNaming, GitFlowRemoteStart, WorkspacePanels пройшли; CommitWorkflow: 18 сценаріїв пройшли спочатку, застаріле очікування auto-Output оновлене й цей сценарій окремо повторно пройшов. Start Support теж пройшов. Нові референси 30 жовтня враховані; screenshots New Feature/menu/tracking переглянуті. Особисте схвалення користувача ще очікується.
+
 ## B074–B076 — Усі помилки діалогами, upstream і звичайний Fetch
 
 - Прямі репорти користувача після 0.9.4: Pull preflight лишав причину лише в Output; local feature/smart-actions не мав upstream попри origin branch; технічний Prune and Review на ordinary Fetch незрозумілий. Виконавців запущено одразу; документацію оновлено після доставки.

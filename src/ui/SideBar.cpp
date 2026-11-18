@@ -19,6 +19,8 @@
 #include "dialogs/AccountDialog.h"
 #include "dialogs/CloneDialog.h"
 #include "host/Account.h"
+#include "git/Repository.h"
+#include "git/Remote.h"
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QInputDialog>
@@ -35,6 +37,55 @@
 #include <QTimer>
 #include <QTreeView>
 #include <QVBoxLayout>
+#include <QRegularExpression>
+
+void SideBar::recordFetch(const QString &path, const QString &remote,
+                                     const QString &expectedUrl, const QString &currentUrl,
+                                     bool success, const QString &reason) {
+  if (path.isEmpty() || remote.isEmpty() || expectedUrl.isEmpty() ||
+      expectedUrl != currentUrl) return;
+  const auto normalized = RepositoryGroups::normalizedPath(path);
+  if (success) {
+    auto found = mUnavailable.find(normalized);
+    if (found == mUnavailable.end() || found->value(remote).url != expectedUrl) return;
+    auto &remotes = found.value();
+    remotes.remove(remote);
+    emit availabilityChanged();
+    if (remotes.isEmpty()) mUnavailable.remove(normalized);
+    return;
+  }
+  static const QRegularExpression missing(
+      R"(\brepository not found\b|\brepository does not exist\b|\brepository .* (?:not found|does not exist|no longer exists|not accessible|not exported)\b|\brepository not exported\b|\bdoes not appear to be a git repository\b|\bproject .* (?:not found|could not be found|does not exist|not accessible)\b|\byou do not have access to (?:this |the )?repository\b)",
+      QRegularExpression::CaseInsensitiveOption);
+  if (!missing.match(reason).hasMatch()) return;
+  auto &remotes = mUnavailable[normalized];
+  QString safeReason = reason.simplified();
+  safeReason.replace(expectedUrl, tr("[remote URL]"));
+  if (safeReason.size() > 240) safeReason = safeReason.left(240) + QStringLiteral("…");
+  if (remotes.contains(remote) && remotes.value(remote).url == expectedUrl &&
+      remotes.value(remote).reason == safeReason) return;
+  remotes.insert(remote, {expectedUrl, safeReason});
+  emit availabilityChanged();
+}
+
+QStringList SideBar::unavailableRemotes(const QString &path) const {
+  const auto normalized = RepositoryGroups::normalizedPath(path);
+  const auto entries = mUnavailable.value(normalized);
+  if (entries.isEmpty()) return {};
+  const auto repo = git::Repository::open(normalized);
+  if (!repo.isValid()) return {};
+  QStringList names;
+  for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
+    const auto remote = repo.lookupRemote(it.key());
+    if (remote.isValid() && remote.url() == it.value().url) names << it.key();
+  }
+  names.sort();
+  return names;
+}
+
+QString SideBar::failureReason(const QString &path, const QString &remote) const {
+  return mUnavailable.value(RepositoryGroups::normalizedPath(path)).value(remote).reason;
+}
 
 namespace {
 enum Role { PathRole = Qt::UserRole, KindRole, GroupRole, KeyRole, SearchRole };
@@ -52,7 +103,7 @@ int tabForPath(TabWidget *tabs, const QString &path) {
 
 class RepositoryModel : public QStandardItemModel {
 public:
-  RepositoryModel(TabWidget *tabs, QObject *parent) : QStandardItemModel(parent), mTabs(tabs) {}
+  RepositoryModel(TabWidget *tabs, SideBar *sidebar) : QStandardItemModel(sidebar), mTabs(tabs), mSidebar(sidebar) {}
 
   void rebuild() {
     clear();
@@ -152,10 +203,21 @@ private:
     item->setData(name + "\n" + path, SearchRole);
     item->setToolTip(path);
     item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
-    QFont font; font.setBold(active); item->setFont(font);
+    QFont font; font.setBold(active);
+    const auto unavailable = mSidebar->unavailableRemotes(normalized);
+    if (!unavailable.isEmpty()) {
+      font.setStrikeOut(true);
+      QStringList descriptions;
+      for (const auto &remote : unavailable)
+        descriptions << tr("Remote %1 unavailable: %2 (possibly inaccessible)").arg(remote,
+            mSidebar->failureReason(normalized, remote));
+      item->setToolTip(path + "\n" + descriptions.join("\n"));
+    }
+    item->setFont(font);
     return item;
   }
   TabWidget *mTabs;
+  SideBar *mSidebar;
 };
 } // namespace
 
@@ -235,6 +297,15 @@ SideBar::SideBar(TabWidget *tabs, MainWindow *, QWidget *parent) : QWidget(paren
   connect(recent, &RecentRepositories::repositoryAdded, this, schedule);
   connect(recent, &RecentRepositories::repositoryRemoved, this, schedule);
   connect(RepositoryGroups::instance(), &RepositoryGroups::changed, this, schedule);
+  connect(this, &SideBar::availabilityChanged, this, schedule);
+  auto connectRepositories = [this, tabs] {
+    for (int i = 0; i < tabs->count(); ++i)
+      if (auto repo = qobject_cast<RepoView *>(tabs->widget(i)))
+        connect(repo, &RepoView::fetchAvailabilityChanged, this,
+                &SideBar::recordFetch, Qt::UniqueConnection);
+  };
+  connect(tabs, QOverload<>::of(&TabWidget::tabInserted), this, connectRepositories);
+  connectRepositories();
   connect(filter, &QLineEdit::textChanged, this, [proxy, restoreExpansion](const QString &text) {
     proxy->setFilterFixedString(text); restoreExpansion();
   });

@@ -5,7 +5,10 @@
 #include "ui/DoubleTreeWidget.h"
 #include "ui/DetailView.h"
 #include "ui/SideBySideDiff.h"
+#include "ui/DiffEditor.h"
 #include "ui/IndexEditorDialog.h"
+#include "ui/DiffWindow.h"
+#include "ui/DiffConnections.h"
 #include "editor/TextEditor.h"
 #include "ui/BlameEditor.h"
 #include "ui/SearchField.h"
@@ -30,6 +33,8 @@
 #include <QFile>
 #include <QProcess>
 #include <QPlainTextEdit>
+#include <QScrollBar>
+#include <QTextBlock>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QPointer>
@@ -46,6 +51,8 @@
 #include <QScopeGuard>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QAbstractButton>
+#include <QTimer>
 #include <QMenu>
 #include <QContextMenuEvent>
 #include <QToolBar>
@@ -88,6 +95,413 @@ class TestWorkspace : public QObject {
     write("// Workspace\nint main() {\n  return 2;\n}\n");
   }
 private slots:
+  void backgroundRefreshRetainsDiffViewport_data() {
+    QTest::addColumn<bool>("history");
+    QTest::newRow("main") << false;
+    QTest::newRow("history") << true;
+  }
+  void backgroundRefreshRetainsDiffViewport() {
+    QFETCH(bool, history);
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QByteArray before;
+    for (int line = 0; line < 240; ++line)
+      before += "line " + QByteArray::number(line) + QByteArray(180, 'x') + '\n';
+    QFile file(repo->workdir().filePath("viewport.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(before), before.size()); file.close();
+    QCOMPARE(QProcess::execute("git", {"-C", repo->workdir().path(), "add", "viewport.txt"}), 0);
+    auto after = before;
+    after.replace("line 10x", "changed 10x");
+    after.replace("line 220x", "changed 220x");
+    QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(after), after.size()); file.close();
+    QSettings().setValue("workspace/diffMode", 2);
+    QSettings().setValue("workspace/diffContext", -1);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1500, 1000); window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    view->setWorkspaceLayout(history ? RepoView::HistoryLayout : RepoView::WorkingTreeLayout);
+    Test::refresh(view, true);
+    auto files = view->findChild<DoubleTreeWidget *>(); QVERIFY(files);
+    auto tree = view->findChild<TreeView *>("Unstaged"); QVERIFY(tree);
+    const auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+        "viewport.txt", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+    QVERIFY(!matches.isEmpty());
+    tree->selectionModel()->setCurrentIndex(matches.first(),
+        QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    auto side = view->findChild<SideBySideDiff *>(); QVERIFY(side);
+    auto editor = side->findChild<DiffEditor *>("DiffNew"); QVERIFY(editor);
+    QTRY_VERIFY(editor->toPlainText().contains("changed 220"));
+    QTextCursor cursor(editor->document()->findBlockByNumber(165));
+    cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, 8);
+    cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 11);
+    editor->setTextCursor(cursor);
+    editor->verticalScrollBar()->setValue(150);
+    QTRY_COMPARE(editor->firstVisibleRow(), 150);
+    QVERIFY(editor->horizontalScrollBar()->maximum() > 50);
+    editor->horizontalScrollBar()->setValue(50);
+    const int position = cursor.position(), anchor = cursor.anchor();
+    // A standalone comparison owns its draft and must not reload when its
+    // repository's changed-file inventory is refreshed.
+    tree->scrollTo(matches.first());
+    const auto point = tree->visualRect(matches.first()).center();
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+    QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+    QTRY_VERIFY(view->findChild<DiffWindow *>());
+    QPointer<DiffWindow> standalone = view->findChild<DiffWindow *>();
+    auto working = standalone->findChild<TextEditor *>("DiffWindowWorking"); QVERIFY(working);
+    QTRY_VERIFY(!working->readOnly());
+    working->setFirstVisibleLine(150);
+    const int standaloneTop = working->firstVisibleLine();
+    QFile unrelated(repo->workdir().filePath("000-unrelated.txt"));
+    QVERIFY(unrelated.open(QIODevice::WriteOnly)); unrelated.write("new file\n"); unrelated.close();
+    Test::refresh(view, true);
+    QTRY_COMPARE(files->selectedFile(), QString("viewport.txt"));
+    QTRY_COMPARE(editor->firstVisibleRow(), 150);
+    QCOMPARE(editor->horizontalScrollBar()->value(), 50);
+    QCOMPARE(editor->textCursor().position(), position);
+    QCOMPARE(editor->textCursor().anchor(), anchor);
+    QCOMPARE(working->firstVisibleLine(), standaloneTop);
+    Test::refresh(view, true);
+    QTRY_COMPARE(editor->firstVisibleRow(), 150);
+    QCOMPARE(editor->textCursor().anchor(), anchor);
+    standalone->close(); delete standalone.data();
+    const auto screenshots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!screenshots.isEmpty()) {
+      QDir().mkpath(screenshots);
+      QVERIFY(window->grab().save(QDir(screenshots).filePath(
+          history ? "refresh-viewport-history.png" : "refresh-viewport-main.png")));
+    }
+    delete window.data();
+  }
+
+  void doubleClickDiffWindowConnectionsMatchMainDiff_data() {
+    QTest::addColumn<bool>("history");
+    QTest::newRow("main") << false;
+    QTest::newRow("history") << true;
+  }
+  void doubleClickDiffWindowConnectionsMatchMainDiff() {
+    QTest::failOnWarning("QWidget::mapTo(): parent must be in parent hierarchy");
+    QFETCH(bool, history);
+    Test::ScratchRepository repo;
+    prepare(repo);
+    QByteArray original;
+    for (int line = 0; line < 150; ++line) {
+      if (line) original += '\n';
+      original += "line " + QByteArray::number(line);
+    }
+    auto changed = original;
+    changed.replace("line 10\n", "changed\nextra A\nextra B\n");
+    changed.replace("line 80\nline 81\n", "");
+    changed += "\nextra tail";
+    QFile file(repo->workdir().filePath("connections.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(original), original.size()); file.close();
+    QCOMPARE(QProcess::execute("git", {"-C", repo->workdir().path(), "add", "connections.txt"}), 0);
+    QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(changed), changed.size()); file.close();
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1500, 1000); window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    view->setWorkspaceLayout(history ? RepoView::HistoryLayout : RepoView::WorkingTreeLayout);
+    Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged");
+    QVERIFY(tree);
+    const auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+        "connections.txt", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+    QVERIFY(!matches.isEmpty());
+    tree->scrollTo(matches.first());
+    const auto point = tree->visualRect(matches.first()).center();
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+    QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+    QTRY_VERIFY(view->findChild<DiffWindow *>());
+    QPointer<DiffWindow> diff = view->findChild<DiffWindow *>();
+    auto baseline = diff->findChild<TextEditor *>("DiffWindowBaseline");
+    auto editor = diff->findChild<TextEditor *>("DiffWindowWorking");
+    auto gutter = diff->findChild<QWidget *>("DiffWindowConnections");
+    QVERIFY(baseline && editor && gutter);
+    QTRY_VERIFY(editor->isVisible() && !editor->readOnly());
+    QTRY_COMPARE(gutter->width(), 44);
+    QCOMPARE(gutter->cursor().shape(), Qt::ArrowCursor);
+    QTRY_VERIFY(qAbs(baseline->width() - editor->width()) <= 1);
+    QCOMPARE(gutter->geometry().top(), editor->geometry().top());
+    QCOMPARE(gutter->geometry().top(), baseline->geometry().top());
+    QCOMPARE(gutter->geometry().left(), baseline->geometry().right() + 1);
+    QCOMPARE(editor->geometry().left(), gutter->geometry().right() + 1);
+    const auto widths = qMakePair(baseline->width(), editor->width());
+    QTest::mousePress(gutter, Qt::LeftButton, Qt::NoModifier, gutter->rect().center());
+    QTest::mouseMove(gutter, gutter->rect().center() + QPoint(100, 0));
+    QTest::mouseRelease(gutter, Qt::LeftButton, Qt::NoModifier, gutter->rect().center() + QPoint(100, 0));
+    QCOMPARE(qMakePair(baseline->width(), editor->width()), widths);
+    // Compare the actual native gutter with the shared main-diff painter at
+    // known source boundaries, including an EOF boundary after the last line.
+    auto matchesPaint = [&] {
+      const auto actual = gutter->grab().toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+      QImage expected(actual.size(), actual.format());
+      expected.setDevicePixelRatio(actual.devicePixelRatio());
+      expected.fill(gutter->palette().color(QPalette::Window));
+      QPainter painter(&expected); painter.setRenderHint(QPainter::Antialiasing);
+      auto y = [gutter](TextEditor *source, int line) {
+        const int last = int(source->lineCount()) - 1;
+        qreal top = source->pointYFromPositionF(source->positionFromLine(qMin(line, last)));
+        if (line > last) top += source->textHeightF(last) * source->wrapCount(last);
+        return top + source->viewport()->mapToGlobal(QPoint()).y() - gutter->mapToGlobal(QPoint()).y();
+      };
+      auto span = [&](int oldLine, int oldCount, int newLine, int newCount, DiffConnections::Kind kind) {
+        DiffConnections::paintSpan(painter, gutter->palette(), gutter->rect(),
+            y(baseline, oldLine), y(baseline, oldLine + oldCount), y(editor, newLine), y(editor, newLine + newCount), kind);
+      };
+      span(10, 1, 10, 1, DiffConnections::Replacement);
+      span(11, 0, 11, 2, DiffConnections::Addition);
+      span(80, 2, 82, 0, DiffConnections::Deletion);
+      span(149, 1, 149, 1, DiffConnections::Replacement);
+      span(150, 0, 150, 1, DiffConnections::Addition);
+      painter.end();
+      return actual == expected;
+    };
+    baseline->setFirstVisibleLine(0);
+    QTRY_COMPARE(baseline->firstVisibleLine(), 0);
+    QTRY_COMPARE(editor->firstVisibleLine(), 0);
+    QTRY_VERIFY(matchesPaint());
+    baseline->setFirstVisibleLine(76);
+    QTRY_COMPARE(baseline->docLineFromVisible(baseline->firstVisibleLine()), 76);
+    QTRY_COMPARE(editor->docLineFromVisible(editor->firstVisibleLine()), 78);
+    QTRY_VERIFY(matchesPaint());
+    editor->setFirstVisibleLine(140);
+    QTRY_VERIFY(qAbs(editor->docLineFromVisible(editor->firstVisibleLine()) -
+                    baseline->docLineFromVisible(baseline->firstVisibleLine())) <= 1);
+    QTRY_VERIFY(matchesPaint());
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), changed);
+    diff->showNormal(); diff->resize(1101, 690);
+    QTRY_VERIFY(qAbs(baseline->width() - editor->width()) <= 1);
+    QTRY_VERIFY(qAbs(editor->docLineFromVisible(editor->firstVisibleLine()) -
+                    baseline->docLineFromVisible(baseline->firstVisibleLine())) <= 1);
+    QTRY_VERIFY(matchesPaint());
+    editor->beginUndoAction();
+    editor->setTargetRange(0, editor->textLength());
+    editor->replaceTarget(original.size(), original.constData());
+    editor->endUndoAction();
+    QTRY_VERIFY(diff->findChild<QLabel *>("DiffWindowPosition")->text().endsWith("/ 0"));
+    const auto blank = gutter->grab().toImage();
+    QCOMPARE(blank.pixelColor(blank.width() / 2, blank.height() / 2), gutter->palette().color(QPalette::Window));
+    editor->undo();
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), changed);
+    QTRY_VERIFY(diff->findChild<QLabel *>("DiffWindowPosition")->text().endsWith("/ 3"));
+    QString scrollState;
+    auto knownCorrespondence = [&] {
+      const int left = baseline->docLineFromVisible(baseline->firstVisibleLine());
+      const int right = editor->docLineFromVisible(editor->firstVisibleLine());
+      const int expected = left < 11 ? left : left < 80 ? left + 2 : left < 82 ? 82 : left;
+      const bool atEnd = baseline->firstVisibleLine() + baseline->linesOnScreen() >= baseline->lineCount() - 1 ||
+          editor->firstVisibleLine() + editor->linesOnScreen() >= editor->lineCount() - 1;
+      scrollState = QString("Linked scroll after Undo: left=%1 right=%2 expected=%3 EOF=%4")
+          .arg(left).arg(right).arg(expected).arg(atEnd);
+      return qAbs(right - expected) <= (atEnd ? 1 : 0);
+    };
+    QTRY_VERIFY2(knownCorrespondence(), qPrintable(scrollState));
+    baseline->setFirstVisibleLine(76);
+    QTRY_COMPARE(editor->docLineFromVisible(editor->firstVisibleLine()), 78);
+    QTRY_VERIFY(matchesPaint());
+    const auto screenshots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!screenshots.isEmpty()) {
+      QDir().mkpath(screenshots);
+      diff->showMaximized();
+      QTRY_VERIFY(diff->isMaximized());
+      QCoreApplication::processEvents();
+      baseline->setFirstVisibleLine(0);
+      QTRY_COMPARE(baseline->firstVisibleLine(), 0);
+      QTRY_COMPARE(editor->firstVisibleLine(), 0);
+      QTRY_VERIFY(qAbs(baseline->width() - editor->width()) <= 1);
+      QTRY_VERIFY(matchesPaint());
+      QVERIFY(diff->grab().save(QDir(screenshots).filePath(history ? "b096-diff-window-history.png" : "b096-diff-window-main.png")));
+    }
+    // Undo restored the original loaded Working bytes, so closing is clean.
+    QVERIFY(!editor->modify());
+    QVERIFY(diff->close()); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+
+  void doubleClickDiffWindowEditsWorkingSafely_data() {
+    QTest::addColumn<bool>("history");
+    QTest::newRow("main") << false;
+    QTest::newRow("history") << true;
+  }
+  void doubleClickDiffWindowEditsWorkingSafely() {
+    QFETCH(bool, history);
+    Test::ScratchRepository repo;
+    prepare(repo);
+    const auto root = repo->workdir().path();
+    auto git = [&root](const QStringList &args) {
+      QProcess process;
+      process.start("git", QStringList{"-C", root} + args);
+      if (!process.waitForFinished() || process.exitCode()) qFatal("Fixture Git failed");
+      return process.readAllStandardOutput();
+    };
+    auto write = [&root](const QString &path, const QByteArray &bytes) {
+      QFile file(QDir(root).filePath(path));
+      if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()) qFatal("Fixture write failed");
+    };
+    auto read = [&root](const QString &path) {
+      QFile file(QDir(root).filePath(path));
+      if (!file.open(QIODevice::ReadOnly)) qFatal("Fixture read failed");
+      return file.readAll();
+    };
+    QByteArray original = QByteArray::fromHex("efbbbf");
+    for (int i = 0; i < 40; ++i) original += "unchanged line " + QByteArray::number(i) + "\r\n";
+    original += "index without final newline";
+    write("old name.txt", original);
+    git({"add", "old name.txt"}); git({"commit", "-m", "Add comparison fixture"});
+    QVERIFY(QFile::rename(QDir(root).filePath("old name.txt"), QDir(root).filePath("new name.txt")));
+    git({"add", "-A", "--", "old name.txt", "new name.txt"});
+    const auto staged = git({"show", ":new name.txt"});
+    const auto working = original + " working";
+    write("new name.txt", working);
+    QSettings().setValue("workspace/diffMode", 2);
+    QSettings().setValue("workspace/ignoreWhitespace", false);
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1500, 1000); window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    view->setWorkspaceLayout(history ? RepoView::HistoryLayout : RepoView::WorkingTreeLayout);
+    Test::refresh(view, true);
+    auto doubleClick = [view](const QString &treeName, const QString &path) {
+      auto tree = view->findChild<TreeView *>(treeName);
+      if (!tree) return false;
+      const auto matches = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+          path, 1, Qt::MatchFixedString | Qt::MatchRecursive);
+      if (matches.isEmpty()) return false;
+      tree->scrollTo(matches.first());
+      tree->selectionModel()->setCurrentIndex(matches.first(), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+      QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualRect(matches.first()).center());
+      QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualRect(matches.first()).center());
+      return true;
+    };
+    auto answer = [](QMessageBox::StandardButton button, bool &clicked) {
+      clicked = false;
+      QTimer::singleShot(0, [button, &clicked] {
+        auto box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (box && box->button(button)) { QTest::mouseClick(box->button(button), Qt::LeftButton); clicked = true; }
+      });
+    };
+    QVERIFY(doubleClick("Unstaged", "new name.txt"));
+    QTRY_VERIFY(view->findChild<DiffWindow *>());
+    QPointer<DiffWindow> diff = view->findChild<DiffWindow *>();
+    QTRY_VERIFY(diff->isMaximized());
+    auto editor = diff->findChild<TextEditor *>("DiffWindowWorking");
+    auto baseline = diff->findChild<TextEditor *>("DiffWindowBaseline");
+    auto save = diff->findChild<QPushButton *>("SaveDiffWindow");
+    auto reload = diff->findChild<QPushButton *>("ReloadDiffWindow");
+    auto comparison = diff->findChild<QComboBox *>("DiffWindowComparison");
+    QTRY_VERIFY(editor->isVisible() && !editor->readOnly());
+    QCOMPARE(comparison->currentIndex(), int(DiffWindow::IndexWorking));
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), working);
+    QCOMPARE(baseline->get_text_range(0, baseline->textLength()), original);
+    editor->appendText(6, " draft");
+    const auto draft = working + " draft";
+    QTRY_VERIFY(save->isEnabled());
+    QTRY_VERIFY(diff->findChild<QLabel *>("DiffWindowPosition")->text().endsWith("/ 1"));
+    QVERIFY(editor->markerGet(40) & (1 << 20));
+    // Debounced diff rebuild must preserve the native Undo transaction.
+    editor->undo();
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), working);
+    editor->redo();
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), draft);
+    Test::refresh(view, true);
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), draft);
+    const auto screenshots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!screenshots.isEmpty()) {
+      QDir().mkpath(screenshots);
+      QTest::qWait(150);
+      QVERIFY(diff->grab().save(QDir(screenshots).filePath(history ? "diff-window-history.png" : "diff-window-main.png")));
+    }
+    bool clicked;
+    answer(QMessageBox::Cancel, clicked); QVERIFY(!diff->close()); QVERIFY(clicked);
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), draft);
+    answer(QMessageBox::Cancel, clicked); QVERIFY(!view->close()); QVERIFY(clicked);
+    answer(QMessageBox::Cancel, clicked); QVERIFY(!window->close()); QVERIFY(clicked);
+    answer(QMessageBox::Cancel, clicked); reload->click(); QVERIFY(clicked);
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), draft);
+    write("new name.txt", "external writer\n");
+    save->click(); QTRY_VERIFY(save->isEnabled());
+    QCOMPARE(read("new name.txt"), QByteArray("external writer\n"));
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), draft);
+    QTRY_VERIFY(diff->findChild<QMessageBox *>("GitOperationErrorDialog"));
+    for (auto message : diff->findChildren<QMessageBox *>()) message->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    answer(QMessageBox::Discard, clicked); reload->click(); QVERIFY(clicked);
+    QTRY_COMPARE(editor->get_text_range(0, editor->textLength()), QByteArray("external writer\n"));
+    editor->appendText(5, "saved");
+    diff->activateWindow();
+    QTRY_VERIFY(diff->isActiveWindow());
+    editor->QWidget::setFocus();
+    QTest::keyClick(editor, Qt::Key_S, Qt::ControlModifier);
+    QTRY_VERIFY(!save->isEnabled() && !editor->modify() && !editor->readOnly());
+    QCOMPARE(read("new name.txt"), QByteArray("external writer\nsaved"));
+    QCOMPARE(git({"show", ":new name.txt"}), staged);
+    QVERIFY(diff->close());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); QVERIFY(diff.isNull());
+    window->activateWindow(); Test::refresh(view, true);
+    // The tiny replacement Working file no longer resembles the staged
+    // rename. HEAD identity still comes from the actual staged comparison,
+    // including when the window starts from the Working row.
+    QVERIFY(doubleClick("Unstaged", "new name.txt"));
+    QTRY_VERIFY(view->findChild<DiffWindow *>());
+    diff = view->findChild<DiffWindow *>();
+    editor = diff->findChild<TextEditor *>("DiffWindowWorking");
+    baseline = diff->findChild<TextEditor *>("DiffWindowBaseline");
+    comparison = diff->findChild<QComboBox *>("DiffWindowComparison");
+    QTRY_VERIFY(editor->isVisible() && !editor->readOnly());
+    QCOMPARE(baseline->get_text_range(0, baseline->textLength()), original);
+    comparison->setCurrentIndex(DiffWindow::HeadWorking);
+    QCOMPARE(baseline->get_text_range(0, baseline->textLength()), original);
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), QByteArray("external writer\nsaved"));
+    comparison->setCurrentIndex(DiffWindow::HeadIndex);
+    QVERIFY(editor->readOnly());
+    QCOMPARE(baseline->get_text_range(0, baseline->textLength()), original);
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), staged);
+    QVERIFY(diff->close());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); QVERIFY(diff.isNull());
+    window->activateWindow();
+    // Staged rows immediately expose HEAD → Working, with a read-only Index selector.
+    QVERIFY(doubleClick("Staged", "new name.txt"));
+    QTRY_VERIFY(view->findChild<DiffWindow *>());
+    diff = view->findChild<DiffWindow *>();
+    editor = diff->findChild<TextEditor *>("DiffWindowWorking");
+    baseline = diff->findChild<TextEditor *>("DiffWindowBaseline");
+    comparison = diff->findChild<QComboBox *>("DiffWindowComparison");
+    save = diff->findChild<QPushButton *>("SaveDiffWindow");
+    QTRY_VERIFY(editor->isVisible() && !editor->readOnly());
+    QCOMPARE(comparison->currentIndex(), int(DiffWindow::HeadWorking));
+    QCOMPARE(baseline->get_text_range(0, baseline->textLength()), original);
+    editor->appendText(7, " staged"); save->click();
+    QTRY_VERIFY(!editor->modify() && !editor->readOnly());
+    QCOMPARE(git({"show", ":new name.txt"}), staged);
+    comparison->setCurrentIndex(DiffWindow::HeadIndex);
+    QVERIFY(editor->readOnly());
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), staged);
+    QCOMPARE(baseline->get_text_range(0, baseline->textLength()), original);
+    comparison->setCurrentIndex(DiffWindow::IndexWorking);
+    QVERIFY(!editor->readOnly());
+    editor->appendText(7, " cancel");
+    answer(QMessageBox::Discard, clicked); QVERIFY(diff->close()); QVERIFY(clicked);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); QVERIFY(diff.isNull());
+    QCOMPARE(read("new name.txt"), QByteArray("external writer\nsaved staged"));
+    window->activateWindow();
+    // Historical selection opens historical blobs, never today's Working bytes.
+    view->selectCommit(repo->head().target(), "old name.txt");
+    QTRY_VERIFY(!view->commits().isEmpty());
+    QTRY_VERIFY(doubleClick("Unstaged", "old name.txt"));
+    QTRY_VERIFY(view->findChild<DiffWindow *>());
+    diff = view->findChild<DiffWindow *>();
+    QTRY_VERIFY(diff->isMaximized());
+    QVERIFY(!diff->findChild<QPushButton *>("SaveDiffWindow")->isVisible());
+    auto historical = diff->findChild<SideBySideDiff *>();
+    QVERIFY(historical->isVisible());
+    QVERIFY(historical->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("index without final newline"));
+    QVERIFY(!historical->findChild<QPlainTextEdit *>("DiffNew")->toPlainText().contains("external writer"));
+    QVERIFY(diff->close()); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+
   void largeComparisonPreservesRendererAndCancelsStaleResults() {
     Test::ScratchRepository repo;
     prepare(repo);
@@ -2128,7 +2542,7 @@ private slots:
     auto operations = dialog->findChild<QComboBox *>("FlowOperation");
     auto model = qobject_cast<QStandardItemModel *>(operations->model());
     QVERIFY(model && !model->item(operations->findData("finish"))->isEnabled());
-    dialog->findChild<QComboBox *>("FlowBranchName")->setEditText("1.x");
+    dialog->findChild<QLineEdit *>("FlowStartName")->setText("1.x");
     auto start = dialog->findChild<QComboBox *>("FlowStartPoint");
     int tag = start->findData("refs/tags/old-release");
     QVERIFY(tag >= 0);

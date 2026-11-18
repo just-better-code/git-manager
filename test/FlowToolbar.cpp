@@ -223,6 +223,122 @@ private slots:
     QTest::newRow("Full configured develop parent") << false;
     QTest::newRow("Light custom trunk parent") << true;
   }
+  void menuIntegrateSurvivesContextRefreshDuringClick_data() {
+    QTest::addColumn<bool>("light");
+    QTest::addColumn<bool>("history");
+    QTest::newRow("Full Main") << false << false;
+    QTest::newRow("Full History") << false << true;
+    QTest::newRow("Light Main") << true << false;
+    QTest::newRow("Light History") << true << true;
+  }
+  void primaryFollowsCheckoutWithoutManualRefresh_data() {
+    QTest::addColumn<bool>("history");
+    QTest::newRow("Main") << false;
+    QTest::newRow("History") << true;
+  }
+  void primaryFollowsCheckoutWithoutManualRefresh() {
+    QFETCH(bool, history);
+    QTemporaryDir dir; init(dir.path());
+    git::GitFlow flow(dir.path());
+    QVERIFY(run(flow, git::GitFlow::initializeArguments(false, "trunk", "development", {})));
+    // Imported configurations can retain an obsolete AVH prefix alongside
+    // the explicit current engine prefix. The current prefix takes precedence.
+    git(dir.path(), {"config", "gitflow.prefix.feature", "old-topics/"});
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "start", "context-check", {})));
+    git(dir.path(), {"checkout", "development"});
+    QPointer<MainWindow> window = new MainWindow(git::Repository::open(dir.path()));
+    const auto cleanup = qScopeGuard([&] { if (window) delete window; });
+    window->resize(1550, 1000); window->show();
+    auto view = window->currentView();
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
+    if (history) view->setWorkspaceLayout(RepoView::HistoryLayout);
+    auto toolbar = window->toolBar();
+    auto action = toolbar->findChild<QAction *>("toolbar.gitFlow"); QVERIFY(action);
+    auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action)); QVERIFY(button);
+    QTRY_COMPARE_WITH_TIMEOUT(button->text(), QString("Start Feature"), 15000);
+    git(dir.path(), {"checkout", "feature/context-check"});
+    // Rely on the real repository watcher, without manually updating the toolbar.
+    QTRY_COMPARE_WITH_TIMEOUT(button->text(), QString("Finish Feature"), 15000);
+    QCOMPARE(action->property("flowPrimaryAction").toString(), QString("finish"));
+    QCOMPARE(button->defaultAction(), action);
+    QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier,
+                      QPoint(button->width() / 3, button->height() / 2));
+    QTRY_VERIFY(view->findChild<GitFlowDialog *>());
+    QPointer<GitFlowDialog> dialog = view->findChild<GitFlowDialog *>();
+    QCOMPARE(dialog->findChild<QComboBox *>("FlowOperation")->currentData().toString(), QString("finish"));
+    QCOMPARE(dialog->findChild<QComboBox *>("FlowBranchName")->currentText(), QString("context-check"));
+    dialog->reject(); QTRY_VERIFY(dialog.isNull());
+  }
+  void menuIntegrateSurvivesContextRefreshDuringClick() {
+    QFETCH(bool, light); QFETCH(bool, history);
+    QTemporaryDir dir;
+    init(dir.path());
+    git::GitFlow flow(dir.path());
+    QVERIFY(run(flow, git::GitFlow::initializeArguments(light, "trunk", "integration", {})));
+    const auto parent = light ? QString("trunk") : QString("integration");
+    QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "start", "menu-refresh", {})));
+    write(dir.path(), "feature.txt", "feature bytes\n"); commit(dir.path(), "Feature");
+    git(dir.path(), {"checkout", parent});
+    write(dir.path(), "parent.txt", "parent bytes\n"); commit(dir.path(), "Parent advanced");
+    git(dir.path(), {"checkout", "feature/menu-refresh"});
+    QPointer<MainWindow> window = new MainWindow(git::Repository::open(dir.path()));
+    const auto cleanup = qScopeGuard([&] { if (window) delete window; });
+    window->resize(1550, 1000); window->show();
+    auto view = window->currentView();
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
+    if (history) view->setWorkspaceLayout(RepoView::HistoryLayout);
+    auto toolbar = window->toolBar();
+    auto action = toolbar->findChild<QAction *>("toolbar.gitFlow"); QVERIFY(action);
+    toolbar->updateRepository();
+    QTRY_COMPARE_WITH_TIMEOUT(action->property("flowPrimaryAction").toString(), QString("update"), 15000);
+    auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action)); QVERIFY(button);
+    QCOMPARE(button->defaultAction(), action);
+    QCOMPARE(button->text(), "Integrate " + parent);
+    auto menu = toolbar->findChild<QMenu *>("GitFlowToolbarMenu"); QVERIFY(menu);
+    bool clicked = false;
+    QTimer::singleShot(0, menu, [&] {
+      const auto closeMenu = qScopeGuard([&] { menu->hide(); });
+      QVERIFY(menu->isVisible());
+      QPointer<QAction> integrate;
+      for (auto item : menu->actions())
+        if (item->property("flowOperation").toString() == "update") integrate = item;
+      QVERIFY(integrate && integrate->isEnabled());
+      const auto point = menu->actionGeometry(integrate).center();
+      QTest::mouseMove(menu, point);
+      QTest::mousePress(menu, Qt::LeftButton, Qt::NoModifier, point);
+      // Observe async completion, rather than assuming an arbitrary worker delay.
+      auto standalone = toolbar->findChild<QAction *>("toolbar.flowIntegrate"); QVERIFY(standalone);
+      standalone->setText("Awaiting context refresh");
+      toolbar->updateRepository();
+      QTRY_COMPARE_WITH_TIMEOUT(standalone->text(), "Integrate " + parent, 15000);
+      QVERIFY2(integrate, "An asynchronous context refresh deleted the pressed menu action");
+      QCOMPARE(menu->actionAt(point), integrate.data());
+      QTest::mouseRelease(menu, Qt::LeftButton, Qt::NoModifier, point);
+      clicked = true;
+    });
+    // QToolButton opens the real dropdown in a nested event loop.
+    QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, QPoint(button->width() - 4, button->height() / 2));
+    QVERIFY(clicked);
+    QCOMPARE(button->defaultAction(), action);
+    QCOMPARE(button->text(), "Integrate " + parent);
+    QTRY_VERIFY(view->findChild<GitFlowDialog *>());
+    QPointer<GitFlowDialog> dialog = view->findChild<GitFlowDialog *>();
+    QCOMPARE(dialog->findChild<QComboBox *>("FlowOperation")->currentData().toString(), QString("update"));
+    QCOMPARE(dialog->findChild<QComboBox *>("FlowBranchName")->currentText(), QString("menu-refresh"));
+    auto engine = dialog->findChild<git::GitFlow *>(); QVERIFY(engine);
+    QSignalSpy updated(engine, &git::GitFlow::finished);
+    auto runButton = dialog->findChild<QPushButton *>("RunGitFlow"); QTRY_VERIFY(runButton->isEnabled());
+    QTest::mouseClick(runButton, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(updated.size(), 1, 30000);
+    QVERIFY(updated.first().first().toBool());
+    QCOMPARE(git(dir.path(), {"show", "HEAD:parent.txt"}), QByteArray("parent bytes"));
+    QCOMPARE(git(dir.path(), {"show", "HEAD:feature.txt"}), QByteArray("feature bytes"));
+    QCOMPARE(git(dir.path(), {"symbolic-ref", "--short", "HEAD"}), QByteArray("feature/menu-refresh"));
+    QTRY_VERIFY(dialog.isNull());
+    QTRY_COMPARE_WITH_TIMEOUT(action->property("flowPrimaryAction").toString(), QString("finish"), 15000);
+    QCOMPARE(button->defaultAction(), action);
+    QCOMPARE(button->text(), QString("Finish Feature"));
+  }
   void primaryButtonExecutesIntegrateAndFinish() {
     QFETCH(bool, light); QTemporaryDir dir, remote; init(dir.path());
     git::GitFlow flow(dir.path()); git::GitFlow::Configuration names;

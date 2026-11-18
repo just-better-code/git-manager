@@ -213,7 +213,7 @@ void ReferenceModel::trackingFinished() {
     for (const auto &node : parent->children) {
       if (!node->trackingKey.isEmpty()) {
         const auto index = nodeIndex(node.data());
-        emit dataChanged(index, index, {Qt::DisplayRole, Qt::ToolTipRole});
+        emit dataChanged(index, index, {Qt::DisplayRole, Qt::ToolTipRole, ReferenceView::AlertTrackingRole});
       }
       changed(node.data());
     }
@@ -642,6 +642,14 @@ QVariant ReferenceModel::data(const QModelIndex &index, int role) const {
     const auto node = static_cast<Node *>(index.internalPointer());
     switch (role) {
       case Qt::DisplayRole: return node->text + trackingText(node, false);
+      case ReferenceView::AlertTrackingRole: {
+        const auto tracking = mTracking.constFind(node->trackingKey);
+        if (!node->trackingKey.isEmpty() && !mTrackingLoading && mTrackingError.isEmpty() &&
+            tracking != mTracking.cend() && tracking->objectId == node->objectId &&
+            (tracking->state == "removed" || tracking->state == "missing"))
+          return QStringList{node->text, " ? " + tracking->label};
+        return {};
+      }
       case Qt::EditRole: return node->path;
       case ReferenceView::FilterTextRole:
         return node->path + ' ' + node->subtree.prefix + ' ' + node->subtree.localBranch + ' ' + node->subtree.remote + '/' + node->subtree.branch;

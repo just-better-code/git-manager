@@ -100,6 +100,7 @@ public:
   void promptToDiscardFiles(const QStringList &paths);
   bool isDiscardSelectionEnabled() const;
   void openIndexEditor(const QString &path = QString());
+  void trackDiffWindow(QWidget *window);
   void undoLastCommit();
   bool commitSelected(const git::CommitScopeReview &review, const QString &message, bool pushAfter = false);
 
@@ -202,7 +203,8 @@ public:
   QFuture<git::Result> fetch(const git::Remote &remote, bool tags,
                              bool interactive, LogEntry *parent,
                              QStringList *submodules, bool prune, int depth = 0,
-                             const QStringList &refspecs = {}, const QStringList &remember = {});
+                             const QStringList &refspecs = {}, const QStringList &remember = {},
+                             bool automatic = false);
   void promptToFetchMore();
   void promptToSetDepth();
   void queryRemoteHeads(const git::Remote &remote,
@@ -261,13 +263,15 @@ public:
 
   // push
   void promptToForcePush(const git::Remote &remote = git::Remote(),
-                         const git::Reference &src = git::Reference());
+                         const git::Reference &src = git::Reference(),
+                         const QString &destination = QString());
 
   void push(const git::Remote &remote = git::Remote(),
             const git::Reference &src = git::Reference(),
             const QString &dst = QString(), bool setUpstream = false,
             bool force = false, bool tags = false,
-            const std::function<void(bool)> &completed = {});
+            const std::function<void(bool)> &completed = {},
+            const git::Id &lease = git::Id());
 
   // commit
   bool commit(const git::Signature &author, const git::Signature &commiter,
@@ -390,6 +394,9 @@ private slots:
 signals:
   void commitCreated();
   void remoteOperationFinished(const QString &operation, bool success);
+  void fetchAvailabilityChanged(const QString &path, const QString &remote,
+      const QString &expectedUrl, const QString &currentUrl, bool success,
+      const QString &reason);
   void checkoutSucceeded();
   void statusChanged(bool dirty);
   void loadingChanged(bool loading);

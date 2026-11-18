@@ -360,7 +360,12 @@ private slots:
     QVERIFY(run(flow, git::GitFlow::initializeArguments(true, "main", "", {}), "team"));
     QCOMPARE(flow.configuration().remote, "team");
     git::GitFlow::Options options;
+    git(directory.path(), {"config", "branch.autoSetupMerge", "inherit"});
+    git(directory.path(), {"config", "branch.autoSetupRebase", "always"});
     QVERIFY(run(flow, git::GitFlow::operationArguments("feature", "start", "shared", options)));
+    QVERIFY(git(directory.path(), {"for-each-ref", "--format=%(upstream)", "refs/heads/feature/shared"}).isEmpty());
+    QCOMPARE(git(directory.path(), {"config", "branch.autoSetupMerge"}), QByteArray("inherit"));
+    QCOMPARE(git(directory.path(), {"config", "branch.autoSetupRebase"}), QByteArray("always"));
     write(directory.path(), "shared.txt", "shared content\n");
     git(directory.path(), {"add", "."});
     git(directory.path(), {"commit", "-m", "Shared feature"});
@@ -373,6 +378,7 @@ private slots:
     QVERIFY(run(peerFlow, git::GitFlow::initializeArguments(true, "main", "", {})));
     QVERIFY(run(peerFlow, git::GitFlow::operationArguments("feature", "track", "shared", options)));
     QCOMPARE(peerFlow.currentBranch(), "feature/shared");
+    QCOMPARE(git(peer.path(), {"rev-parse", "--abbrev-ref", "@{upstream}"}), QByteArray("origin/feature/shared"));
     QCOMPARE(git(peer.path(), {"show", "HEAD:shared.txt"}), QByteArray("shared content"));
   }
   void integrateParent_data() { featureRoundTrip_data(); }

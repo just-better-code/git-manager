@@ -23,6 +23,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTimer>
+#include <QToolButton>
 
 class TestBranchNaming : public QObject {
   Q_OBJECT
@@ -52,9 +53,9 @@ class TestBranchNaming : public QObject {
       git(root, {"branch", "-M", "main"});
     }
   };
-  static void screenshot(QWidget *widget, const QString &name) {
+  static bool screenshot(QWidget *widget, const QString &name) {
     const auto path = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
-    if (!path.isEmpty()) { QDir().mkpath(path); widget->grab().save(QDir(path).filePath(name)); }
+    return path.isEmpty() || (QDir().mkpath(path) && widget->grab().save(QDir(path).filePath(name)));
   }
 private slots:
   void initTestCase() {
@@ -191,16 +192,38 @@ private slots:
     QPointer<GitFlowDialog> dialog = new GitFlowDialog(view);
     dialog->selectOperation("feature", "start");
     dialog->show();
-    const auto name = dialog->findChild<QComboBox *>("FlowBranchName");
+    QVERIFY(screenshot(dialog, "flow-start-feature-before-geometry.png"));
+    const auto name = dialog->findChild<QLineEdit *>("FlowStartName");
     const auto operation = dialog->findChild<QComboBox *>("FlowOperation");
     const auto prefix = dialog->findChild<QLineEdit *>("FlowFeaturePrefix");
     const auto run = dialog->findChild<QPushButton *>("RunGitFlow");
     QVERIFY(name && operation && prefix && run);
+    QVERIFY(name->isVisible());
+    QVERIFY(!dialog->findChild<QComboBox *>("FlowBranchName")->isVisible());
+    QVERIFY(!dialog->findChild<QToolButton *>("AdvancedFlowFinish")->isVisible());
+    QCOMPARE(dialog->width(), 300);
+    QVERIFY(name->width() >= dialog->width() - 40);
+    const auto startPoint = dialog->findChild<QComboBox *>("FlowStartPoint");
+    const auto startFetch = dialog->findChild<QComboBox *>("FlowStartFetch");
+    QVERIFY(startPoint && startFetch && startPoint->isVisible() && startFetch->isVisible());
+    const auto fits = [dialog](QWidget *field) {
+      const QRect bounds(field->mapTo(dialog, QPoint(0, 0)), field->size());
+      return dialog->contentsRect().contains(bounds);
+    };
+    QVERIFY(fits(name));
+    QVERIFY(fits(startPoint));
+    QVERIFY(fits(startFetch));
     const auto configuredPrefix = prefix->text();
-    name->setEditText("demo topic");
-    QCOMPARE(name->currentText(), QString("demo_topic"));
+    name->setText("demo topic");
+    QCOMPARE(name->text(), QString("demo_topic"));
     QCOMPARE(prefix->text(), configuredPrefix);
-    screenshot(dialog, "normalized-flow-start.png");
+    QVERIFY(screenshot(dialog, "flow-start-feature-300.png"));
+    dialog->resize(520, dialog->height());
+    QCOMPARE(dialog->width(), 520);
+    QVERIFY(fits(name));
+    QVERIFY(fits(startPoint));
+    QVERIFY(fits(startFetch));
+    QVERIFY(screenshot(dialog, "flow-start-feature-expanded.png"));
     run->click();
     QTRY_COMPARE_WITH_TIMEOUT(git(fixture.root, {"branch", "--show-current"}), (configuredPrefix + "demo_topic").toUtf8(), 30000);
     QTRY_VERIFY_WITH_TIMEOUT(dialog.isNull(), 30000);

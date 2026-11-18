@@ -31,6 +31,11 @@ NewBranchDialog::NewBranchDialog(const git::Repository &repo,
 
   auto kinds = ReferenceView::InvalidRef | ReferenceView::RemoteBranches;
   mUpstream = new ReferenceList(repo, kinds, this);
+  mUpstream->setObjectName("NewBranchUpstream");
+  mUpstream->setEnabled(false);
+  mTrack = new QCheckBox(tr("Track a remote branch"), this);
+  mTrack->setObjectName("NewBranchTrack");
+  connect(mTrack, &QCheckBox::toggled, mUpstream, &QWidget::setEnabled);
 
   kinds = ReferenceView::AllRefs;
   if (commit.isValid())
@@ -52,6 +57,7 @@ NewBranchDialog::NewBranchDialog(const git::Repository &repo,
   }
   form->addRow(QString(), mCheckout);
 
+  form->addRow(QString(), mTrack);
   form->addRow(tr("Upstream:"), mUpstream);
 
   QDialogButtonBox *buttons = new QDialogButtonBox(this);
@@ -78,7 +84,7 @@ NewBranchDialog::NewBranchDialog(const git::Repository &repo,
   // Populate name and start point when upstream changes.
   connect(mUpstream, &ReferenceList::referenceSelected,
           [this](const git::Reference &ref) {
-            if (ref.isValid()) {
+            if (mTrack->isChecked() && ref.isValid()) {
               if (mName->text().isEmpty())
                 mName->setText(ref.name().section('/', -1));
               mRefs->select(ref);
@@ -93,5 +99,5 @@ bool NewBranchDialog::checkout() const { return mCheckout->isChecked(); }
 git::Commit NewBranchDialog::target() const { return mRefs->target(); }
 
 git::Reference NewBranchDialog::upstream() const {
-  return mUpstream->currentReference();
+  return mTrack->isChecked() ? mUpstream->currentReference() : git::Reference();
 }
