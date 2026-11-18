@@ -1,5 +1,19 @@
 # Вхідні репорти
 
+## B097–B102 — Worktree Delete, viewport diff, tracking/Push, закриття помилок і Pull після rebase
+
+- Нові репорти користувача 2026-11-17; реалізацію розпочато окремими виконавцями, збірка централізована після freeze.
+- B097: Delete Branch перевіряє зайнятість worktree, показує шлях і пропонує явне видалення linked worktree та гілки; dirty removal — лише з окремим force-підтвердженням.
+- B098: поява сторонніх changed files не скидає позицію поточного diff.
+- B099/B102: нова гілка не успадковує базовий upstream; перший Push публікує однойменну гілку з tracking після успіху. Для вже налаштованої різнойменної цілі — явний вибір.
+- B100: видиме Close, Escape та хрестик у діалогах помилок, включно з Fetch/Push та modal parenting.
+- B101: Pull розпізнає patch-equivalent історію після серверного rebase й пропонує явну синхронізацію без merge зі збереженням унікальних комітів і recovery.
+- Цільовий пакет — 0.9.17. Особисте схвалення після доставки очікується.
+- Доставлено `build/packages/git-manager_0.9.17_amd64.deb`, SHA-256 `5ca8ac300225fe7f3cca3a7862905ff4664e00b82715f4714e82a7e61ca40c3c`. Package verifier пройшов launcher/runtime/engine/startup та APT upgrade simulation 0.9.16 → 0.9.17. Код зафіксовано в `feeca65f`.
+- Цільові GitFlow, SideBySideDiff, InteractiveRebase, BranchTracking, LogErrorDialogs пройшли; після інтеграційних виправлень RemoteActions, PushWorkflow та PullRebase також пройшли без failures. Workspace viewport Main/History — 4 pass, без skips; screenshots `build/verification/b097/refresh-viewport-{main,history}.png` переглянуті. Виявлені стартовий invalid-diff crash та regression звичайного divergent Pull виправлено до пакування; Push fixtures усунули autofetch race і припущення про server hooks у local transport.
+- Межі: rewritten-history пропозиція консервативна для лінійних unambiguous patches; merge/shallow/repeated patches потребують явної інтеграції. Синхронізація не викликає завершальний auto-Push у Sync. Locked/main/current/pending worktree не видаляються; force в іншому linked worktree потребує окремого підтвердження втрати файлів.
+- GitHub Actions для `feeca65f`: [44112121220](https://github.com/just-better-code/git-manager/actions/runs/44112121220) — success. Особиста перевірка користувачем залишається відкритою.
+
 ## B096 — Центральна смуга повнорозмірного diff як у головному вікні
 
 - Уточнення користувача 2026-11-13: роздільник у новому diff-вікні має бути таким самим, як у diff головного вікна, а не звичайним поділом двох редакторів.
@@ -17,6 +31,12 @@
 - Репорт користувача 2026-11-13: дозволити редагування змінених файлів безпосередньо з diff; визначати перейменування замість незалежних видалень/додавань.
 - Окремі виконавці: редагування Working із захистом чернеток/зовнішніх змін; rename detection та правильні Stage/Unstage/Discard для обох шляхів. Цільові перевірки на тимчасових репозиторіях, централізована збірка й пакет після freeze.
 - Доставлено `build/packages/git-manager_0.9.14_amd64.deb`, SHA-256 `3bebc3bcbe55f9351e72da3ddc3cdbf9f873a31133c67656e66ea8140241be84`. Inline Edit Working Tree / Save / Cancel Editing доступні для робочого порівняння в Main/History; BOM/CRLF/EOF, Enter, Undo, refresh/selection/close і stale save перевірені. Rename до staging та в історії має один old→new запис, пошук за обома іменами, paired Stage/Unstage/Discard зі збереженням стороннього staging/Working. RenameTracking **6 pass**, SideBySideDiff **48 pass**, Workspace **5 pass**; DiscardSelection та IndexEditorState пройшли, без skips. Main/History screenshots переглянуті; package verifier перевірив launcher/engine/runtime/startup та APT simulation. CI доповнений новими сценаріями; останній опублікований run `42060390691` успішний, ці зміни перевірені локально. Особисте схвалення користувача очікується.
+
+## B092 — Не встановлюється переданий пакет
+
+- Репорт користувача 2026-11-11: пакет не встановлюється, тексту помилки немає. Уточнюється, на якому кроці зупиняється відкриття/встановлення.
+- Read-only перевірка: встановлено 0.9.11; APT simulation дозволяє оновлення до локальної 0.9.13 без нових залежностей і видалень. Діагностика способу відкриття .deb та перевірка пакета тривають; виконавець перевіряє шлях доставки.
+- Повторний package verifier пройшов: 0.9.13 запускається, engine 2.1.0, launcher/runtime та APT simulation коректні; SHA-256 збігається з B091. Виконавець перевірив MIME фактичного файла та встановлені Discover/PackageKit: явної несправності association немає, запуск інсталятора не перевірено. Повторно передано пряме посилання на пакет і команду `sudo apt install` з абсолютним шляхом. Причина користувацького збою й фактичне встановлення ще не підтверджені; код і пакет не змінювалися.
 
 ## B091 — Кнопка Stash у помилці заблокованого Merge
 
