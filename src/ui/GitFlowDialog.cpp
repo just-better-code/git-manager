@@ -587,26 +587,39 @@ void GitFlowDialog::updateNames() {
     return;
   }
   QString name = mName->currentText();
+  // Take an independent snapshot before changing the editable combo model;
+  // Qt 6.4 CI exposed NUL characters after repeated clear/reinsert.
+  name.detach();
   if (op == "track" && (mPreviousOperation != "track" || topic != mPreviousTopic)) name.clear();
   bool preserve = topic == mPreviousTopic;
   mPreviousTopic = topic;
   mPreviousOperation = op;
-  mName->clear();
-  if (op == "track")
-    mName->addItems(mFlow.trackableBranches(topic));
-  else if (op != "start")
-    mName->addItems(mFlow.branches(topic));
-  QString current = mFlow.currentName(topic);
+  const auto candidates = op == "track" ? mFlow.trackableBranches(topic)
+      : op == "start" ? QStringList{} : mFlow.branches(topic);
+  QStringList displayed;
+  for (int row = 0; row < mName->count(); ++row)
+    displayed << mName->itemText(row);
+  if (displayed != candidates) {
+    QSignalBlocker blocker(mName);
+    mName->clear();
+    mName->addItems(candidates);
+  }
+  const auto current = mFlow.currentName(topic);
+  QString desired;
   if (op == "track") {
-    if (preserve && !name.isEmpty()) mName->setCurrentText(name);
-    else if (mName->count()) mName->setCurrentIndex(0);
-    else mName->setEditText(QString());
+    // A Track draft may be a manually entered name not yet in the cached refs.
+    desired = preserve && !name.isEmpty() ? name : candidates.value(0);
   } else if (preserve && !name.isEmpty() && mName->findText(name) >= 0)
-    mName->setCurrentText(name);
+    desired = name;
   else if (op != "start" && !current.isEmpty() && mName->findText(current) >= 0)
-    mName->setCurrentText(current);
-  else if (op == "track")
-    mName->setEditText(name);
+    desired = current;
+  else
+    desired = candidates.value(0);
+  const auto desiredRow = mName->findText(desired);
+  if (desiredRow >= 0 && mName->currentIndex() != desiredRow)
+    mName->setCurrentIndex(desiredRow);
+  if (mName->currentText() != desired)
+    mName->setEditText(desired);
   bool finish = op == "finish";
   mKeep->setEnabled(finish);
   mKeep->hide(); mDeleteLocal->setVisible(finish);

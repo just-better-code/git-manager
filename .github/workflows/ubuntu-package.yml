@@ -1,0 +1,157 @@
+name: Ubuntu packages
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+      arch:
+        required: true
+        type: string
+    outputs:
+      verified-package-artifact:
+        value: ${{ jobs.ubuntu.outputs.verified-package-artifact }}
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    name: Ubuntu 24.04 (${{ inputs.arch }}) — build, test and packages
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    outputs:
+      verified-package-artifact: ${{ steps.package-artifact.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD_JOBS: '2'
+      QT_QPA_PLATFORM: offscreen
+      GIT_MANAGER_GIT_FLOW: ${{ github.workspace }}/build/tools/git-flow
+      GIT_MANAGER_SCREENSHOT_DIR: ${{ github.workspace }}/build/verification/ci
+      PACKAGE_ARCH: ${{ inputs.arch }}
+    steps:
+      - name: Checkout sources and direct submodules
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - name: Install build and package dependencies
+        run: |
+          test "$(dpkg --print-architecture)" = "$PACKAGE_ARCH"
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential cmake ninja-build pkg-config git python3 dbus-daemon dbus-bin \
+            qt6-base-dev qt6-5compat-dev qt6-svg-dev qt6-tools-dev qt6-tools-dev-tools \
+            libssl-dev libssh2-1-dev zlib1g-dev desktop-file-utils dpkg-dev \
+            curl file patchelf xvfb xauth fonts-dejavu-core qt6-wayland qt6-qpa-plugins
+
+      - name: Prepare Git fixtures and pinned Git Flow engine
+        run: |
+          git config --global user.name 'Git Manager CI'
+          git config --global user.email 'ci@example.invalid'
+          git config --global commit.gpgsign false
+          bash scripts/setup-git-flow.sh
+          test -x "$GIT_MANAGER_GIT_FLOW"
+          "$GIT_MANAGER_GIT_FLOW" version
+
+      - name: Configure Release
+        run: |
+          bash scripts/dev.sh configure -G Ninja
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$(cat build/release/Version.txt)"
+          fi
+
+      - name: Build application and core workflow tests
+        run: |
+          cmake --build build/release --parallel "$BUILD_JOBS" --target \
+            gittyup test_GitFlow test_GitFlowSequentialRecovery test_FlowToolbar \
+            test_FlowFinishOptions test_GitFlowRemoteStart test_DiscardSelection \
+            test_SettingsDialog test_DiffChecks test_ToolbarMenus test_CommandIcons test_Workspace \
+            test_OperationErrors test_LogErrorDialogs test_BranchNaming test_ClipboardActions test_ConflictSolver \
+            test_FilePresentation test_CommitWorkflow test_CommitGraphPicker test_MergeTarget test_RepositoryGroups \
+            test_CommitPublication test_BranchTracking test_InteractiveRebase test_NativeHistoryRoutes \
+            test_SubtreeWorkflow test_SplitCheckpointGc test_SideBySideDiff test_RenameTracking test_commitMessageTemplate \
+            test_PullRebase test_PushWorkflow test_RemoteActions \
+            test_ConflictBlocks test_SelectiveStash test_HistoryActions test_SingleInstance \
+            test_IndexStagingFailures test_IndexEditorState test_CommitAuthorCommitter \
+            test_HotkeyPersistence test_Worktrees test_ReflogRecovery test_NativeReplay test_NativeReplayOwnership test_RewordCommit \
+            test_HistoricalChanges test_HistoricalChangesOwnership test_AtomicSaveFile
+
+      - name: Verify Git Flow, file operations and controls
+        run: |
+          ctest --test-dir build/release --parallel "$BUILD_JOBS" \
+            --output-on-failure --no-tests=error --timeout 300 \
+            --output-junit "$GITHUB_WORKSPACE/build/ci-results.xml" \
+            -R '^(GitFlow|GitFlowSequentialRecovery|FlowToolbar|FlowFinishOptions|GitFlowRemoteStart|DiscardSelection|SettingsDialog|DiffChecks|ToolbarMenus|CommandIcons|OperationErrors|LogErrorDialogs|BranchNaming|ClipboardActions|ConflictSolver|ConflictBlocks|SelectiveStash|HistoryActions|SingleInstance|FilePresentation|CommitWorkflow|CommitGraphPicker|MergeTarget|RepositoryGroups|CommitPublication|BranchTracking|InteractiveRebase|NativeHistoryRoutes|SubtreeWorkflow|SplitCheckpointGc|RenameTracking|commitMessageTemplate|PullRebase|PushWorkflow|RemoteActions|IndexStagingFailures|IndexEditorState|CommitAuthorCommitter|HotkeyPersistence|Worktrees|ReflogRecovery|NativeReplay|NativeReplayOwnership|RewordCommit|HistoricalChanges|HistoricalChangesOwnership|AtomicSaveFile)$'
+
+      - name: Verify Main and History workspaces
+        run: |
+          mkdir -p "$GIT_MANAGER_SCREENSHOT_DIR"
+          if ! build/release/test/Workspace \
+            fileFiltersKeepPresentationSeparateFromStaging historyMetadataFitsNarrowPanel \
+            conflictResolutionIsAccessibleFromSideBySideDefault perspectivesKeepFilesGraphAndChangesVisible \
+            flowRecoveryUsesJournalWhileDetached flowSupportStartsFromSelectedTag \
+            flowDialogSelectsCurrentTopicBranch commitDialogUsesNativeStagedContentAndRetainsDraft \
+            largeComparisonPreservesRendererAndCancelsStaleResults forcedTrackedComparisonKeepsIndexAndWorkingSides \
+            historicalImagesNeverLoadReintroducedWorkingBytes unifiedSearchAndChangeNavigationUseVisibleEditors \
+            loadingSelectionKeepsOnlyLatestPaneCommitScope \
+            doubleClickDiffWindowEditsWorkingSafely \
+            doubleClickDiffWindowConnectionsMatchMainDiff \
+            backgroundRefreshRetainsDiffViewport \
+            -o build/ci-workspace.txt,txt; then
+            cat build/ci-workspace.txt
+            exit 1
+          fi
+          cat build/ci-workspace.txt
+          build/release/test/SideBySideDiff actionCenteredInLongInsertion \
+            canonicalBlockActionsFollowSourceAndTarget centerCannotResizeAndSidesRemainEqual \
+            refreshRetainsSourceViewportAndCursor refreshRetainsExpandedContext
+
+      - name: Build and verify Ubuntu package
+        run: |
+          bash scripts/dev.sh package
+          package="build/packages/git-manager_$(cat build/release/DebianVersion.txt)_$(dpkg --print-architecture).deb"
+          bash scripts/dev.sh verify-package "$package"
+          docker build --target runtime -t git-manager-runtime:ubuntu24.04 pack/ubuntu
+          bash scripts/package-compatible.sh verify "$package"
+          package_name=${package##*/}
+          (cd build/packages && sha256sum "$package_name" > "$package_name.sha256")
+          if [[ "$PACKAGE_ARCH" == amd64 ]]; then
+            cp build/release/Version.txt build/packages/Version.txt
+          fi
+
+      - name: Build and verify portable AppImage
+        run: |
+          bash scripts/package-appimage.sh
+          package="build/packages/git-manager_$(cat build/release/Version.txt)_$(uname -m).AppImage"
+          docker build -t git-manager-appimage-runtime:ubuntu24.04 pack/appimage
+          docker run --rm -v "$GITHUB_WORKSPACE:/source:ro" \
+            git-manager-appimage-runtime:ubuntu24.04 bash /source/scripts/verify-appimage.sh "/source/$package"
+          package_name=${package##*/}
+          (cd build/packages && sha256sum "$package_name" > "$package_name.sha256")
+
+      - name: Upload verified Linux packages
+        id: package-artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: git-manager-ubuntu-24.04-${{ inputs.arch }}-${{ github.sha }}
+          path: build/packages/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload test reports and UI screenshots
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: git-manager-ci-reports-${{ inputs.arch }}-${{ github.sha }}
+          path: |
+            build/ci-results.xml
+            build/ci-workspace.txt
+            build/release/Testing/Temporary/
+            build/verification/ci/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -10,7 +10,10 @@ import {releaseFiles, publishRelease} from './publish-release.mjs';
 
 const sha = 'a'.repeat(40), repository = 'fixture/git-manager', version = '0.9.0';
 const digest = bytes => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-const files = ['git-manager_0.9.0_amd64.deb', 'git-manager_0.9.0_amd64.deb.sha256', 'Version.txt']
+const platforms = ['git-manager_0.9.0_amd64.deb', 'git-manager-0.9.0-1.x86_64.rpm',
+  'git-manager_0.9.0_x86_64.AppImage', 'git-manager_0.9.0_arm64.dmg', 'git-manager_0.9.0_x86_64.dmg',
+  'git-manager_0.9.0_arm64.deb', 'git-manager-0.9.0-1.aarch64.rpm', 'git-manager_0.9.0_aarch64.AppImage'];
+const files = [...platforms.flatMap(name => [name, `${name}.sha256`]), 'Version.txt']
   .map(name => { const bytes = Buffer.from(`fixture ${name}`); return {name, bytes, digest: digest(bytes)}; });
 
 function server({tag = null, draft, existing = [], annotated = false, failUpload = false, race = false, legacyDigest = false} = {}) {
@@ -54,7 +57,7 @@ const publish = state => publishRelease({repository, sha, version, files, token:
 
 test('new release uploads all exact bytes before publication; rerun makes no writes', async () => {
   const state = server(); await publish(state);
-  assert.equal(state.tag, sha); assert.equal(state.release.draft, false); assert.equal(state.assets.length, 3);
+  assert.equal(state.tag, sha); assert.equal(state.release.draft, false); assert.equal(state.assets.length, files.length);
   for (const file of files) assert.deepEqual(state.assets.find(asset => asset.name === file.name).bytes, file.bytes);
   const count = state.writes.length; await publish(state); assert.equal(state.writes.length, count);
   assert.equal(state.writes.at(-1).method, 'PATCH');
@@ -62,12 +65,12 @@ test('new release uploads all exact bytes before publication; rerun makes no wri
 test('interrupted draft is retryable and already uploaded assets are retained', async () => {
   const state = server({failUpload: true}); await assert.rejects(publish(state), /HTTP 500/);
   assert.equal(state.release.draft, true); assert.equal(state.tag, sha);
-  await publish(state); assert.equal(state.release.draft, false); assert.equal(state.assets.length, 3);
+  await publish(state); assert.equal(state.release.draft, false); assert.equal(state.assets.length, files.length);
 });
 test('resume draft with one asset and verify legacy asset bytes without digest', async () => {
   const state = server({tag: sha, draft: true, existing: [files[0]], legacyDigest: true});
-  await publish(state); assert.equal(state.assets.length, 3);
-  assert.equal(state.writes.filter(write => write.path === '/releases/7/assets').length, 2);
+  await publish(state); assert.equal(state.assets.length, files.length);
+  assert.equal(state.writes.filter(write => write.path === '/releases/7/assets').length, files.length - 1);
 });
 test('conflicting version/tag refuses every mutation', async () => {
   const state = server({tag: 'c'.repeat(40)}); await assert.rejects(publish(state), /another commit/); assert.equal(state.writes.length, 0);
@@ -98,28 +101,64 @@ test('annotated matching tag is accepted and concurrent tag creation is rechecke
   await publish(server({tag: sha, annotated: true}));
   const state = server({race: true}); await publish(state); assert.equal(state.tag, sha);
 });
-test('actual Debian metadata/checksum/project version contract rejects tampering', async () => {
+test('actual Debian metadata and eight-package transport contract reject missing, renamed and corrupt artifacts', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'git-manager-release-'));
   try {
     const packageRoot = join(dir, 'package'); await mkdir(join(packageRoot, 'DEBIAN'), {recursive: true});
     await writeFile(join(packageRoot, 'DEBIAN/control'), 'Package: git-manager\nVersion: 0.9.0\nArchitecture: amd64\nMaintainer: Fixture <fixture@example.invalid>\nDescription: Release fixture\n');
     const artifact = join(dir, 'artifact'); await mkdir(artifact);
-    let name = 'git-manager_0.9.0_amd64.deb';
-    execFileSync('dpkg-deb', ['--build', packageRoot, join(artifact, name)], {stdio: 'ignore'});
-    const bytes = await readFile(join(artifact, name));
-    await writeFile(join(artifact, `${name}.sha256`), `${digest(bytes).slice(7)}  ${name}\n`);
+    async function writeAsset(name, bytes) {
+      await writeFile(join(artifact, name), bytes);
+      await writeFile(join(artifact, `${name}.sha256`), `${digest(bytes).slice(7)}  ${name}\n`);
+    }
+    // Transport fixtures only: native package-bearing jobs perform the actual
+    // RPM installation, AppImage extraction and macOS mount/start checks.
+    const rpm = Buffer.from([0xed, 0xab, 0xee, 0xdb]);
+    const image = Buffer.alloc(64);
+    Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1]).copy(image);
+    Buffer.from([0x41, 0x49, 2]).copy(image, 8); image.writeUInt16LE(62, 18);
+    const dmg = Buffer.alloc(512); dmg.write('koly');
+    const armImage = Buffer.from(image); armImage.writeUInt16LE(183, 18);
+    await writeAsset(platforms[1], rpm);
+    await writeAsset(platforms[2], image);
+    await writeAsset(platforms[3], dmg);
+    await writeAsset(platforms[4], dmg);
+    await writeAsset(platforms[6], rpm);
+    await writeAsset(platforms[7], armImage);
+    async function buildDeb(name, arch, pkgVersion = '0.9.0') {
+      await writeFile(join(packageRoot, 'DEBIAN/control'), `Package: git-manager\nVersion: ${pkgVersion}\nArchitecture: ${arch}\nMaintainer: Fixture <fixture@example.invalid>\nDescription: Release fixture\n`);
+      execFileSync('dpkg-deb', ['--build', packageRoot, join(artifact, name)], {stdio: 'ignore'});
+      await writeAsset(name, await readFile(join(artifact, name)));
+    }
+    await buildDeb(platforms[0], 'amd64');
+    await buildDeb(platforms[5], 'arm64');
     await writeFile(join(artifact, 'Version.txt'), '0.9.0');
     await writeFile(join(dir, 'CMakeLists.txt'), 'set(GITTYUP_VERSION_MAJOR 0)\nset(GITTYUP_VERSION_MINOR 9)\nset(GITTYUP_VERSION_PATCH 0)\n');
-    assert.equal((await releaseFiles(artifact, dir)).files.length, 3);
-    await rm(join(artifact, name)); await rm(join(artifact, `${name}.sha256`));
-    name = 'git-manager_0.9.0-2_amd64.deb';
-    await writeFile(join(packageRoot, 'DEBIAN/control'), 'Package: git-manager\nVersion: 0.9.0-2\nArchitecture: amd64\nMaintainer: Fixture <fixture@example.invalid>\nDescription: Release fixture\n');
-    execFileSync('dpkg-deb', ['--build', packageRoot, join(artifact, name)], {stdio: 'ignore'});
-    const revised = await readFile(join(artifact, name));
-    await writeFile(join(artifact, `${name}.sha256`), `${digest(revised).slice(7)}  ${name}\n`);
-    const revisionRelease = await releaseFiles(artifact, dir);
-    assert.equal(revisionRelease.version, '0.9.0'); assert.equal(revisionRelease.files.length, 3);
-    await writeFile(join(artifact, `${name}.sha256`), `${'0'.repeat(64)}  ${name}\n`);
+    assert.equal((await releaseFiles(artifact, dir)).files.length, files.length);
+    await rm(join(artifact, platforms[3]));
+    await assert.rejects(releaseFiles(artifact, dir), /eight platform packages/);
+    await writeAsset(platforms[3], dmg);
+    await writeAsset(platforms[2], Buffer.from('not an appimage'));
+    await assert.rejects(releaseFiles(artifact, dir), /Type 2 AppImage/);
+    await writeAsset(platforms[2], image);
+    await writeAsset(platforms[7], image);
+    await assert.rejects(releaseFiles(artifact, dir), /native Type 2 AppImage/);
+    await writeAsset(platforms[7], armImage);
+    await writeAsset(platforms[1], Buffer.from('not an RPM'));
+    await assert.rejects(releaseFiles(artifact, dir), /RPM package signature/);
+    await writeAsset(platforms[1], rpm);
+    await writeAsset(platforms[4], Buffer.from('not a DMG'));
+    await assert.rejects(releaseFiles(artifact, dir), /Invalid macOS disk image/);
+    await writeAsset(platforms[4], dmg);
+    await writeFile(join(artifact, `${platforms[3]}.sha256`), 'invalid');
+    await assert.rejects(releaseFiles(artifact, dir), /SHA-256/);
+    await writeAsset(platforms[3], dmg);
+    await buildDeb(platforms[5], 'amd64');
+    await assert.rejects(releaseFiles(artifact, dir), /Debian package metadata/);
+    await buildDeb(platforms[5], 'arm64', '0.9.0-2');
+    await assert.rejects(releaseFiles(artifact, dir), /Debian package metadata/);
+    await buildDeb(platforms[5], 'arm64');
+    await writeFile(join(artifact, `${platforms[0]}.sha256`), `${'0'.repeat(64)}  ${platforms[0]}\n`);
     await assert.rejects(releaseFiles(artifact, dir), /SHA-256/);
     await writeFile(join(artifact, 'Version.txt'), '0.9.1');
     await assert.rejects(releaseFiles(artifact, dir), /checked-out project/);

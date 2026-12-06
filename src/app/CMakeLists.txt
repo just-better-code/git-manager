@@ -4,7 +4,14 @@ set(RSRC_DIR ${CMAKE_SOURCE_DIR}/rsrc)
 option(GENERATE_APPDATA "Create appdata/metadata file" OFF)
 
 if(APPLE)
-  set(ICON ${RSRC_DIR}/Gittyup.icns)
+  set(ICON "${CMAKE_CURRENT_BINARY_DIR}/GitManager.icns")
+  add_custom_command(
+    OUTPUT "${ICON}"
+    COMMAND bash "${CMAKE_SOURCE_DIR}/scripts/create-macos-icon.sh"
+                 "${RSRC_DIR}/git-manager.png" "${ICON}"
+    DEPENDS "${RSRC_DIR}/git-manager.png"
+            "${CMAKE_SOURCE_DIR}/scripts/create-macos-icon.sh"
+    VERBATIM)
   set(APP_IMPL_FILE Application_mac.mm)
   set(THEME_IMPL_FILE CustomTheme_mac.mm)
 elseif(WIN32)
@@ -117,9 +124,9 @@ if(WIN32)
 elseif(APPLE)
   set_target_properties(
     gittyup
-    PROPERTIES INSTALL_RPATH "/usr/local/qt;@loader_path/../Frameworks"
+    PROPERTIES INSTALL_RPATH "@loader_path/../Frameworks"
                MACOSX_BUNDLE_INFO_PLIST ${RSRC_DIR}/Info.plist.in
-               MACOSX_BUNDLE_ICON_FILE ${GITTYUP_NAME}
+               MACOSX_BUNDLE_ICON_FILE "GitManager.icns"
                MACOSX_BUNDLE_BUNDLE_NAME ${GITTYUP_NAME}
                MACOSX_BUNDLE_BUNDLE_VERSION ${GITTYUP_VERSION}
                MACOSX_BUNDLE_LONG_VERSION_STRING ${GITTYUP_VERSION}
@@ -159,42 +166,10 @@ install(
   COMPONENT ${GITTYUP_NAME})
 
 if(APPLE)
-  get_target_property(QT_LIBRARY Qt6::Core LOCATION)
-  get_filename_component(QT_FRAMEWORK ${QT_LIBRARY} DIRECTORY)
-  get_filename_component(RPATH ${QT_FRAMEWORK} DIRECTORY)
-
-  # Fixup relauncher RPATH.
-  set(RELAUNCHER ${CONTENTS_DIR}/MacOS/gittyup-relauncher)
-  install(
-    CODE "execute_process(COMMAND
-		${CMAKE_INSTALL_NAME_TOOL} -delete_rpath \"${RPATH}\"
-	  \"\${CMAKE_INSTALL_PREFIX}/${RELAUNCHER}\"
-  )
-execute_process(COMMAND
-	${CMAKE_INSTALL_NAME_TOOL} -add_rpath \"/usr/local/qt\"
-	  \"\${CMAKE_INSTALL_PREFIX}/${RELAUNCHER}\"
-  )
-execute_process(COMMAND
-	${CMAKE_INSTALL_NAME_TOOL} -add_rpath \"@loader_path/../Frameworks\"
-	  \"\${CMAKE_INSTALL_PREFIX}/${RELAUNCHER}\"
-  )"
-    COMPONENT ${GITTYUP_NAME})
-
-  # Fixup indexer RPATH.
-  set(INDEXER ${CONTENTS_DIR}/MacOS/gittyup-indexer)
-  install(
-    CODE "execute_process(COMMAND
-		${CMAKE_INSTALL_NAME_TOOL} -delete_rpath \"${RPATH}\"
-	  \"\${CMAKE_INSTALL_PREFIX}/${INDEXER}\"
-  )
-execute_process(COMMAND
-	${CMAKE_INSTALL_NAME_TOOL} -add_rpath \"/usr/local/qt\"
-	  \"\${CMAKE_INSTALL_PREFIX}/${INDEXER}\"
-  )
-execute_process(COMMAND
-	${CMAKE_INSTALL_NAME_TOOL} -add_rpath \"@loader_path/../Frameworks\"
-	  \"\${CMAKE_INSTALL_PREFIX}/${INDEXER}\"
-  )"
+  # Install helper targets after the application bundle copy so their build
+  # RPATHs are replaced by the installed bundle-relative RPATHs.
+  install(TARGETS gittyup-indexer gittyup-relauncher git-manager-commit-job
+    RUNTIME DESTINATION ${CONTENTS_DIR}/MacOS
     COMPONENT ${GITTYUP_NAME})
 else()
   # Windows and UNIX must be ./ otherwise it is interpreted as absolute path

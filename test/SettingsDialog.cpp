@@ -2,6 +2,9 @@
 #include "conf/Settings.h"
 #include "dialogs/SettingsDialog.h"
 #include "git/Config.h"
+#ifdef Q_OS_LINUX
+#include "cli/Installer_linux.h"
+#endif
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -30,6 +33,7 @@ private slots:
   void credentialHelperChangesRequireAnExplicitChoice();
   void identityWriteFailureRestoresActualValuesAndShowsError();
   void launcherShortcutRequiresApplyAndProtectsExistingFiles();
+  void appImageLauncherUsesPersistentArchive();
   void toolsKeepEditorAndShellCommandsWithoutExternalDiffMerge();
   void pageChangesAndReshowPreserveWindowSize();
   void pagesUseOnlyNecessaryVerticalScrolling();
@@ -330,6 +334,43 @@ void TestSettingsDialog::launcherShortcutRequiresApplyAndProtectsExistingFiles()
   QVERIFY(apply->isEnabled());
   QCOMPARE(settings->value(Setting::Id::TerminalPath).toString(), location);
   QVERIFY(!QFileInfo::exists(path->text()));
+#endif
+}
+
+void TestSettingsDialog::appImageLauncherUsesPersistentArchive() {
+#ifndef Q_OS_LINUX
+  QSKIP("AppImage launcher resolution is Linux-specific.");
+#else
+  QTemporaryDir fixture;
+  QVERIFY(fixture.isValid());
+  const QDir root(fixture.path());
+  QVERIFY(root.mkpath("mount/usr/bin"));
+  const auto appDir = root.filePath("mount");
+  const auto packaged = root.filePath("mount/usr/bin/git-manager");
+  const auto appRun = root.filePath("mount/AppRun");
+  const auto archive = root.filePath("Git Manager.AppImage");
+  const auto unrelated = root.filePath("system-git-manager");
+  const QByteArray type2Header = QByteArray::fromHex("7f454c4602010100414902");
+  for (const auto &path : {packaged, appRun, archive, unrelated}) {
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(type2Header), qint64(type2Header.size()));
+    file.close();
+    QVERIFY(file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                QFileDevice::ExeOwner));
+  }
+  QCOMPARE(launcher::sourcePath(packaged, appDir, archive), archive);
+  // An independent .deb/.rpm executable must ignore inherited AppImage variables.
+  QCOMPARE(launcher::sourcePath(unrelated, appDir, archive), unrelated);
+  QVERIFY(launcher::sourcePath(packaged, appDir, "relative.AppImage").isEmpty());
+  QVERIFY(launcher::sourcePath(packaged, appDir, packaged).isEmpty());
+  QFile image(archive);
+  QVERIFY(image.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  QCOMPARE(image.write("not an AppImage"), qint64(15));
+  image.close();
+  QVERIFY(launcher::sourcePath(packaged, appDir, archive).isEmpty());
+  QVERIFY(image.remove());
+  QVERIFY(launcher::sourcePath(packaged, appDir, archive).isEmpty());
 #endif
 }
 

@@ -1,5 +1,11 @@
 # Вхідні репорти
 
+## B121 — Багатоплатформне пакування
+
+- **Реалізовано; очікує підтвердження нативного CI.** За прямою вказівкою користувача додано DEB, RPM, AppImage для Linux x86-64/ARM64 та DMG для macOS Intel/Apple Silicon. Окремого DNF-репозиторію й платного Developer ID не налаштовано.
+- Усі вісім пакунків мають одну версію застосунку та вбудований Git Flow. Release contract вимагає повний набір артефактів, архітектури й SHA-256; на кожній платформі CI перевіряє фактичний запуск перед upload.
+- Попередні CI-відмови BranchNaming, MergeTarget, GitFlowRemoteStart та RemoteActions виправлено цільово; перевірки Git-стану не вилучено. Нативне збирання і startup на нових платформах не вважати доведеними до результатів CI.
+
 ## B120 — Clean Working Tree та Garbage Collector
 
 - **Відкрито.** Референс Local `Screenshot_20261022_111226.png` містить Clean Working Tree та Run Garbage Collector. У `RepoView::clean()` є видалення явно вибраних untracked-файлів, але немає окремої операції очищення всього дерева з попереднім переглядом; у `MenuBar.cpp` немає GC-команди.

@@ -1,0 +1,63 @@
+name: Fedora packages
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+      arch:
+        required: true
+        type: string
+    outputs:
+      verified-package-artifact:
+        value: ${{ jobs.fedora.outputs.verified-package-artifact }}
+
+permissions:
+  contents: read
+
+jobs:
+  fedora:
+    name: Fedora 43 (${{ inputs.arch }}) — build and verify RPM
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    outputs:
+      verified-package-artifact: ${{ steps.package-artifact.outputs.artifact-id }}
+    env:
+      PACKAGE_ARCH: ${{ inputs.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Build in native Fedora environment
+        shell: bash
+        run: |
+          test "$(uname -m)" = "$PACKAGE_ARCH"
+          docker build --target builder -t git-manager-build:fedora43 pack/fedora
+          docker run --rm -v "$GITHUB_WORKSPACE:/source" -e BUILD_JOBS=2 \
+            git-manager-build:fedora43 bash -ec '
+              bash scripts/setup-git-flow.sh
+              bash scripts/dev.sh configure -G Ninja -DENABLE_TESTS=OFF
+              bash scripts/package-fedora.sh
+            '
+      - name: Install and start in clean Fedora runtime
+        shell: bash
+        run: |
+          package="build/packages/git-manager-$(cat build/release/Version.txt)-1.${PACKAGE_ARCH}.rpm"
+          docker build --target runtime -t git-manager-runtime:fedora43 pack/fedora
+          docker run --rm -v "$GITHUB_WORKSPACE/$package:/package.rpm:ro" \
+            -v "$GITHUB_WORKSPACE/scripts/verify-installed-rpm.sh:/verify.sh:ro" \
+            git-manager-runtime:fedora43 bash /verify.sh /package.rpm
+          package_name=${package##*/}
+          (cd build/packages && sha256sum "$package_name" | sudo tee "$package_name.sha256" >/dev/null)
+      - name: Upload verified RPM
+        id: package-artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: git-manager-fedora-43-${{ inputs.arch }}-${{ github.sha }}
+          path: |
+            build/packages/*.rpm
+            build/packages/*.rpm.sha256
+          if-no-files-found: error
+          retention-days: 30

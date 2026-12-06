@@ -121,12 +121,19 @@ private slots:
       QVERIFY(QDir().mkpath(shots));
       QVERIFY(dialog->grab().save(QDir(shots).filePath(rebase ? "rebase-target.png" : "merge-target.png")));
     }
+    QSignalSpy committed(view, &RepoView::commitCreated);
     button->click();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QVERIFY(dialog.isNull());
     QList<QByteArray> churn;
     for (int i = 0; i < 1000; ++i) churn << QByteArray(256, char(i));
     QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(dir.filePath("selected.txt")), 15000);
+    // The merge updates Working and Index before the asynchronous commit job
+    // finishes. Waiting for the graph alone can observe the pre-merge HEAD.
+    if (buttonName == "CreateMergeCommit") {
+      QTRY_COMPARE_WITH_TIMEOUT(committed.size(), 1, 15000);
+      QVERIFY(!view->isCommitJobRunning());
+    }
     QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
     QVERIFY(QFileInfo::exists(dir.filePath("selected.txt")));
     QVERIFY(!QFileInfo::exists(dir.filePath("later.txt")));

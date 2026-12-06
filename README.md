@@ -17,15 +17,41 @@ Git Manager — персональний Git-клієнт для Linux на ос
 
 Каталоги англійської та української мов доступні; наповнення українського перекладу відкладене, неперекладені рядки показуються англійською. Деталі — у [нотатках про локалізацію](docs/DEVELOPMENT.md).
 
-## Встановлення на Ubuntu
+## Встановлення
 
-Якщо у вас є пакет Git Manager `.deb`, відкрийте його у встановлювачі Ubuntu або виконайте:
+GitHub Actions налаштовано на створення пакетів для x86-64 та ARM64. Завантажуйте пакет для своєї системи й архітектури з [Releases](https://github.com/just-better-code/git-manager/releases) або з **Artifacts** відповідного [запуску CI](https://github.com/just-better-code/git-manager/actions/workflows/build.yml). Випуск публікується тільки після перевірки всіх восьми пакетів.
+
+| Система | x86-64 | ARM64 |
+| --- | --- | --- |
+| Ubuntu 24.04 і сумісні системи | `*_amd64.deb` | `*_arm64.deb` |
+| Fedora 43 | `*.x86_64.rpm` | `*.aarch64.rpm` |
+| Linux (AppImage, базова ABI Ubuntu 24.04) | `*_x86_64.AppImage` | `*_aarch64.AppImage` |
+| macOS | `*_x86_64.dmg` | `*_arm64.dmg` |
+
+Ubuntu/Debian/Mint:
 
 ```sh
-sudo apt install ./git-manager_0.9.0_amd64.deb
+sudo apt install ./git-manager_0.9.20_amd64.deb
 ```
 
-Пакет містить зафіксований рушій git-flow-next 2.1.0 і ярлик застосунку. Цільове середовище — Ubuntu 26.04 amd64. Пакети CI завантажуються з **Artifacts** на сторінці відповідного [запуску GitHub Actions](https://github.com/just-better-code/git-manager/actions/workflows/build.yml). Самостійне збирання описане нижче.
+Fedora:
+
+```sh
+sudo dnf install ./git-manager-0.9.20-1.x86_64.rpm
+```
+
+AppImage (потрібен установлений Git 2.43+):
+
+```sh
+chmod +x git-manager_0.9.20_x86_64.AppImage
+./git-manager_0.9.20_x86_64.AppImage
+```
+
+Якщо FUSE недоступний, можна запустити з `APPIMAGE_EXTRACT_AND_RUN=1`. AppImage містить Qt, але використовує системну ABI та графічні драйвери; сумісність зі старішими дистрибутивами не гарантується.
+
+На macOS відкрийте `.dmg` та перетягніть **Git Manager.app** до Applications. Потрібен системний Git (або Command Line Tools). Пакет має ad-hoc підпис для особистого використання, без Apple Developer ID та нотаризації; Gatekeeper може показати попередження.
+
+У кожен пакет включено рушій git-flow-next 2.1.0. Підставте фактичну версію й архітектуру завантаженого файла. Для Linux перевіряйте checksum через `sha256sum -c <package>.sha256`, для macOS — `shasum -a 256 -c <package>.sha256`.
 
 ## Збирання під Linux
 
@@ -43,7 +69,7 @@ bash scripts/dev.sh build
 
 Запустіть застосунок командою `bash scripts/dev.sh run /path/to/repository`. Щоб зібрати й перевірити Ubuntu-пакет, виконайте `bash scripts/dev.sh package 0.9.0`, а потім `bash scripts/dev.sh verify-package build/packages/<package>.deb`. Верифікатор перевіряє розпакований пакет і ярлик без встановлення. Деталі збирання та цільових перевірок наведені в [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-Workflow [GitHub Actions](https://github.com/just-better-code/git-manager/actions/workflows/build.yml) налаштований на push, pull request і ручний запуск. Він збирає проєкт на Ubuntu 26.04, готує зафіксований рушій Flow, виконує вибрані перевірки, збирає та верифікує `.deb`. Поточний стан запуску дивіться на сторінці workflow.
+Workflow [GitHub Actions](https://github.com/just-better-code/git-manager/actions/workflows/build.yml) запускається на pull request, push до `main`, теги `v*` та вручну. Нативні середовища Ubuntu 24.04, Fedora 43 і macOS створюють пакети для обох архітектур, виконують цільові перевірки та публікують артефакти лише після перевірки запуску. Автоматична публікація релізів відбувається тільки з `main`. Поточний стан дивіться на сторінці workflow.
 
 ## Коротко про Git Flow
 
