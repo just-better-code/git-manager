@@ -18,6 +18,7 @@
 - `ecf854cc`: локально передано 0.9.21 DEB amd64 і AppImage x86_64, обидва перевірено на Ubuntu 24.04 (AppImage без системного Qt); DEB upgrade simulation 0.9.20 → 0.9.21 на Ubuntu 26.04 пройшла. CI 47682452812 підтвердив Fedora RPM обох native архітектур; файли завантажено та звірено за SHA-256. macOS ARM64 дійшов до успішного link застосунку й зупинився на порядку аргументів Apple `lipo`; виклик виправлено в package/verifier. Не оголошувати DMG перевіреним до mount/copy/startup.
 - CI 47682452812 підтвердив 47/47 основних CTest suites на обох архітектурах Ubuntu; Workspace впав у двох перспективах через відкриття stale Working diff після вибору історичного коміту. Заборонено double-click редактора під час loading inventory, тест очікує фактичну historical scope і перевіряє відсутність stale editor. Цільові Workspace slots пройшли у Qt 6.4.2. Оскільки змінено поведінку після передачі 0.9.21, наступний пакет має 0.9.22.
 - CI 47684215105 для 0.9.22 підтвердив обидві Ubuntu, Fedora та Apple Silicon. На Intel macOS `macdeployqt` відмовив через непідписаний вкладений Go helper; `9e448207` підписує Git Flow перед deployment. Повторна матриця — 47686046815.
+- CI 47686046815 підтвердив усі Linux-пакунки та Apple Silicon DMG; Intel успішно зібрав застосунок, але DNS відмовив під час завантаження Git Flow до deployment. Додано обмежені повторні спроби мережевого завантаження та перенесено підготовку engine перед компіляцією macOS. Intel DMG ще не підтверджено.
 
 ## B120 — Clean Working Tree та Garbage Collector
 

@@ -23,6 +23,12 @@ if [[ ! -x "$qt_deploy" ]]; then
   echo 'Set MACOS_QT_ROOT to the installed Qt 6.8.3 macOS SDK (including qt5compat).' >&2
   exit 1
 fi
+if [[ ! -x "$project_dir/build/tools/git-flow" || ! -f "$project_dir/build/tools/git-flow-LICENSE" ]]; then
+  bash scripts/setup-git-flow.sh
+fi
+engine="$project_dir/build/tools/git-flow"
+lipo "$engine" -verify_arch "$arch"
+"$engine" version | grep -F '2.1.0 (git-flow-next)'
 
 # Use the native architecture and SDK. The deployment target of the final
 # bundle also depends on the installed Qt binaries (not just our compiler flags).
@@ -37,13 +43,6 @@ test -n "$version"
 if [[ "${GITHUB_REF_TYPE:-}" == tag ]]; then
   test "${GITHUB_REF_NAME:-}" = "v$version"
 fi
-if [[ ! -x "$project_dir/build/tools/git-flow" || ! -f "$project_dir/build/tools/git-flow-LICENSE" ]]; then
-  bash scripts/setup-git-flow.sh
-fi
-engine="$project_dir/build/tools/git-flow"
-lipo "$engine" -verify_arch "$arch"
-"$engine" version | grep -F '2.1.0 (git-flow-next)'
-
 mkdir -p "$output_dir"
 stage="$(mktemp -d "$project_dir/build/macos-package.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
