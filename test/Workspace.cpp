@@ -719,8 +719,24 @@ private slots:
     QCOMPARE(read("new name.txt"), QByteArray("external writer\nsaved staged"));
     window->activateWindow();
     // Historical selection opens historical blobs, never today's Working bytes.
-    view->selectCommit(repo->head().target(), "old name.txt");
-    QTRY_VERIFY(!view->commits().isEmpty());
+    const auto historicalCommit = repo->head().target();
+    auto files = view->findChild<DoubleTreeWidget *>();
+    QVERIFY(files);
+    view->selectCommit(historicalCommit, "old name.txt");
+    QTRY_VERIFY(view->commits().size() == 1 && view->commits().first() == historicalCommit);
+    // The graph selection changes synchronously, but the file inventory is
+    // intentionally retained until the asynchronous historical diff arrives.
+    if (files->isLoadingDiff()) {
+      auto tree = view->findChild<TreeView *>("Unstaged");
+      const auto stale = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+          "old name.txt", 1, Qt::MatchFixedString | Qt::MatchRecursive);
+      if (!stale.isEmpty()) {
+        // Deliver the signal directly without processing the queued diff result.
+        emit tree->doubleClicked(stale.first());
+        QVERIFY(!view->findChild<DiffWindow *>());
+      }
+    }
+    QTRY_VERIFY(!files->isLoadingDiff() && !files->isWorkingTreeComparison());
     QTRY_VERIFY(doubleClick("Unstaged", "old name.txt"));
     QTRY_VERIFY(view->findChild<DiffWindow *>());
     diff = view->findChild<DiffWindow *>();

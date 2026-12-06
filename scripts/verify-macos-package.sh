@@ -26,7 +26,7 @@ cleanup() {
 trap cleanup EXIT
 mkdir "$mount" "$work/Applications" "$work/home" "$work/repo"
 hdiutil verify "$dmg"
-hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount"
+hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
 mounted=1
 test "$(readlink "$mount/Applications")" = /Applications
 app="$work/Applications/Git Manager.app"
@@ -63,7 +63,7 @@ mach_count=0
 while IFS= read -r -d '' path; do
   if ! file -b "$path" | grep -q 'Mach-O'; then continue; fi
   mach_count=$((mach_count + 1))
-  lipo -verify_arch "$arch" "$path"
+  lipo "$path" -verify_arch "$arch"
   deps="$(otool -arch "$arch" -L "$path")"
   if otool -arch "$arch" -l "$path" | awk '
     $1 == "cmd" && $2 == "LC_RPATH" { active=1; next }

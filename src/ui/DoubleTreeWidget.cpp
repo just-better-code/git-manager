@@ -541,6 +541,10 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
 
   for (auto tree : {stagedFiles, unstagedFiles}) {
     connect(tree, &QTreeView::doubleClicked, this, [this, tree, repo](const QModelIndex &index) {
+      // While the replacement diff loads, the visible rows deliberately keep
+      // their previous inventory. Do not open an editor against that stale
+      // scope (especially Working Tree rows after selecting a history commit).
+      if (mLoadingDiff) return;
       auto proxy = static_cast<TreeProxy *>(tree->model());
       auto source = proxy->mapToSource(index.siblingAtColumn(0));
       auto node = static_cast<Node *>(source.internalPointer());

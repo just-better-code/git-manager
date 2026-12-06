@@ -41,7 +41,7 @@ if [[ ! -x "$project_dir/build/tools/git-flow" || ! -f "$project_dir/build/tools
   bash scripts/setup-git-flow.sh
 fi
 engine="$project_dir/build/tools/git-flow"
-lipo -verify_arch "$arch" "$engine"
+lipo "$engine" -verify_arch "$arch"
 "$engine" version | grep -F '2.1.0 (git-flow-next)'
 
 mkdir -p "$output_dir"
