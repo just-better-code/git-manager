@@ -42,7 +42,8 @@ class TestSelectiveStash : public QObject {
   }
   static QByteArray read(const QString &path) {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) qFatal("Fixture read failed");
+    if (!file.open(QIODevice::ReadOnly))
+      qFatal("Fixture read failed: %s: %s", qPrintable(path), qPrintable(file.errorString()));
     return file.readAll();
   }
 #ifdef Q_OS_UNIX
@@ -182,8 +183,9 @@ private slots:
     // A new stash changes every stash@{n}; retry must still use the captured OID.
     write(f.file("removed.txt"), "newest external stash\n"); git(f.root, {"stash", "push", "-m", "External newer stash", "--", "removed.txt"});
     QTest::mouseClick(working, Qt::LeftButton);
-    QTRY_COMPARE_WITH_TIMEOUT(read(f.file("other.txt")), QByteArray("saved working change\n"), 15000);
+    QVERIFY(view->isRepositoryOperationRunning());
     QTRY_VERIFY_WITH_TIMEOUT(!view->isRepositoryOperationRunning(), 15000);
+    QCOMPARE(read(f.file("other.txt")), QByteArray("saved working change\n"));
     QCOMPARE(read(f.file("selected.txt")), QByteArray("new committed bytes\n"));
     bool retained = false; for (const auto &entry : f.repo->stashes()) retained |= entry.id().toString().toLatin1() == oid;
     QVERIFY(retained); QCOMPARE(f.repo->stashes().size(), 2);
@@ -452,6 +454,10 @@ private slots:
     window->show();
     QVERIFY(QTest::qWaitForWindowExposed(window));
     auto view = window->currentView();
+    Test::refresh(view, true);
+    const auto indexPath = fixture.repo->dir().filePath("index");
+    const auto indexBefore = read(indexPath);
+    const auto headBefore = git(fixture.root, {"rev-parse", "HEAD"});
     view->promptToStash();
     auto dialog = view->findChild<QDialog *>("StashDialog");
     QVERIFY(dialog);
@@ -460,18 +466,37 @@ private slots:
     message->setText("My daily work");
     dialog->reject();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!view->isRepositoryOperationRunning());
     QVERIFY(fixture.repo->stashes().isEmpty());
     QCOMPARE(read(fixture.file("selected.txt")), QByteArray("working\n"));
     QCOMPARE(read(fixture.file("untracked.txt")), QByteArray("untracked\n"));
+    QCOMPARE(read(indexPath), indexBefore);
+    QCOMPARE(git(fixture.root, {"rev-parse", "HEAD"}), headBefore);
     view->promptToStash();
     dialog = view->findChild<QDialog *>("StashDialog");
     QVERIFY(dialog);
     dialog->findChild<QLineEdit *>("StashMessage")->setText("My daily work");
     dialog->accept();
-    QTRY_VERIFY_WITH_TIMEOUT(!fixture.repo->stashes().isEmpty(), 10000);
-    QTRY_COMPARE(read(fixture.file("selected.txt")), QByteArray("selected.txt base\n"));
-    QVERIFY(fixture.repo->stashes().first().summary().contains("My daily work"));
-    window->close();
+    // The native stash ref can become visible before Git finishes removing
+    // untracked files and checking out tracked paths. Only the completed
+    // worker guarantees cleanup and the verified real Index replacement.
+    QVERIFY(view->isRepositoryOperationRunning());
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isRepositoryOperationRunning(), 10000);
+    QVERIFY(!hasError(view, QString()));
+    const auto stashes = fixture.repo->stashes();
+    QCOMPARE(stashes.size(), 1);
+    QVERIFY(stashes.first().summary().contains("My daily work"));
+    QCOMPARE(read(fixture.file("selected.txt")), QByteArray("selected.txt base\n"));
+    QVERIFY(!QFileInfo::exists(fixture.file("untracked.txt")));
+    QCOMPARE(git(fixture.root, {"show", ":selected.txt"}), QByteArray("selected.txt base\n"));
+    QCOMPARE(git(fixture.root, {"rev-parse", "HEAD"}), headBefore);
+    QVERIFY(git(fixture.root, {"status", "--porcelain"}).isEmpty());
+    const auto id = stashes.first().id().toString();
+    QCOMPARE(git(fixture.root, {"show", id + ":selected.txt"}), QByteArray("working\n"));
+    QCOMPARE(git(fixture.root, {"show", id + "^2:selected.txt"}), QByteArray("selected.txt base\n"));
+    QCOMPARE(git(fixture.root, {"show", id + "^3:untracked.txt"}), QByteArray("untracked\n"));
+    QVERIFY(!QFileInfo::exists(indexPath + ".lock"));
+    QVERIFY(window->close());
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }
   void selectedFilesPreserveOtherStagingAndWorking_data() {
