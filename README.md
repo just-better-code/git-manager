@@ -25,7 +25,7 @@ Git Manager — персональний Git-клієнт для Linux на ос
 sudo apt install ./git-manager_0.9.0_amd64.deb
 ```
 
-Пакет містить зафіксований рушій git-flow-next 2.1.0 і ярлик застосунку. Цільове середовище — Ubuntu 26.04 amd64. Пакети CI завантажуються з **Artifacts** на сторінці відповідного [запуску GitHub Actions](https://github.com/just-better-code/git-manager/actions/workflows/build.yml). Самостійне збирання описане нижче; деталі перевірок — у [docs/HANDOFF.md](docs/HANDOFF.md).
+Пакет містить зафіксований рушій git-flow-next 2.1.0 і ярлик застосунку. Цільове середовище — Ubuntu 26.04 amd64. Пакети CI завантажуються з **Artifacts** на сторінці відповідного [запуску GitHub Actions](https://github.com/just-better-code/git-manager/actions/workflows/build.yml). Самостійне збирання описане нижче.
 
 ## Збирання під Linux
 
@@ -53,7 +53,7 @@ Workflow [GitHub Actions](https://github.com/just-better-code/git-manager/action
 4. У **Finish Feature** виберіть merge commit, squash або rebase, перевірте повідомлення та вкажіть, чи видаляти локальну або віддалену гілку. Віддалена гілка видаляється після успішного локального завершення.
 5. Якщо операція зупинилася через конфлікти, розв'яжіть їх, додайте файли до index, знову відкрийте Git Flow і натисніть **Continue**. **Abort** скасовує незавершену операцію. Finish і Continue не виконують автоматичного Push.
 
-Докладніше про відновлення після помилок і крайові випадки читайте в [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), про реалізовані сценарії та прогалини — у [docs/SMARTGIT-PARITY.md](docs/SMARTGIT-PARITY.md), а про передачу й перевірки — у [docs/HANDOFF.md](docs/HANDOFF.md).
+Докладніше про відновлення після помилок і крайові випадки читайте в [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), про реалізовані сценарії та прогалини — у [docs/SMARTGIT-PARITY.md](docs/SMARTGIT-PARITY.md), а про відкриті задачі — у [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Подяки
 

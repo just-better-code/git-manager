@@ -120,7 +120,7 @@ Native `diff --name-only` може змінити stat cache реального 
 
 `Worktrees` захищає main/current/locked/dirty/hidden/ignored/recovery state та унікальні detached HEAD/reflog commits. Keep Commit as Branch перед clean Remove/Prune зберігає досяжність для GC. `ReflogRecovery` читає current/common/linked reflogs і private backup refs, показує недоступні OIDs та відновлює лише новою гілкою без checkout/reset. UI обох діалогів перевірений у Main/History; tests використовують лише temporary repositories.
 
-Пошук маршрутизується лише до активного renderer. Native search popup — `QFrame(Qt::Popup)` із Return/Escape; приховані Blame/Unified не завантажуються. Limited diff переходить за contiguous +/- blocks після @@, EOF metadata не розриває логічний блок. Xvfb без window manager потребує явного повернення foreground у fixture після закриття popup; точні focus/editor/cursor predicates зберігаються. B113: 35 suites пройшли у своїх останніх запусках, Workspace 25 pass, X11 search/large comparison 4 pass; точні логи та історія виправлень — у `build/verification/b113` і HANDOFF.
+Пошук маршрутизується лише до активного renderer. Native search popup — `QFrame(Qt::Popup)` із Return/Escape; приховані Blame/Unified не завантажуються. Limited diff переходить за contiguous +/- blocks після @@, EOF metadata не розриває логічний блок. Xvfb без window manager потребує явного повернення foreground у fixture після закриття popup; точні focus/editor/cursor predicates зберігаються. B113: 35 suites пройшли у своїх останніх запусках, Workspace 25 pass, X11 search/large comparison 4 pass; точні логи та історія виправлень — у `build/verification/b113`.
 
 ## Щоденні сценарії й записи B114 / 0.9.20
 

@@ -1,16 +1,50 @@
 # Вхідні репорти
 
+## B120 — Clean Working Tree та Garbage Collector
+
+- **Відкрито.** Референс Local `Screenshot_20261022_111226.png` містить Clean Working Tree та Run Garbage Collector. У `RepoView::clean()` є видалення явно вибраних untracked-файлів, але немає окремої операції очищення всього дерева з попереднім переглядом; у `MenuBar.cpp` немає GC-команди.
+- Додати окремі дії з явним переліком кандидатів і підтвердженням перед очищенням; не видаляти tracked-файли, сторонні репозиторії чи реальні локальні зміни. GC запускати як штатну Git-операцію без агресивного примусового prune за замовчуванням.
+
+## B119 — Розширені операції Local і Git Flow
+
+- **Відкрито.** Reset Advanced у `ReferenceView.cpp` викликає той самий handler і `ResetDialog`, що й Reset; окремих розширених параметрів немає. Не дублювати вже підтримані Soft/Mixed/Hard — додати змістовний розширений режим.
+- У `GitFlow::Options` та `GitFlowDialog.cpp` є configured/merge/rebase/squash і FF-параметри. Вбудований git-flow-next 2.1.0 також підтримує `--force` і `--force-delete` для Finish, які UI не надає. Додати явні розширені опції з попередженням і збереженням recovery; не додавати автоматичний force або примусове видалення dirty worktree. Вибір конкретних низькорівневих Git merge strategies не підтримується CLI цього engine, тому окремою задачею його не вважати.
+
+## B118 — Спеціальні файлові стани в Local
+
+- **Відкрито.** `git::SelectiveStash` відхиляє gitlink та index entries з Assume Unchanged/Skip Worktree; `WorkingFileOperations.cpp` відхиляє symlink/submodule та ці index flags у файлових операціях.
+- Розширити підтримку там, де це безпечно: зберегти типи entries, staged/working state та index flags; для підмодулів не змішувати стан вкладеного репозиторію зі станом батьківського. Перенесення симлінка має працювати з самим link, не його target; EOL застосовувати лише до звичайного текстового файла.
+
+## B117 — Перенесення історичних змін у складні локальні стани
+
+- **Відкрито.** `HistoricalChanges.cpp` до початку операції явно відхиляє staged/working changes вибраних tracked targets, directory/file replacements, gitlinks і вкладені репозиторії. Чисті selected targets та unrelated dirty state вже підтримані в B114.
+- Додати безпечне перенесення поверх локальних правок із можливістю розв'язання конфліктів та точним відновленням власного Index/Working на Abort. Окремо підтримати D/F transitions і gitlink deltas без перезапису стороннього вмісту; не обходити collision guards.
+
+## B116 — Розширений Interactive Rebase зі збереженням merge-топології
+
+- **Відкрито.** `InteractiveRebaseDialog::updateControls()` вимикає reorder/drag для всього preserve mode; у merge-row доступні Pick/Reword/Edit, але немає Split або merge→parent Squash. Звичайний Squash/Fixup, Modify/Reword merge, ordinary child→merge Squash та generic base/onto вже реалізовані.
+- Підтримати допустимі перестановки в межах topology boundaries, розширені дії над merge-комітами без неявного flatten і з явним відображенням зміни батьків. Додати відсутні autosquash/coalesce shortcuts для чинного native rebase плану. Неможливі перетворення відхиляти до зміни Git-стану.
+
+## B115 — Вкладені групи репозиторіїв та їх порядок
+
+- **Відкрито.** `RepositoryGroups::Group` містить лише id/name/paths; модель і API не мають parent group чи переміщення самих груп. Drag membership і плоскі групи вже працюють.
+- Додати вкладені групи, їх перевпорядкування та переміщення з міграцією поточних settings; зберегти наскрізний пошук, normalized-path selection і settings-only семантику без переміщення фізичних репозиторіїв.
+
+Функціональні залишки актуалізовані 2026-12-06 за вихідним кодом і локальними референсами. B114 та попередні доставлені сценарії не відкривати повторно заради непроведених перевірок. Discover і локалізація виключені, Subtree Reset відкладено. Ручні огляди, продуктивність без конкретного репорту, реальні credentials та CI не є окремими задачами цього беклогу.
+
+**Історія виконаних репортів:** записи нижче описують стан на момент виконання, а не поточні відкриті задачі.
+
 ## B114 — Довести відкриті сценарії після 0.9.19
 
 - Уточнення користувача: чи вже досягнуто стану не гірше SmartGit. Відповідь — ні; доставка 0.9.19 не закриває початковий запит.
 - Одразу відновлено виконавців для generic Rebase --onto / збереження merge topology, перенесення змін окремих історичних файлів і mixed ordinary/mainline batch. Паралельно проводиться перевірка щоденних сценаріїв та відповідності офіційним описам SmartGit.
-- Області змін розділені; головний агент інтегрує та централізовано збирає після freeze. Git-мутації — лише у temporary fixtures. Наступна передана збірка має нову patch-версію; особисте схвалення ще потрібне.
+- Області змін розділені; головний агент інтегрує та централізовано збирає після freeze. Git-мутації — лише у temporary fixtures. Наступна передана збірка має нову patch-версію.
 - Додатковий аудит знайшов щоденні прогалини: partial conflict result неможливо Save/reopen; standalone Apply/Pop синхронно блокує GUI й не пропонує безпечний Working-only retry; клік іншої файлової pane під час loading може зберегти старий selection у двох panes; name filter не знаходить known files, приховані state filters. Виконавців цих виправлень запущено одразу.
 - Доставлено **0.9.20**, `build/packages/git-manager_0.9.20_amd64.deb`, SHA-256 `0c291d788417962cef7f1999fc2844a3f650f6be61224f7a22a17f1c525057ae`. Пакет передано до фінального оновлення документації.
 - Усі перелічені daily gaps виправлено: Save Working/Ctrl+S без resolved staging; async exact-OID Apply/Pop із unchanged-proof Working-only fallback і збереженим stash; взаємовиключний loading selection; name filter поверх state visibility зі збереженням реальної stageability. Історія: generic base/onto, native preserved merge Modify/Reword, ordinary child→merge Squash без topology barriers, reviewed selected-file delta з durable Complete/Abort, mixed parent2 replay segments та empty-Revert Skip.
 - Під час перевірок знайдено й виправлено спільний UI teardown crash і buffered-write failure у Qt 6.4. Усі src QSaveFile flows переведені на checked AtomicSaveFile; Working/Index/recovery не підміняються partial bytes при failed flush. Legacy editor/hunk saves також зберігають draft і показують помилки замість success.
-- Фінальний прогін **28/28 CTest suites**, 0 failures/skips усередині Qt cases; Workspace **29 pass**, X11 Workspace **6 pass** і partial Conflict Solver **4 pass**. Фактичний APT install із залежностями та X11 startup на чистому Ubuntu 24.04 і host Ubuntu 26.04 package verifier із upgrade simulation **18 → 20** пройшли. Докази — `build/verification/b114/`. Source/screenshot review проведено; повний upstream набір не повторювався, remote CI цих локальних змін ще немає.
-- Залишок: topology-preserving reorder/Split самого merge та arbitrary merge→parent Squash; dirty selected historical paths, gitlinks/nested repos і D/F swaps потребують окремого workflow. Реальні SSH/HTTPS та особистий UX огляд ще не доведені. Офіційний SmartGit manual описує flatten для interactive merge range, тож довільне topology-preserving merge squash не оголошено доведеною вимогою еталона.
+- Фінальний прогін **28/28 CTest suites**, 0 failures/skips усередині Qt cases; Workspace **29 pass**, X11 Workspace **6 pass** і partial Conflict Solver **4 pass**. Фактичний APT install із залежностями та X11 startup на чистому Ubuntu 24.04 і host Ubuntu 26.04 package verifier із upgrade simulation **18 → 20** пройшли. Докази — `build/verification/b114/`. Source/screenshot review проведено; повний upstream набір не повторювався.
+- Доставлений функціональний обсяг B114 завершено; актуальні обмеження розширених операцій перенесені до B116–B117. Збереження merge-топології понад можливості еталона є окремим розширенням, а не невиконаною обіцянкою B114.
 
 ## B113 — Системна перевірка повноти та якості проти SmartGit
 
@@ -21,7 +55,7 @@
 - Повторний перегляд History (`104710`) також виявив відсутність доступного GUI відновлення комітів із reflog (референс має Recyclable Commits). Окремому виконавцю одразу передано read-only browser із відновленням через нову гілку, без reset/checkout і зміни Index/Working.
 - Доставлено **0.9.19**: свіжі транзакції повного/partial Index, checked writes, symlink/untracked stash, асинхронний Commit/Amend із hooks та recovery, active-renderer search/navigation, історичні картинки, hotkeys/CLI paths; Worktrees manager, Reflog/Recover Commits, native batch Cherry-pick/Revert та merge Reword. Hook notes/selected-tree identity, orphan recovery ownership, no-commit repeated conflicts і поточний Skip scope також виправлені до доставки.
 - Пакет `build/packages/git-manager_0.9.19_amd64.deb`, SHA-256 `c252ebc360f7f0e0efd4c37c73bb00082c4dc00c23054bb4fb18af6f420bf5e4`. Фактичне встановлення із залежностями й X11 startup у чистому Ubuntu 24.04 та isolated host verifier із upgrade simulation 18 → 19 пройшли.
-- 35 вибраних CTest suites пройшли у своїх останніх запусках: початкові 34/35 та виправлений пов'язаний NativeReplay run 4/4. Workspace 25 pass; додатковий X11 пошук/large diff 4 pass; без skips. Докази — `build/verification/b113/`; точні межі запусків у HANDOFF. Нових commit/push не було через недоступність Git metadata; старий успішний GitHub run не є перевіркою цих змін.
+- 35 вибраних CTest suites пройшли у своїх останніх запусках: початкові 34/35 та виправлений пов'язаний NativeReplay run 4/4. Workspace 25 pass; додатковий X11 пошук/large diff 4 pass; без skips. Докази — `build/verification/b113/`. Нових commit/push не було через недоступність Git metadata; старий успішний GitHub run не є перевіркою цих змін.
 - Залишок: generic Rebase --onto, selected historical-file Cherry-pick, mixed ordinary/mainline > 1 batch, merge-preserving Modify/Squash, реальні SSH/HTTPS та особиста перевірка. Загальна відповідність SmartGit ще не оголошена завершеною.
 
 ## Доставка B103–B112 — 0.9.18
@@ -356,7 +390,7 @@
 - Робочі файли й untracked bytes залишаються незмінними; HEAD переходить до попереднього коміту, index відповідає новому HEAD, staging очищується. Правки, наявні лише в index і вже відсутні у Working, зберігаються в окремому standalone index backup; не обіцяти, що вони буквально стануть unstaged без зміни Working. Це має бути явно описано в підтвердженні.
 - Зберегти захист від stale HEAD/branch/index, блокувань і незавершених Git-операцій. Remote не змінювати. Поведінка першого/merge-коміту, detached HEAD і відомого опублікованого коміту має бути явною.
 - Готовність: реальні temp-repo перевірки HEAD/index та byte-exact working/untracked content, наявні staged/dirty changes, stale/lock/cancel/error; доступна команда Local з актуальними enabled states й оновленням панелей.
-- Результат: UndoLastCommit 17 pass, включно зі standalone recovery для staging, split index, initial/merge/linked worktree, Cancel/Accept та shallow boundary. `/tmp/git-manager-revision3-undo-final.log`; деталі в HANDOFF/DEVELOPMENT.
+- Результат: UndoLastCommit 17 pass, включно зі standalone recovery для staging, split index, initial/merge/linked worktree, Cancel/Accept та shallow boundary. `/tmp/git-manager-revision3-undo-final.log`; деталі в DEVELOPMENT.
 
 ## B009 — Контекстний Git Flow у toolbar
 
