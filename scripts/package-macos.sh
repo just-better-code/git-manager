@@ -55,6 +55,10 @@ bin="$contents/MacOS"
 resources="$contents/Resources"
 mkdir -p "$bin/tools" "$resources/licenses"
 install -m 755 "$engine" "$bin/tools/git-flow"
+# Intel Go binaries can be completely unsigned, whereas Apple Silicon
+# executables already require an ad-hoc signature. macdeployqt signs the
+# enclosing app before our final signing pass; sign this nested helper first.
+codesign --force --sign - --timestamp=none "$bin/tools/git-flow"
 install -m 644 build/tools/git-flow-LICENSE "$resources/licenses/git-flow-LICENSE"
 install -m 644 LICENSE.md "$resources/licenses/LICENSE"
 install -m 644 rsrc/lucide/LICENSE "$resources/licenses/lucide-LICENSE"
