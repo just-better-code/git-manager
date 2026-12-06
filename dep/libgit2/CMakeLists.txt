@@ -31,7 +31,14 @@ if(USE_SYSTEM_LIBGIT2)
   pkg_check_modules(LIBGIT2 REQUIRED libgit2>=1.9)
 else()
   set(BUILD_CLI OFF)
+  # libgit2's feature probes precede its Linux compile flags. Use the same
+  # feature visibility for stat probes as for the library itself.
+  set(git_manager_required_definitions "${CMAKE_REQUIRED_DEFINITIONS}")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
+  endif()
   add_subdirectory(libgit2)
+  set(CMAKE_REQUIRED_DEFINITIONS "${git_manager_required_definitions}")
 
   # Include the generated experimental.h
   target_include_directories(

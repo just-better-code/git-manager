@@ -2,6 +2,8 @@
 
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
+#include "ui/NativeReplayDialog.h"
+#include <QPushButton>
 
 #include "conf/Settings.h"
 
@@ -57,12 +59,17 @@ void TestCommitAuthorCommitter::testCherryPickAuthorEmailPreservance() {
 
   // Commit directly
   Settings::instance()->setPrompt(Prompt::Kind::CherryPick, false);
+  const auto originalHead = repo.head().target().id();
   view->cherryPick(commit);
+  QTRY_VERIFY(view->findChild<NativeReplayDialog *>());
+  view->findChild<NativeReplayDialog *>()->findChild<QPushButton *>("ReplayStart")->click();
+  QTRY_VERIFY(repo.lookupRef("refs/heads/master").target().id() != originalHead);
+  QTRY_VERIFY(!view->nativeReplayActive());
 
   git::Reference master = repo.lookupRef(QString("refs/heads/master"));
   QVERIFY(master.isValid());
   auto c = master.annotatedCommit().commit();
-  QCOMPARE(c.message(), "commit");
+  QCOMPARE(c.message().trimmed(), "commit");
   QCOMPARE(c.author().email(), "test.author@test.com");
   QCOMPARE(c.author().name(), "TestAuthor");
 
@@ -74,8 +81,7 @@ void TestCommitAuthorCommitter::testCherryPickAuthorEmailPreservance() {
 
 /*!
  * \brief TestCommitAuthorCommitter::testRevertAuthorEmailPreservance
- * Test reverting a commit and check that author did not change and the commiter
- * is the current user
+ * Revert creates a new change authored and committed by the current user.
  */
 void TestCommitAuthorCommitter::testRevertAuthorEmailPreservance() {
   INIT_REPO("CherryPickAuthorEmail.zip");
@@ -99,17 +105,20 @@ void TestCommitAuthorCommitter::testRevertAuthorEmailPreservance() {
   // Commit directly
   Settings::instance()->setPrompt(Prompt::Kind::Revert, false);
   view->revert(commit);
+  QTRY_VERIFY(view->findChild<NativeReplayDialog *>());
+  view->findChild<NativeReplayDialog *>()->findChild<QPushButton *>("ReplayStart")->click();
+  QTRY_VERIFY(repo.lookupRef("refs/heads/secondBranch").target().id() != commit.id());
+  QTRY_VERIFY(!view->nativeReplayActive());
 
   // This lookup is important, because otherwise it is not up to date
   branch = repo.lookupRef(QString("refs/heads/secondBranch"));
   QVERIFY(branch.isValid());
   c = branch.annotatedCommit().commit();
-  QCOMPARE(c.message(), "Revert \"commit\"\n\nThis reverts commit "
+  QCOMPARE(c.message().trimmed(), "Revert \"commit\"\n\nThis reverts commit "
                         "710846db7a1fbd583975da0a6c10f9c2964ebd08.");
-  QCOMPARE(c.author().email(), "test.author@test.com");
-  QCOMPARE(c.author().name(), "TestAuthor");
-
   git::Signature signature = repo.defaultSignature();
+  QCOMPARE(c.author().email(), signature.email());
+  QCOMPARE(c.author().name(), signature.name());
   QCOMPARE(c.committer().email(), signature.email());
   QCOMPARE(c.committer().name(), signature.name());
 }

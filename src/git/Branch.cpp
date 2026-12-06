@@ -103,17 +103,36 @@ Branch Branch::upstream() const {
   return Branch(ref);
 }
 
-void Branch::setUpstream(const Branch &upstream) {
+bool Branch::setUpstream(const Branch &upstream) {
   Q_ASSERT(isLocalBranch());
 
+  git_config *config = nullptr;
+  git_transaction *settings = nullptr;
+  const auto release = qScopeGuard([&] { git_transaction_free(settings); git_config_free(config); });
+  if (git_repository_config(&config, git_reference_owner(d.data()))) return false;
+  const auto remoteKey = "branch." + this->name() + ".remote";
+  const auto mergeKey = "branch." + this->name() + ".merge";
+  bool readable = true;
+  if (!upstream.isValid() && configValues(config, remoteKey, readable).isEmpty() &&
+      configValues(config, mergeKey, readable).isEmpty() && readable) return true;
+  if (git_config_lock(&settings, config)) return false;
   QByteArray buffer;
   if (upstream.isValid())
     buffer = upstream.name().toUtf8();
 
   const char *name = !buffer.isEmpty() ? buffer.constData() : nullptr;
-  git_branch_set_upstream(d.data(), name);
+  if (name) {
+    if (git_branch_set_upstream(d.data(), name)) return false;
+  } else {
+    for (const auto &key : {remoteKey, mergeKey}) {
+      const auto values = configValues(config, key, readable);
+      if (!readable || (!values.isEmpty() && git_config_delete_entry(config, key.toUtf8()))) return false;
+    }
+  }
+  if (git_transaction_commit(settings)) return false;
 
   emit repo().notifier()->referenceUpdated(*this);
+  return true;
 }
 
 Branch::TrackingCandidate Branch::trackingCandidate(const Repository &repository,

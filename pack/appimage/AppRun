@@ -1,0 +1,6 @@
+#!/bin/sh
+# Keep host Git, SSH and external programs on their own library/Qt paths.
+# Every bundled ELF has a relative runtime search path; qt.conf locates Qt plugins.
+set -eu
+here="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+exec "$here/usr/bin/git-manager" "$@"

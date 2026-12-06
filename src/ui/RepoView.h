@@ -28,11 +28,14 @@
 #include <QPointer>
 #include <QSplitter>
 #include <QTimer>
+#include <QJsonObject>
 #include <functional>
 
 class CommitList;
 class DetailView;
 class InteractiveRebaseDialog;
+class NativeReplayDialog;
+class HistoricalChangesDialog;
 class EditorWindow;
 class History;
 class Index;
@@ -52,6 +55,7 @@ struct ContributorInfo;
 namespace git {
 class Result;
 struct SelectiveStashSnapshot;
+struct StashApplySnapshot;
 struct CommitScopeReview;
 }
 
@@ -102,7 +106,9 @@ public:
   void openIndexEditor(const QString &path = QString());
   void trackDiffWindow(QWidget *window);
   void undoLastCommit();
-  bool commitSelected(const git::CommitScopeReview &review, const QString &message, bool pushAfter = false);
+  bool hasPendingPullStash() const;
+  void restorePullStash();
+  bool commitSelected(const git::CommitScopeReview &review, const QString &message, bool pushAfter = false, bool force = false);
 
   Repository *remoteRepo();
 
@@ -123,6 +129,7 @@ public:
 
   // workdir
   bool isWorkingDirectoryDirty() const;
+  bool canStashChanges() const;
 
   // Whether a status check and/or walker/row rebuild is currently in
   // flight for the commit list.
@@ -257,9 +264,18 @@ public:
 
   // revert
   void revert(const git::Commit &commit);
+  void revert(const QList<git::Commit> &commits);
 
   // cherry-pick
   void cherryPick(const git::Commit &commit);
+  void cherryPick(const QList<git::Commit> &commits);
+  bool nativeReplayActive() const;
+  bool historicalChangesActive() const;
+  bool routeNativeReplayOwner(const QString &operation);
+  bool isCommitJobRunning() const { return !mCommitJob.isNull(); }
+  bool isRepositoryOperationRunning() const;
+  NativeReplayDialog *openNativeReplay(bool reverting = false, const QStringList &ids = {});
+  HistoricalChangesDialog *openHistoricalChanges(const QString &source = {}, const QStringList &paths = {});
 
   // push
   void promptToForcePush(const git::Remote &remote = git::Remote(),
@@ -278,11 +294,12 @@ public:
               const QString &message,
               const git::AnnotatedCommit &upstream = git::AnnotatedCommit(),
               LogEntry *parent = nullptr, bool force = false,
-              bool fakeSignature = false, bool pushAfter = false);
+              bool fakeSignature = false, bool pushAfter = false,
+              const std::function<void()> &completed = {});
   bool commit(const QString &message,
               const git::AnnotatedCommit &upstream = git::AnnotatedCommit(),
               LogEntry *parent = nullptr, bool force = false,
-              bool pushAfter = false);
+              bool pushAfter = false, const std::function<void()> &completed = {});
   void amendCommit();
   bool amendHead(const git::Reference &expectedHead, const QString &message,
                  bool pushAfter = false);
@@ -344,6 +361,9 @@ public:
   bool openSubmodule(const git::Submodule &submodule);
 
   // config
+  void manageWorktrees();
+  void recoverCommits();
+  bool openRecoveredCommit(const QString &oid);
   ConfigDialog *
   configureSettings(ConfigDialog::Index index = ConfigDialog::General);
 
@@ -406,8 +426,18 @@ signals:
 protected:
   void showEvent(QShowEvent *event) override;
   void closeEvent(QCloseEvent *event) override;
+  bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+  bool launchCommitJob(QJsonObject request, LogEntry *entry, const std::function<void(const QString &)> &completed);
+  bool trackCreatedBranch(const git::Branch &branch, const git::Branch &upstream, bool checkout, LogEntry *entry);
+  void applyPullStash(bool confirm, bool restoreIndex = true);
+  bool mStartingStashedPull = false;
+  void stashPullApply(MergeFlags flags, const git::Remote &remote, bool tags,
+      bool prune, const std::function<void()> &completed,
+      const git::SelectiveStashSnapshot &snapshot, const QString &upstream);
+  LogEntry *integrationErrorWithStash(LogEntry *parent, const QString &action,
+      const QString &detail, const QString &name, const QString &buttonName);
   void recognizeSubtreeIntegration(git::SubtreeWorkflow::Action action, const git::Commit &source,
       MergeFlags flags, const std::function<void()> &ordinary, const std::function<void()> &completed = {});
   bool mRecognizingSubtree = false, mSkipSubtreeRecognition = false;
@@ -479,14 +509,17 @@ private:
   QLabel *mRecoveryLabel = nullptr;
   QPushButton *mRecoveryContinue = nullptr;
   QPushButton *mRecoveryAbort = nullptr;
+  QPushButton *mRecoveryPullStash = nullptr;
   WorkspaceLayout mWorkspaceLayout = WorkingTreeLayout;
   bool mWorkspaceReady = false;
   bool mFocusCommitRequested = false;
   bool mUndoLastCommitBusy = false;
   bool mSelectiveStashBusy = false;
   bool mDiscardBusy = false;
+  QPointer<QProcess> mCommitJob;
   bool mSpecialNavigationContext = false;
   void saveSelectedStash(const git::SelectiveStashSnapshot &snapshot, const QString &message);
+  void startStashApply(const QByteArray &oid, bool pop, const git::StashApplySnapshot &review, LogEntry *entry = nullptr);
   void saveWorkspaceState() const;
 
   LogEntry *mLogRoot;
@@ -502,6 +535,9 @@ private:
   QFutureWatcher<git::Result> *mWatcher = nullptr;
 
   QList<QWidget *> mTrackedWindows;
+  QPointer<QWidget> mHistoricalChangesWindow;
+  QPointer<QWidget> mNativeReplayWindow;
+  QPointer<QWidget> mInteractiveRebaseWindow;
 
   bool mShown = false;
 

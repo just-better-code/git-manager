@@ -2,7 +2,9 @@ name: Git Manager
 
 on:
   push:
-    branches: ['**']
+    # Feature branches are checked by pull_request, avoiding two full native
+    # platform builds for every PR update (especially costly on macOS).
+    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -15,121 +17,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ubuntu:
-    name: Ubuntu 26.04 — build, test and package
-    runs-on: ubuntu-26.04
-    timeout-minutes: 45
-    outputs:
-      verified-package-artifact: ${{ steps.package-artifact.outputs.artifact-id }}
-    defaults:
-      run:
-        shell: bash
-    env:
-      BUILD_JOBS: '2'
-      QT_QPA_PLATFORM: offscreen
-      GIT_MANAGER_GIT_FLOW: ${{ github.workspace }}/build/tools/git-flow
-      GIT_MANAGER_SCREENSHOT_DIR: ${{ github.workspace }}/build/verification/ci
-    steps:
-      - name: Checkout sources and direct submodules
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          submodules: true
-          persist-credentials: false
-
-      - name: Install build and package dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            build-essential cmake ninja-build pkg-config git python3 \
-            qt6-base-dev qt6-5compat-dev qt6-svg-dev qt6-tools-dev qt6-tools-dev-tools \
-            libssl-dev libssh2-1-dev zlib1g-dev desktop-file-utils dpkg-dev
-
-      - name: Prepare Git fixtures and pinned Git Flow engine
-        run: |
-          git config --global user.name 'Git Manager CI'
-          git config --global user.email 'ci@example.invalid'
-          git config --global commit.gpgsign false
-          bash scripts/setup-git-flow.sh
-          test -x "$GIT_MANAGER_GIT_FLOW"
-          "$GIT_MANAGER_GIT_FLOW" version
-
-      - name: Configure Release
-        run: |
-          bash scripts/dev.sh configure -G Ninja
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            test "$GITHUB_REF_NAME" = "v$(cat build/release/Version.txt)"
-          fi
-
-      - name: Build application and core workflow tests
-        run: |
-          cmake --build build/release --parallel "$BUILD_JOBS" --target \
-            gittyup test_GitFlow test_GitFlowSequentialRecovery test_FlowToolbar \
-            test_FlowFinishOptions test_GitFlowRemoteStart test_DiscardSelection \
-            test_SettingsDialog test_DiffChecks test_ToolbarMenus test_CommandIcons test_Workspace \
-            test_OperationErrors test_LogErrorDialogs test_BranchNaming test_ClipboardActions test_ConflictSolver \
-            test_FilePresentation test_CommitWorkflow test_CommitGraphPicker test_MergeTarget test_RepositoryGroups \
-            test_CommitPublication test_BranchTracking test_InteractiveRebase test_NativeHistoryRoutes \
-            test_SubtreeWorkflow test_SplitCheckpointGc test_SideBySideDiff test_RenameTracking test_commitMessageTemplate \
-            test_PullRebase test_PushWorkflow test_RemoteActions
-
-      - name: Verify Git Flow, file operations and controls
-        run: |
-          ctest --test-dir build/release --parallel "$BUILD_JOBS" \
-            --output-on-failure --no-tests=error --timeout 300 \
-            --output-junit "$GITHUB_WORKSPACE/build/ci-results.xml" \
-            -R '^(GitFlow|GitFlowSequentialRecovery|FlowToolbar|FlowFinishOptions|GitFlowRemoteStart|DiscardSelection|SettingsDialog|DiffChecks|ToolbarMenus|CommandIcons|OperationErrors|LogErrorDialogs|BranchNaming|ClipboardActions|ConflictSolver|FilePresentation|CommitWorkflow|CommitGraphPicker|MergeTarget|RepositoryGroups|CommitPublication|BranchTracking|InteractiveRebase|NativeHistoryRoutes|SubtreeWorkflow|SplitCheckpointGc|RenameTracking|commitMessageTemplate|PullRebase|PushWorkflow|RemoteActions)$'
-
-      - name: Verify Main and History workspaces
-        run: |
-          mkdir -p "$GIT_MANAGER_SCREENSHOT_DIR"
-          if ! build/release/test/Workspace \
-            fileFiltersKeepPresentationSeparateFromStaging historyMetadataFitsNarrowPanel \
-            conflictResolutionIsAccessibleFromSideBySideDefault perspectivesKeepFilesGraphAndChangesVisible \
-            flowRecoveryUsesJournalWhileDetached flowSupportStartsFromSelectedTag \
-            flowDialogSelectsCurrentTopicBranch commitDialogUsesNativeStagedContentAndRetainsDraft \
-            largeComparisonPreservesRendererAndCancelsStaleResults forcedTrackedComparisonKeepsIndexAndWorkingSides \
-            doubleClickDiffWindowEditsWorkingSafely \
-            doubleClickDiffWindowConnectionsMatchMainDiff \
-            backgroundRefreshRetainsDiffViewport \
-            -o build/ci-workspace.txt,txt; then
-            cat build/ci-workspace.txt
-            exit 1
-          fi
-          cat build/ci-workspace.txt
-          build/release/test/SideBySideDiff actionCenteredInLongInsertion \
-            canonicalBlockActionsFollowSourceAndTarget centerCannotResizeAndSidesRemainEqual \
-            refreshRetainsSourceViewportAndCursor refreshRetainsExpandedContext
-
-      - name: Build and verify Ubuntu package
-        run: |
-          bash scripts/dev.sh package
-          package="build/packages/git-manager_$(cat build/release/DebianVersion.txt)_$(dpkg --print-architecture).deb"
-          bash scripts/dev.sh verify-package "$package"
-          package_name=${package##*/}
-          (cd build/packages && sha256sum "$package_name" > "$package_name.sha256")
-          cp build/release/Version.txt build/packages/Version.txt
-
-      - name: Upload verified Ubuntu package
-        id: package-artifact
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: git-manager-ubuntu-26.04-amd64-${{ github.sha }}
-          path: build/packages/
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload test reports and UI screenshots
-        if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: git-manager-ci-reports-${{ github.sha }}
-          path: |
-            build/ci-results.xml
-            build/ci-workspace.txt
-            build/release/Testing/Temporary/
-            build/verification/ci/
-          if-no-files-found: ignore
-          retention-days: 14
+  ubuntu-x64:
+    uses: ./.github/workflows/ubuntu-package.yml
+    with:
+      runner: ubuntu-24.04
+      arch: amd64
+  ubuntu-arm64:
+    uses: ./.github/workflows/ubuntu-package.yml
+    with:
+      runner: ubuntu-24.04-arm
+      arch: arm64
+  fedora-x64:
+    uses: ./.github/workflows/fedora-package.yml
+    with:
+      runner: ubuntu-24.04
+      arch: x86_64
+  fedora-arm64:
+    uses: ./.github/workflows/fedora-package.yml
+    with:
+      runner: ubuntu-24.04-arm
+      arch: aarch64
+  macos-arm64:
+    uses: ./.github/workflows/macos-package.yml
+    with:
+      runner: macos-15
+      arch: arm64
+  macos-x64:
+    uses: ./.github/workflows/macos-package.yml
+    with:
+      runner: macos-15-intel
+      arch: x86_64
 
   release-contract:
     name: Release validation and retry contracts
@@ -147,10 +64,10 @@ jobs:
 
   release:
     name: Tag and publish the verified main commit
-    needs: [ubuntu, release-contract]
+    needs: [ubuntu-x64, ubuntu-arm64, fedora-x64, fedora-arm64, macos-arm64, macos-x64, release-contract]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: write
     concurrency:
@@ -165,10 +82,11 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
-      - name: Download the exact verified package artifact
+      - name: Download the exact verified package artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          artifact-ids: ${{ needs.ubuntu.outputs.verified-package-artifact }}
+          artifact-ids: ${{ needs.ubuntu-x64.outputs.verified-package-artifact }},${{ needs.ubuntu-arm64.outputs.verified-package-artifact }},${{ needs.fedora-x64.outputs.verified-package-artifact }},${{ needs.fedora-arm64.outputs.verified-package-artifact }},${{ needs.macos-arm64.outputs.verified-package-artifact }},${{ needs.macos-x64.outputs.verified-package-artifact }}
+          merge-multiple: true
           path: release-artifact
       - name: Create immutable tag and publish verified assets
         env:

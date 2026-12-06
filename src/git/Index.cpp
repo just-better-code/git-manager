@@ -21,9 +21,16 @@
 #include "git2/status.h"
 #include "git2/tree.h"
 #include "git2/attr.h"
+#include "git2/sys/errors.h"
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QFile>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include "util/AtomicSaveFile.h"
+#include <QScopeGuard>
+#include <QTemporaryFile>
 
 namespace git {
 
@@ -34,7 +41,8 @@ void countDirectoryEntries(const QString &file, int &count) {
   auto filters = QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot;
   for (const QString &entry : dir.entryList(filters)) {
     QString file = dir.filePath(entry);
-    if (QFileInfo(file).isDir()) {
+    const QFileInfo info(file);
+    if (info.isDir() && !info.isSymLink()) {
       countDirectoryEntries(file, count);
     } else {
       // Cut off at 100 entries.
@@ -44,6 +52,35 @@ void countDirectoryEntries(const QString &file, int &count) {
     if (count < 0)
       return;
   }
+}
+
+bool indexCommand(const QString &root, const QString &index, const QStringList &args) {
+  QProcess process;
+  auto env = QProcessEnvironment::systemEnvironment();
+  for (const auto key : {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX"}) env.remove(key);
+  env.insert("GIT_INDEX_FILE", index);
+  env.insert("GIT_OPTIONAL_LOCKS", "0");
+  env.insert("GIT_LITERAL_PATHSPECS", "1");
+  env.insert("GIT_TERMINAL_PROMPT", "0");
+  process.setProcessEnvironment(env);
+  process.start("git", QStringList{"-C", root} + args);
+  process.closeWriteChannel();
+  if (!process.waitForFinished(30000)) {
+    process.kill(); process.waitForFinished();
+    git_error_set_str(GIT_ERROR_INDEX, "The index operation did not finish.");
+    return false;
+  }
+  if (process.exitStatus() == QProcess::NormalExit && !process.exitCode()) return true;
+  const auto detail = process.readAllStandardError();
+  git_error_set_str(GIT_ERROR_INDEX, detail.isEmpty() ? "Unable to prepare the index transaction." : detail.constData());
+  return false;
+}
+
+QByteArray headIdentity(git::Repository repo) {
+  const auto head = repo.head();
+  QByteArray identity = (head.isValid() ? head.qualifiedName() : repo.unbornHeadName()).toUtf8();
+  if (head.isValid()) identity += '\0' + head.target().id().toByteArray();
+  return identity;
 }
 
 } // namespace
@@ -78,14 +115,25 @@ git_filemode_t Index::mode(const QString &path) const {
   return static_cast<git_filemode_t>(entry->mode);
 }
 
-void Index::setMode(const QString &path, git_filemode_t mode) {
+bool Index::setMode(const QString &path, git_filemode_t mode) {
+  return transact(path, [&](Index &index) { return index.setModePrivate(path, mode); });
+}
+
+bool Index::setModePrivate(const QString &path, git_filemode_t mode) {
   const git_index_entry *entry = this->entry(path);
-  if (!entry)
-    return;
+  if (!entry) {
+    git_error_set_str(GIT_ERROR_INDEX, "The file is not present in the index.");
+    return stageError(path);
+  }
 
   git_index_entry copy = *entry;
   copy.mode = mode;
-  git_index_add(d->index, &copy);
+  if (git_index_add(d->index, &copy) || git_index_write(d->index))
+    return stageError(path);
+  d->stagedCache.remove(path);
+  Repository repo(git_index_owner(d->index));
+  emit repo.notifier()->indexChanged({path});
+  return true;
 }
 
 bool Index::isTracked(const QString &path) const { return entry(path); }
@@ -151,7 +199,36 @@ Index::StagedState Index::isStaged(const QString &path) const {
   return d->stagedCache.insert(path, PartiallyStaged).value();
 }
 
-void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
+bool Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
+  if (files.isEmpty()) return true;
+  Repository repo(git_index_owner(d->index));
+  auto notifier = repo.notifier();
+  const auto expectedHead = headIdentity(repo);
+  QStringList approved;
+  // Confirm costly work before acquiring Git's index lock. The transaction
+  // subsequently reads the current index rather than this handle's old cache.
+  for (const auto &file : files) {
+    if (staged) {
+      const QFileInfo info(repo.workdir().filePath(file));
+      if (!info.isSymLink() && info.isDir()) {
+        int count = 0;
+        countDirectoryEntries(info.absoluteFilePath(), count);
+        bool allow = true;
+        emit notifier->directoryAboutToBeStaged(file, count, allow);
+        if (!allow) continue;
+      } else if (info.size() > 10000000 && !(repo.lfsIsInitialized() && repo.attributeValue("filter", file) == "lfs")) {
+        bool allow = true;
+        emit notifier->largeFileAboutToBeStaged(file, info.size(), allow);
+        if (!allow) continue;
+      }
+    }
+    approved.append(file);
+  }
+  if (approved.isEmpty()) return true;
+  return transact(approved.first(), [&](Index &index) { return index.setStagedPrivate(approved, staged, yieldFocus); }, expectedHead);
+}
+
+bool Index::setStagedPrivate(const QStringList &files, bool staged, bool yieldFocus) {
   bool dirAdded = false;
   QStringList changedFiles;
   Repository repo(git_index_owner(d->index));
@@ -184,7 +261,8 @@ void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
     bool fileExists = false;
     uint32_t fileMode = GIT_FILEMODE_UNREADABLE;
     if (staged) {
-      fileExists = repo.workdir().exists(file);
+      const QFileInfo info(repo.workdir().filePath(file));
+      fileExists = info.exists() || info.isSymLink();
     } else {
       // Lookup HEAD commit.
       fileId = headId(file, &fileMode);
@@ -195,7 +273,7 @@ void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
     if (Submodule submodule = repo.lookupSubmodule(file)) {
       if (staged) {
         if (git_submodule_add_to_index(submodule, false))
-          continue;
+          return stageError(file);
       } else {
         if (fileExists) {
           // Reset to HEAD id.
@@ -213,11 +291,11 @@ void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
           // Set timestamps.
           Repository smRepo = submodule.open();
           if (!smRepo.isValid())
-            continue;
+            return stageError(file);
 
           Commit smHead = smRepo.lookupCommit(headId);
           if (!smHead.isValid())
-            continue;
+            return stageError(file);
 
           git_time_t time = smHead.committer().date().toSecsSinceEpoch();
           entry.ctime.seconds = time;
@@ -226,11 +304,11 @@ void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
           entry.mtime.nanoseconds = 0;
 
           if (git_index_add(d->index, &entry))
-            continue;
+            return stageError(file);
         } else {
           // Remove from index.
           if (git_index_remove_bypath(d->index, path))
-            continue;
+            return stageError(file);
         }
       }
 
@@ -257,8 +335,10 @@ void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
 
           QDir::setCurrent(current);
 
-          if (!added)
+          if (!allow)
             continue;
+          if (!added)
+            return stageError(file);
 
           dirAdded = true;
 
@@ -282,16 +362,14 @@ void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
             continue;
 
           if (git_index_add_bypath(d->index, path)) {
-            emit notifier->indexStageError(file);
-            continue;
+            return stageError(file);
           }
         }
 
       } else {
         // Remove from index.
         if (git_index_remove_bypath(d->index, path)) {
-          emit notifier->indexStageError(file);
-          continue;
+          return stageError(file);
         }
       }
 
@@ -308,14 +386,12 @@ void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
         git_oid_cpy(&entry.id, fileId);
 
         if (git_index_add(d->index, &entry)) {
-          emit notifier->indexStageError(file);
-          continue;
+          return stageError(file);
         }
       } else {
         // Remove from index.
         if (git_index_remove_bypath(d->index, path)) {
-          emit notifier->indexStageError(file);
-          continue;
+          return stageError(file);
         }
       }
     }
@@ -324,7 +400,8 @@ void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
   }
 
   if (!changedFiles.isEmpty()) {
-    git_index_write(d->index);
+    if (git_index_write(d->index))
+      return stageError(changedFiles.first());
     for (const QString &changedFile : changedFiles)
       d->stagedCache.remove(changedFile);
     emit notifier->indexChanged(changedFiles, yieldFocus);
@@ -332,25 +409,152 @@ void Index::setStaged(const QStringList &files, bool staged, bool yieldFocus) {
 
   if (dirAdded)
     emit notifier->directoryStaged();
+  return true;
 }
 
-void Index::add(const QString &path, const QByteArray &buffer) {
+bool Index::add(const QString &path, const QByteArray &buffer) {
+  return transact(path, [&](Index &index) { return index.addPrivate(path, buffer); });
+}
+
+bool Index::addPrivate(const QString &path, const QByteArray &buffer) {
   const git_index_entry *entry = this->entry(path);
   if (!entry) {
-    git_index_add_bypath(d->index, path.toUtf8());
+    if (git_index_add_bypath(d->index, path.toUtf8()))
+      return stageError(path);
     entry = this->entry(path);
   }
 
   if (!entry)
-    return;
+    return stageError(path);
 
   if (git_index_add_from_buffer(d->index, entry, buffer, buffer.size()))
-    return;
+    return stageError(path);
 
-  git_index_write(d->index);
+  if (git_index_write(d->index))
+    return stageError(path);
   d->stagedCache.remove(path);
   git::Repository repo(git_index_owner(d->index));
   emit repo.notifier()->indexChanged({path});
+  return true;
+}
+
+bool Index::transact(const QString &path, const std::function<bool(Index &)> &mutation,
+                     const QByteArray &expectedHead) {
+  Repository repo(git_index_owner(d->index));
+  const auto indexPath = QString::fromUtf8(git_index_path(d->index));
+  QFile lock(indexPath + ".lock");
+  if (!lock.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+    git_error_set_str(GIT_ERROR_INDEX, "The index is locked by another operation. Try again when it finishes.");
+    return stageError(path);
+  }
+  const auto unlock = qScopeGuard([&] { lock.close(); lock.remove(); });
+  const auto head = headIdentity(repo);
+  if (!expectedHead.isEmpty() && head != expectedHead) {
+    git_error_set_str(GIT_ERROR_INDEX, "HEAD changed while reviewing staging. Refresh and try again.");
+    return stageError(path);
+  }
+  QFile original(indexPath);
+  const bool existed = original.exists();
+  QByteArray baseline;
+  if (existed) {
+    if (!original.open(QIODevice::ReadOnly)) {
+      git_error_set_str(GIT_ERROR_INDEX, original.errorString().toUtf8().constData());
+      return stageError(path);
+    }
+    baseline = original.readAll();
+    if (original.error() != QFileDevice::NoError) {
+      git_error_set_str(GIT_ERROR_INDEX, original.errorString().toUtf8().constData());
+      return stageError(path);
+    }
+    original.close();
+  }
+  QTemporaryFile alternate(QFileInfo(indexPath).dir().filePath("git-manager-staging-XXXXXX"));
+  if (!alternate.open() || alternate.write(baseline) != baseline.size()) {
+    git_error_set_str(GIT_ERROR_INDEX, alternate.errorString().toUtf8().constData());
+    return stageError(path);
+  }
+  const auto privatePath = alternate.fileName();
+  alternate.close();
+  const auto cleanup = qScopeGuard([&] { QFile::remove(privatePath + ".lock"); });
+  if (!existed) {
+    if (!QFile::remove(privatePath) || !indexCommand(repo.workdir().path(), privatePath, {"read-tree", "--empty"}))
+      return stageError(path);
+  }
+  auto worker = Repository::open(repo.workdir().path());
+  git_index *raw = nullptr;
+  if (!worker.isValid()) return stageError(path);
+  if (git_index_open(&raw, privatePath.toUtf8())) {
+    // Native Git does not retain libgit2's optional NAME extension. Avoid any
+    // native rewrite of ordinary indexes; expand only an actual split index.
+    const auto detail = git_error_last();
+    if (!detail || !QByteArray(detail->message).contains("unsupported mandatory extension: 'link'") ||
+        !indexCommand(repo.workdir().path(), privatePath, {"update-index", "--no-split-index"}) ||
+        git_index_open(&raw, privatePath.toUtf8())) return stageError(path);
+  }
+  Index index(raw);
+  worker.setIndex(index);
+  QStringList changed;
+  bool yieldFocus = true, directory = false;
+  QObject context;
+  QObject::connect(worker.notifier(), &RepositoryNotifier::indexChanged, &context,
+                   [&](const QStringList &paths, bool yield) { changed.append(paths); yieldFocus = yield; });
+  QObject::connect(worker.notifier(), &RepositoryNotifier::directoryStaged, &context, [&] { directory = true; });
+  if (!mutation(index)) return stageError(path);
+  if (changed.isEmpty()) {
+    // A skipped flag-protected entry leaves the real (possibly split) index
+    // untouched. Refresh where supported; this is not a successful mutation.
+    if (!reload()) return stageError(path);
+    return true;
+  }
+  QFile result(privatePath);
+  if (!result.open(QIODevice::ReadOnly)) {
+    git_error_set_str(GIT_ERROR_INDEX, result.errorString().toUtf8().constData());
+    return stageError(path);
+  }
+  const auto bytes = result.readAll();
+  if (result.error() != QFileDevice::NoError) {
+    git_error_set_str(GIT_ERROR_INDEX, result.errorString().toUtf8().constData());
+    return stageError(path);
+  }
+  // The lock coordinates Git writers; also refuse an unexpected direct rewrite.
+  QFile current(indexPath);
+  const bool readable = !existed || current.open(QIODevice::ReadOnly);
+  const auto currentBytes = existed && readable ? current.readAll() : QByteArray();
+  if (!readable || current.error() != QFileDevice::NoError || current.exists() != existed ||
+      (existed && currentBytes != baseline) || headIdentity(repo) != head) {
+    git_error_set_str(GIT_ERROR_INDEX, "The index or HEAD changed during staging. Refresh and try again.");
+    return stageError(path);
+  }
+  AtomicSaveFile output(indexPath);
+  output.setDirectWriteFallback(false);
+  if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
+    git_error_set_str(GIT_ERROR_INDEX, output.errorString().toUtf8().constData());
+    return stageError(path);
+  }
+  if (!reload()) {
+    git_error_set_str(GIT_ERROR_INDEX, "The index was saved, but its cached state could not be reloaded. Reopen the repository before continuing.");
+    return stageError(path);
+  }
+  changed.removeDuplicates();
+  emit repo.notifier()->indexChanged(changed, yieldFocus);
+  if (directory) emit repo.notifier()->directoryStaged();
+  return true;
+}
+
+bool Index::stageError(const QString &path) {
+  const auto native = git_error_last();
+  const int errorClass = native ? native->klass : GIT_ERROR_INDEX;
+  auto detail = Repository::lastError(QStringLiteral("Unable to update the index."));
+  // Failed writes leave libgit2's shared index modified in memory. Discard that
+  // uncommitted state before notifying any model or error dialog.
+  const bool restored = reload();
+  d->stagedCache.clear();
+  if (!restored)
+    detail += QStringLiteral("\nUnable to reload the index from disk: ") + Repository::lastError();
+  git_error_set_str(errorClass, detail.toUtf8().constData());
+  Repository repo(git_index_owner(d->index));
+  emit repo.notifier()->indexStageError(path);
+  return false;
 }
 
 void Index::read() {
@@ -395,7 +599,8 @@ bool Index::addDirectory(const QString &file) const {
   auto filters = QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot;
   for (const QString &entry : dir.entryList(filters)) {
     QString file = dir.filePath(entry);
-    if (QFileInfo(file).isDir()) {
+    const QFileInfo info(file);
+    if (info.isDir() && !info.isSymLink()) {
       if (!addDirectory(file))
         return false;
       continue;

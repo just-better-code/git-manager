@@ -51,6 +51,10 @@ Commit::operator git_commit *() const {
 
 bool Commit::isMerge() const { return git_commit_parentcount(*this) > 1; }
 
+QByteArray Commit::rawHeader() const {
+  return isValid() ? QByteArray(git_commit_raw_header(*this)) : QByteArray();
+}
+
 QString Commit::summary(MessageOptions options) const {
   QString msg = decodeMessage(git_commit_summary(*this));
   return (options & SubstituteEmoji) ? substituteEmoji(msg) : msg;

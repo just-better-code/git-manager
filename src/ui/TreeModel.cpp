@@ -200,8 +200,9 @@ bool TreeModel::setData(const QModelIndex &index, const QVariant &value,
           files.append(file);
       }
 
-      if (!ignoreIndexChanges)
-        mDiff.index().setStaged(files, value.toBool());
+      if (!ignoreIndexChanges &&
+          !mDiff.index().setStaged(files, value.toBool()))
+        return false;
 
       // childs
       if (hasChildren(index)) {

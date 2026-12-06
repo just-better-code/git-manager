@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "BisectWorkflow.h"
+#include "ApplicationOperation.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
@@ -11,7 +12,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QScopeGuard>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 #include <QSet>
 #ifdef Q_OS_UNIX
 #include <signal.h>
@@ -133,6 +134,8 @@ QString originalAvailable(const git::BisectSnapshot &s) {
   return {};
 }
 QString availability(const git::BisectSnapshot &s) {
+  if (git::hasPendingApplicationOperation(s.gitdir))
+    return QObject::tr("Finish or abort the pending history operation before bisecting.");
   for (const auto marker : {"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "gitflow/state/merge.json"})
     if (QFileInfo::exists(QDir(s.gitdir).filePath(marker)))
       return QObject::tr("Finish or abort the other pending Git operation before bisecting.");
@@ -172,7 +175,7 @@ QByteArray sessionId(const git::BisectSnapshot &s) {
       + s.skipped.join('\n') + '\n' + s.log + (s.noCheckout ? "no-checkout" : "checkout")).toUtf8(), QCryptographicHash::Sha256).toHex();
 }
 QString saveTry(const git::BisectSnapshot &s, const QString &target) {
-  QSaveFile file(tryPath(s.gitdir)); file.setDirectWriteFallback(false);
+  AtomicSaveFile file(tryPath(s.gitdir)); file.setDirectWriteFallback(false);
   const auto bytes = QJsonDocument(QJsonObject{{"session", QString::fromLatin1(s.sessionIdentity)}, {"commit", target}}).toJson(QJsonDocument::Compact);
   if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) return file.errorString();
   return {};

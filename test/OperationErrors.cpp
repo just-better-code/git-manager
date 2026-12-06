@@ -1,21 +1,27 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
 #include "git/Config.h"
+#include "conf/Settings.h"
 #include "log/LogEntry.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
+#include "ui/InteractiveRebaseDialog.h"
 #include "ui/ReferenceWidget.h"
 #include "ui/ReferenceView.h"
 #include "ui/CommitList.h"
 #include "ui/ToolBar.h"
+#include "ui/MenuBar.h"
+#include "dialogs/BranchTableModel.h"
 #include <git2/sys/errors.h>
 #include <QFile>
 #include <QApplication>
 #include <QClipboard>
 #include <QMessageBox>
+#include <QDialogButtonBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QScopeGuard>
 #include <QTimer>
 
 class TestOperationErrors : public QObject {
@@ -23,8 +29,15 @@ class TestOperationErrors : public QObject {
   static QByteArray git(const QString &root, const QStringList &args) {
     QProcess process;
     process.start("git", QStringList{"-C", root} + args);
-    if (!process.waitForFinished(10000) || process.exitCode())
-      qFatal("Fixture Git failed: %s", process.readAllStandardError().constData());
+    const bool finished = process.waitForFinished(10000);
+    if (!finished || process.exitStatus() != QProcess::NormalExit || process.exitCode()) {
+      const auto invocation = LogEntry::sanitizedText(args.join(' ')).toUtf8();
+      const auto output = LogEntry::sanitizedText(QString::fromUtf8(process.readAllStandardOutput())).toUtf8();
+      const auto error = LogEntry::sanitizedText(QString::fromUtf8(process.readAllStandardError())).toUtf8();
+      qFatal("Fixture Git failed: args=[%s], finished=%d, exit=%d, status=%d, process=%s, stdout=[%s], stderr=[%s]",
+          invocation.constData(), finished, process.exitCode(), int(process.exitStatus()),
+          qPrintable(process.errorString()), output.constData(), error.constData());
+    }
     return process.readAllStandardOutput().trimmed();
   }
   static void write(const QString &path, const QByteArray &bytes) {
@@ -33,7 +46,8 @@ class TestOperationErrors : public QObject {
   }
   static QByteArray read(const QString &path) {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) qFatal("Fixture read failed");
+    if (!file.open(QIODevice::ReadOnly))
+      qFatal("Fixture read failed: %s: %s", qPrintable(path), qPrintable(file.errorString()));
     return file.readAll();
   }
   struct Fixture {
@@ -64,6 +78,363 @@ class TestOperationErrors : public QObject {
     return view->findChild<QMessageBox *>("GitOperationErrorDialog");
   }
 private slots:
+  void branchTableTrackingFailureKeepsActualValueAndReportsError() {
+    Fixture f; QTemporaryDir remote;
+    git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(f.root, {"remote", "add", "origin", remote.path()}); git(f.root, {"push", "-u", "origin", "main"});
+    auto view = f.open();
+    BranchTableModel model(f.repo, f.window);
+    QModelIndex upstream;
+    for (int row = 0; row < model.rowCount(); ++row)
+      if (model.index(row, BranchTableModel::Name).data().toString() == "main")
+        upstream = model.index(row, BranchTableModel::Upstream);
+    QVERIFY(upstream.isValid());
+    QCOMPARE(upstream.data().toString(), QString("origin/main"));
+    const auto config = read(f.repo->dir().filePath("config"));
+    const auto lock = f.repo->dir().filePath("config.lock"); write(lock, "fixture lock\n");
+    QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+    QVERIFY(!model.setData(upstream, QVariant::fromValue(git::Reference())));
+    QVERIFY(!changed.isEmpty());
+    QCOMPARE(upstream.data().toString(), QString("origin/main"));
+    QCOMPARE(read(f.repo->dir().filePath("config")), config);
+    QTRY_VERIFY(!f.window->findChildren<QMessageBox *>().isEmpty());
+    QVERIFY(QFile::remove(lock));
+    for (auto dialog : f.window->findChildren<QMessageBox *>()) dialog->accept();
+    QVERIFY(model.setData(upstream, QVariant::fromValue(git::Reference())));
+    QVERIFY(upstream.data().toString().isEmpty());
+    QVERIFY(f.repo->gitConfig().value<QString>("branch.main.remote").isEmpty());
+    QVERIFY(f.repo->gitConfig().value<QString>("branch.main.merge").isEmpty());
+    Q_UNUSED(view);
+  }
+  void untrackedOnlyStashIsAvailableFromMenuAndToolbar() {
+    Fixture f;
+    write(QDir(f.root).filePath("private.bin"), QByteArray("private\0bytes", 13));
+    auto view = f.open(true);
+    QVERIFY(!view->isWorkingDirectoryDirty());
+    auto menu = MenuBar::instance(view); menu->updateStash();
+    QAction *stash = nullptr;
+    for (const auto &command : menu->toolbarCommands()) if (command.first == "stash") stash = command.second;
+    QVERIFY(stash && stash->isEnabled());
+    f.window->toolBar()->applyCommands({"stash"}, true);
+    QAction *toolbarStash = nullptr;
+    for (auto action : f.window->toolBar()->actions())
+      if (action->property("toolbarCommandId").toString() == "stash") toolbarStash = action;
+    QVERIFY(toolbarStash && toolbarStash->isEnabled());
+    toolbarStash->trigger();
+    QTRY_VERIFY(view->findChild<QDialog *>("StashDialog"));
+    auto review = view->findChild<QDialog *>("StashDialog");
+    review->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+    QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(QDir(f.root).filePath("private.bin")), 15000);
+    QCOMPARE(git(f.root, {"show", "stash@{0}^3:private.bin"}), QByteArray("private\0bytes", 13));
+  }
+  void cleanAggregatesPartialFailureAndKeepsNewlyTrackedBytes() {
+    Fixture f;
+    write(QDir(f.root).filePath("remove.txt"), "remove\n");
+    write(QDir(f.root).filePath("became-tracked.txt"), "keep exact\r\n");
+    auto view = f.open(true);
+    view->clean({"remove.txt", "became-tracked.txt"});
+    QTRY_VERIFY(view->findChild<QPushButton *>("RemoveButton"));
+    git(f.root, {"add", "became-tracked.txt"});
+    const auto index = read(f.repo->dir().filePath("index"));
+    view->findChild<QPushButton *>("RemoveButton")->click();
+    QTRY_VERIFY(errorDialog(view) && errorDialog(view)->isVisible());
+    QVERIFY(errorDialog(view)->detailedText().contains("became-tracked.txt"));
+    QVERIFY(errorDialog(view)->detailedText().contains("tracked files"));
+    QVERIFY(!QFile::exists(QDir(f.root).filePath("remove.txt")));
+    QCOMPARE(read(QDir(f.root).filePath("became-tracked.txt")), QByteArray("keep exact\r\n"));
+    QCOMPARE(read(f.repo->dir().filePath("index")), index);
+  }
+  void newBranchTrackingFailureRetainsBranchAndRetriesWithoutCheckout_data() {
+    QTest::addColumn<bool>("changeTarget");
+    QTest::newRow("retry") << false;
+    QTest::newRow("stale-retry") << true;
+  }
+  void newBranchTrackingFailureRetainsBranchAndRetriesWithoutCheckout() {
+    QFETCH(bool, changeTarget);
+    Fixture f; QTemporaryDir remote;
+    git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(f.root, {"remote", "add", "origin", remote.path()}); git(f.root, {"push", "origin", "main"});
+    auto view = f.open();
+    const auto before = git(f.root, {"rev-parse", "HEAD"});
+    const auto index = read(f.repo->dir().filePath("index"));
+    const auto config = read(f.repo->dir().filePath("config"));
+    write(f.repo->dir().filePath("config.lock"), "fixture lock\n");
+    QSignalSpy checked(view, &RepoView::checkoutSucceeded);
+    const auto branch = view->createBranch("new-topic", f.repo->head().target(),
+        f.repo->lookupBranch("origin/main", GIT_BRANCH_REMOTE), true);
+    QVERIFY(branch.isValid());
+    QTRY_VERIFY(errorDialog(view) && errorDialog(view)->isVisible());
+    QVERIFY(errorDialog(view)->detailedText().contains("was created"));
+    QCOMPARE(git(f.root, {"symbolic-ref", "HEAD"}), QByteArray("refs/heads/main"));
+    QCOMPARE(checked.size(), 0);
+    QCOMPARE(git(f.root, {"rev-parse", "new-topic"}), before);
+    QCOMPARE(read(f.repo->dir().filePath("index")), index);
+    QCOMPARE(read(f.repo->dir().filePath("config")), config);
+    QVERIFY(QFile::remove(f.repo->dir().filePath("config.lock")));
+    if (changeTarget) git(f.root, {"update-ref", "refs/heads/new-topic", QString::fromLatin1(git(f.root, {"rev-parse", "topic"}))});
+    auto retry = errorDialog(view)->findChild<QPushButton *>("RetryNewBranchTracking"); QVERIFY(retry);
+    QPointer<QMessageBox> original = errorDialog(view); retry->click(); QTRY_VERIFY(original.isNull());
+    if (changeTarget) {
+      QTRY_VERIFY(errorDialog(view) && errorDialog(view)->isVisible());
+      QCOMPARE(checked.size(), 0);
+      QCOMPARE(read(f.repo->dir().filePath("config")), config);
+    } else {
+      QTRY_COMPARE(checked.size(), 1);
+      QCOMPARE(git(f.root, {"symbolic-ref", "HEAD"}), QByteArray("refs/heads/new-topic"));
+      QCOMPARE(git(f.root, {"rev-parse", "--symbolic-full-name", "@{upstream}"}), QByteArray("refs/remotes/origin/main"));
+    }
+  }
+  void rewrittenPullRestoresOnlyItsLocalStash_data() {
+    QTest::addColumn<int>("recovery");
+    QTest::newRow("immediate-success") << 0;
+    QTest::newRow("continue-after-conflict") << 1;
+    QTest::newRow("abort-keeps-stash") << 2;
+  }
+  void rewrittenPullRestoresOnlyItsLocalStash() {
+    QFETCH(int, recovery);
+    QTimer confirmation;
+    confirmation.setInterval(10);
+    connect(&confirmation, &QTimer::timeout, this, [] {
+      auto dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (dialog && dialog->button(QMessageBox::Yes)) dialog->button(QMessageBox::Yes)->click();
+    });
+    Fixture f; QTemporaryDir remote, peer;
+    git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(f.root, {"remote", "add", "origin", remote.path()});
+    const auto base = git(f.root, {"rev-parse", "HEAD"});
+    write(QDir(f.root).filePath("patch.txt"), "published patch\n");
+    git(f.root, {"add", "patch.txt"}); git(f.root, {"commit", "-m", "Published"});
+    const auto published = git(f.root, {"rev-parse", "HEAD"});
+    git(f.root, {"push", "-u", "origin", "main"});
+    git(peer.path(), {"clone", remote.path(), "."});
+    git(peer.path(), {"config", "user.name", "Peer"});
+    git(peer.path(), {"config", "user.email", "peer@example.invalid"});
+    git(peer.path(), {"config", "commit.gpgsign", "false"});
+    git(peer.path(), {"reset", "--hard", QString::fromLatin1(base)});
+    write(QDir(peer.path()).filePath("incoming.txt"), "incoming\n");
+    git(peer.path(), {"add", "."}); git(peer.path(), {"commit", "-m", "Incoming"});
+    git(peer.path(), {"cherry-pick", QString::fromLatin1(published)});
+    if (recovery) {
+      write(QDir(f.root).filePath("conflict.txt"), "local conflict\n");
+      git(f.root, {"add", "conflict.txt"}); git(f.root, {"commit", "-m", "Local unique"});
+      write(QDir(peer.path()).filePath("conflict.txt"), "remote conflict\n");
+      git(peer.path(), {"add", "."}); git(peer.path(), {"commit", "-m", "Remote unique"});
+    }
+    const auto before = git(f.root, {"rev-parse", "HEAD"});
+    git(peer.path(), {"push", "--force"});
+    const auto target = git(remote.path(), {"rev-parse", "main"});
+    write(QDir(f.root).filePath("other.txt"), "staged draft\n"); git(f.root, {"add", "other.txt"});
+    write(QDir(f.root).filePath("other.txt"), "working draft\r\n");
+    f.repo->appConfig().setValue("autopush.enable", true);
+    auto view = f.open(true);
+    bool pushed = false;
+    view->pull(RepoView::Default, {}, false, false, [&pushed] { pushed = true; });
+    QTRY_VERIFY(errorDialog(view));
+    auto stash = errorDialog(view)->findChild<QPushButton *>("StashPullApply"); QVERIFY(stash); stash->click();
+    QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("PullRewrittenHistory"), 15000);
+    auto synchronize = view->findChild<QMessageBox *>("PullRewrittenHistory")->findChild<QPushButton *>("PullSynchronizeWithoutMerge");
+    QVERIFY(synchronize); synchronize->click();
+    if (recovery) {
+      QTRY_VERIFY_WITH_TIMEOUT(!git(f.root, {"ls-files", "--unmerged"}).isEmpty(), 15000);
+      QTRY_VERIFY_WITH_TIMEOUT(view->findChild<InteractiveRebaseDialog *>(), 15000);
+      QCOMPARE(read(QDir(f.root).filePath("other.txt")), QByteArray("other base\n"));
+      if (recovery == 1) {
+        write(QDir(f.root).filePath("conflict.txt"), "resolved conflict\n"); git(f.root, {"add", "conflict.txt"});
+      }
+      if (recovery == 2) confirmation.start();
+      view->findChild<InteractiveRebaseDialog *>()->resumeWhenReady(
+          recovery == 1 ? git::InteractiveRebase::Continue : git::InteractiveRebase::Abort);
+    }
+    if (recovery == 2) {
+      QTRY_COMPARE_WITH_TIMEOUT(git(f.root, {"rev-parse", "HEAD"}), before, 15000);
+      QTRY_VERIFY_WITH_TIMEOUT(!view->findChild<InteractiveRebaseDialog *>(), 15000);
+      QVERIFY(view->hasPendingPullStash());
+      QCOMPARE(read(QDir(f.root).filePath("other.txt")), QByteArray("other base\n"));
+    } else {
+      QTRY_COMPARE_WITH_TIMEOUT(read(QDir(f.root).filePath("other.txt")), QByteArray("working draft\r\n"), 15000);
+      QTRY_VERIFY_WITH_TIMEOUT(!view->hasPendingPullStash(), 15000);
+      QCOMPARE(git(f.root, {"show", ":other.txt"}), QByteArray("staged draft"));
+      if (!recovery) QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), target);
+      else QCOMPARE(read(QDir(f.root).filePath("conflict.txt")), QByteArray("resolved conflict\n"));
+    }
+    QVERIFY(!pushed);
+    QCOMPARE(git(remote.path(), {"rev-parse", "main"}), target);
+    QVERIFY(!git(f.root, {"stash", "list"}).isEmpty());
+  }
+  void stashPullApplyRestoresStagingWithoutPush_data() {
+    QTest::addColumn<bool>("rebase");
+    QTest::newRow("merge") << false;
+    QTest::newRow("rebase") << true;
+  }
+  void stashPullApplyRestoresStagingWithoutPush() {
+    QFETCH(bool, rebase);
+    Fixture f; QTemporaryDir remote, peer;
+    git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(f.root, {"remote", "add", "origin", remote.path()}); git(f.root, {"push", "-u", "origin", "main"});
+    git(peer.path(), {"clone", remote.path(), "."});
+    write(QDir(peer.path()).filePath("incoming.txt"), "incoming\n"); git(peer.path(), {"add", "."});
+    git(peer.path(), {"-c", "user.name=Peer", "-c", "user.email=peer@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "Incoming"});
+    git(peer.path(), {"push"});
+    const auto remoteHead = git(remote.path(), {"rev-parse", "main"});
+    write(QDir(f.root).filePath("local.txt"), "local\n"); git(f.root, {"add", "local.txt"}); git(f.root, {"commit", "-m", "Local"});
+    const auto prompt = Settings::instance()->prompt(Prompt::Kind::Merge);
+    const auto restorePrompt = qScopeGuard([prompt] { Settings::instance()->setPrompt(Prompt::Kind::Merge, prompt); });
+    Settings::instance()->setPrompt(Prompt::Kind::Merge, false);
+    f.repo->appConfig().setValue("autopush.enable", true);
+    write(QDir(f.root).filePath(f.file), "staged draft\n"); git(f.root, {"add", f.file});
+    write(QDir(f.root).filePath(f.file), "working draft\r\n");
+    write(QDir(f.root).filePath("private.bin"), QByteArray("private\0bytes", 13));
+    auto view = f.open(true);
+    view->pull(rebase ? RepoView::Rebase : RepoView::Merge);
+    QTRY_VERIFY(errorDialog(view));
+    auto button = errorDialog(view)->findChild<QPushButton *>("StashPullApply"); QVERIFY(button);
+    button->click();
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(QDir(f.root).filePath("incoming.txt")), 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(read(QDir(f.root).filePath("incoming.txt")), QByteArray("incoming\n"), 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(read(QDir(f.root).filePath(f.file)), QByteArray("working draft\r\n"), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!view->hasPendingPullStash(), 15000);
+    QCOMPARE(git(f.root, {"show", ":" + f.file}), QByteArray("staged draft"));
+    QCOMPARE(read(QDir(f.root).filePath("private.bin")), QByteArray("private\0bytes", 13));
+    QVERIFY(!git(f.root, {"stash", "list"}).isEmpty());
+    QCOMPARE(git(remote.path(), {"rev-parse", "main"}), remoteHead);
+    QVERIFY(git(f.root, {"rev-parse", "HEAD"}) != remoteHead);
+  }
+  void stashPullConflictRetainsRecoveryAcrossReopen() {
+    Fixture f; QTemporaryDir remote, peer;
+    git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(f.root, {"remote", "add", "origin", remote.path()}); git(f.root, {"push", "-u", "origin", "main"});
+    git(peer.path(), {"clone", remote.path(), "."});
+    write(QDir(peer.path()).filePath(f.file), "incoming conflict\n"); git(peer.path(), {"add", "."});
+    git(peer.path(), {"-c", "user.name=Peer", "-c", "user.email=peer@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "Incoming"}); git(peer.path(), {"push"});
+    write(QDir(f.root).filePath(f.file), "local conflict\n"); git(f.root, {"add", f.file}); git(f.root, {"commit", "-m", "Local"});
+    write(QDir(f.root).filePath("other.txt"), "staged draft\n"); git(f.root, {"add", "other.txt"});
+    write(QDir(f.root).filePath("other.txt"), "working draft\r\n");
+    auto view = f.open(true); view->pull(RepoView::Merge);
+    QTRY_VERIFY(errorDialog(view)); errorDialog(view)->findChild<QPushButton *>("StashPullApply")->click();
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(f.repo->dir().filePath("MERGE_HEAD")), 15000);
+    QTRY_VERIFY(view->hasPendingPullStash());
+    QCOMPARE(read(QDir(f.root).filePath("other.txt")), QByteArray("other base\n"));
+    const auto stash = git(f.root, {"rev-parse", "refs/stash"});
+    delete f.window; view = f.open(true);
+    auto restore = view->findChild<QPushButton *>("WorkspaceRestorePullStash");
+    QVERIFY(restore); QTRY_VERIFY(restore->isVisible()); QVERIFY(!restore->isEnabled());
+    git(f.root, {"merge", "--abort"}); view->refresh(); QTRY_VERIFY(restore->isEnabled());
+    restore->click();
+    QTRY_VERIFY(view->findChild<QMessageBox *>("RestorePullStashReview"));
+    auto review = view->findChild<QMessageBox *>("RestorePullStashReview");
+    for (auto button : review->buttons()) if (review->buttonRole(button) == QMessageBox::AcceptRole) button->click();
+    QTRY_VERIFY_WITH_TIMEOUT(!view->hasPendingPullStash(), 15000);
+    QCOMPARE(read(QDir(f.root).filePath("other.txt")), QByteArray("working draft\r\n"));
+    QCOMPARE(git(f.root, {"show", ":other.txt"}), QByteArray("staged draft"));
+    QCOMPARE(git(f.root, {"rev-parse", "refs/stash"}), stash);
+  }
+  void stashPullApplyConflictIsNotAppliedTwice_data() {
+    QTest::addColumn<bool>("staged");
+    QTest::newRow("working-conflict") << false;
+    QTest::newRow("staged-conflict-explicit-working-only") << true;
+  }
+  void stashPullApplyConflictIsNotAppliedTwice() {
+    QFETCH(bool, staged);
+    Fixture f; QTemporaryDir remote, peer;
+    git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(f.root, {"remote", "add", "origin", remote.path()}); git(f.root, {"push", "-u", "origin", "main"});
+    git(peer.path(), {"clone", remote.path(), "."});
+    write(QDir(peer.path()).filePath(f.file), "incoming conflict\n"); git(peer.path(), {"add", "."});
+    git(peer.path(), {"-c", "user.name=Peer", "-c", "user.email=peer@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "Incoming"}); git(peer.path(), {"push"});
+    const auto incoming = git(remote.path(), {"rev-parse", "main"});
+    if (staged) {
+      write(QDir(f.root).filePath(f.file), "staged private\n"); git(f.root, {"add", f.file});
+    }
+    write(QDir(f.root).filePath(f.file), "private draft\n");
+    auto view = f.open(true); view->pull();
+    QTRY_VERIFY(errorDialog(view)); errorDialog(view)->findChild<QPushButton *>("StashPullApply")->click();
+    if (staged) {
+      QTRY_VERIFY_WITH_TIMEOUT(errorDialog(view) && errorDialog(view)->findChild<QPushButton *>("ApplyPullStashWithoutIndex"), 15000);
+      QCOMPARE(git(f.root, {"ls-files", "--unmerged"}), QByteArray());
+      QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("incoming conflict\n"));
+      QCOMPARE(git(f.root, {"show", "stash@{0}^2:" + f.file}), QByteArray("staged private"));
+      errorDialog(view)->findChild<QPushButton *>("ApplyPullStashWithoutIndex")->click();
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(!git(f.root, {"ls-files", "--unmerged"}).isEmpty(), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(errorDialog(view) && errorDialog(view)->isVisible(), 15000);
+    QVERIFY(view->hasPendingPullStash());
+    QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), incoming);
+    const auto stash = git(f.root, {"rev-parse", "refs/stash"});
+    const auto conflict = read(QDir(f.root).filePath(f.file));
+    QVERIFY(conflict.contains("private draft") && conflict.contains("incoming conflict"));
+    auto restore = view->findChild<QPushButton *>("WorkspaceRestorePullStash"); QVERIFY(restore);
+    QVERIFY(!restore->isEnabled());
+    errorDialog(view)->accept();
+    write(QDir(f.root).filePath(f.file), "reviewed resolution\n"); git(f.root, {"add", f.file});
+    view->refresh(); QTRY_VERIFY(restore->isEnabled()); restore->click();
+    QTRY_VERIFY(view->findChild<QMessageBox *>("FinishPullStashRecovery"));
+    auto review = view->findChild<QMessageBox *>("FinishPullStashRecovery");
+    auto buttons = review->buttons();
+    for (auto button : buttons) if (review->buttonRole(button) == QMessageBox::AcceptRole) button->click();
+    QTRY_VERIFY(!view->hasPendingPullStash());
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("reviewed resolution\n"));
+    QCOMPARE(git(f.root, {"show", ":" + f.file}), QByteArray("reviewed resolution"));
+    QCOMPARE(git(f.root, {"rev-parse", "refs/stash"}), stash);
+  }
+  void blockedIntegrationStashUsesReviewedSnapshot_data() {
+    QTest::addColumn<int>("operation");
+    QTest::addColumn<int>("changeAfterReview");
+    for (int operation = 0; operation < 3; ++operation)
+      for (int change = 0; change < 3; ++change)
+        QTest::newRow(qPrintable(QString("%1-%2").arg(operation == 0 ? "fast-forward" : operation == 1 ? "rebase" : "merge").arg(change)))
+            << operation << change;
+  }
+  void blockedIntegrationStashUsesReviewedSnapshot() {
+    QFETCH(int, operation); QFETCH(int, changeAfterReview);
+    Fixture f;
+    if (operation == 1) {
+      write(QDir(f.root).filePath("local.txt"), "local commit\n");
+      git(f.root, {"add", "local.txt"}); git(f.root, {"commit", "-m", "Local"});
+    }
+    write(QDir(f.root).filePath(f.file), "staged draft\n"); git(f.root, {"add", f.file});
+    write(QDir(f.root).filePath(f.file), "working draft\r\n");
+    write(QDir(f.root).filePath("private.bin"), QByteArray("private\0bytes", 13));
+    const auto head = git(f.root, {"rev-parse", "HEAD"});
+    auto view = f.open(true);
+    const auto flags = operation == 0 ? RepoView::MergeFlags(RepoView::FastForward)
+        : operation == 1 ? RepoView::MergeFlags(RepoView::Rebase)
+        : RepoView::MergeFlags(RepoView::Merge) | RepoView::NoFastForward;
+    view->merge(flags,
+        f.repo->lookupBranch("topic", GIT_BRANCH_LOCAL));
+    QTRY_VERIFY(errorDialog(view) && errorDialog(view)->isVisible());
+    auto button = errorDialog(view)->findChild<QPushButton *>(
+        operation == 0 ? "StashBeforeFastForward" : operation == 1 ? "StashBeforeRebase" : "StashBeforeMerge");
+    QVERIFY(button && button->isEnabled());
+    QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head);
+    QCOMPARE(git(f.root, {"stash", "list"}), QByteArray());
+    if (changeAfterReview == 1)
+      write(QDir(f.root).filePath(f.file), "newer draft\n");
+    if (changeAfterReview == 2)
+      git(f.root, {"symbolic-ref", "HEAD", "refs/heads/topic"});
+    const auto index = read(f.repo->dir().filePath("index"));
+    QPointer<QMessageBox> originalError = errorDialog(view);
+    button->click();
+    QTRY_VERIFY(originalError.isNull());
+    if (changeAfterReview) {
+      QTRY_VERIFY_WITH_TIMEOUT(errorDialog(view) && errorDialog(view)->isVisible(), 15000);
+      QCOMPARE(git(f.root, {"stash", "list"}), QByteArray());
+      QCOMPARE(read(f.repo->dir().filePath("index")), index);
+      QCOMPARE(read(QDir(f.root).filePath(f.file)),
+          changeAfterReview == 1 ? QByteArray("newer draft\n") : QByteArray("working draft\r\n"));
+      return;
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(!view->findChild<QObject *>("IntegrationStashWorker"), 15000);
+    QVERIFY(!git(f.root, {"stash", "list"}).isEmpty());
+    QTRY_COMPARE_WITH_TIMEOUT(read(QDir(f.root).filePath(f.file)), QByteArray("base\n"), 15000);
+    QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head);
+    QCOMPARE(git(f.root, {"show", "stash@{0}:" + f.file}), QByteArray("working draft"));
+    QCOMPARE(git(f.root, {"show", "stash@{0}^2:" + f.file}), QByteArray("staged draft"));
+    QCOMPARE(git(f.root, {"show", "stash@{0}^3:private.bin"}), QByteArray("private\0bytes", 13));
+    git(f.root, {"stash", "apply", "--index"});
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("working draft\r\n"));
+    QCOMPARE(git(f.root, {"show", ":" + f.file}), QByteArray("staged draft"));
+    QCOMPARE(read(QDir(f.root).filePath("private.bin")), QByteArray("private\0bytes", 13));
+  }
   void blockedMergeOffersStashAndPreservesDraft_data() {
     QTest::addColumn<bool>("history");
     QTest::newRow("Main") << false;
@@ -96,16 +467,19 @@ private slots:
     QPointer<QMessageBox> error = dialog;
     QTest::mouseClick(stash, Qt::LeftButton);
     QTRY_VERIFY(error.isNull());
-    QTRY_VERIFY(!git(f.root, {"stash", "list"}).isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(!view->findChild<QObject *>("IntegrationStashWorker"), 15000);
+    QVERIFY(!git(f.root, {"stash", "list"}).isEmpty());
     QCOMPARE(git(f.root, {"show", "stash@{0}:" + f.file}), QByteArray("working draft"));
     QCOMPARE(git(f.root, {"show", "stash@{0}^2:" + f.file}), QByteArray("staged draft"));
-    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("base\n"));
-    QCOMPARE(read(QDir(f.root).filePath("private.bin")), QByteArray("private\0bytes", 13));
+    QCOMPARE(git(f.root, {"show", "stash@{0}^3:private.bin"}), QByteArray("private\0bytes", 13));
+    QTRY_COMPARE_WITH_TIMEOUT(read(QDir(f.root).filePath(f.file)), QByteArray("base\n"), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(QDir(f.root).filePath("private.bin")), 15000);
     QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head);
     QVERIFY(!QFile::exists(f.repo->dir().filePath("MERGE_HEAD")));
     git(f.root, {"stash", "apply", "--index"});
     QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("working draft\r\n"));
     QCOMPARE(git(f.root, {"show", ":" + f.file}), QByteArray("staged draft"));
+    QCOMPARE(read(QDir(f.root).filePath("private.bin")), QByteArray("private\0bytes", 13));
   }
   void pullWithoutUpstreamShowsReasonAndPreservesRepository() {
     Fixture f; QTemporaryDir remote;
@@ -370,6 +744,85 @@ private slots:
     abort->click(); QTRY_VERIFY(!bar->isVisible());
     QCOMPARE(git(f.root, {"status", "--porcelain"}), QByteArray());
     QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("main conflict\n"));
+  }
+  void abortMergePreservesWhitespaceOnlyWorkingChanges() {
+    Fixture f;
+    git(f.root, {"merge", "--no-ff", "--no-commit", "topic"});
+    write(QDir(f.root).filePath(f.file), "topic \n");
+    auto view = f.open(true);
+    struct RestoreWhitespace {
+      bool previous = Settings::instance()->isWhitespaceIgnored();
+      ~RestoreWhitespace() { Settings::instance()->setWhitespaceIgnored(previous); }
+    } restore;
+    Settings::instance()->setWhitespaceIgnored(true);
+    const auto index = read(f.repo->dir().filePath("index"));
+    const auto mergeHead = read(f.repo->dir().filePath("MERGE_HEAD"));
+    view->mergeAbort();
+    QTRY_VERIFY(errorDialog(view) && errorDialog(view)->isVisible());
+    QVERIFY(errorDialog(view)->informativeText().contains("unstaged"));
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("topic \n"));
+    QCOMPARE(read(f.repo->dir().filePath("index")), index);
+    QCOMPARE(read(f.repo->dir().filePath("MERGE_HEAD")), mergeHead);
+  }
+  void abortMergeReportsFailedResetAndKeepsRecoveryState() {
+    Fixture f;
+    git(f.root, {"merge", "--no-ff", "--no-commit", "topic"});
+    write(QDir(f.root).filePath("other.txt"), "unrelated private\r\n");
+    write(QDir(f.root).filePath("untracked.bin"), QByteArray("private\0bytes", 13));
+    auto view = f.open(true);
+    const auto index = read(f.repo->dir().filePath("index"));
+    const auto mergeHead = read(f.repo->dir().filePath("MERGE_HEAD"));
+    const auto working = read(QDir(f.root).filePath(f.file));
+    QCOMPARE(working, QByteArray("topic\n"));
+    const auto lockPath = f.repo->dir().filePath("index.lock");
+    write(lockPath, "fixture lock\n");
+    view->mergeAbort();
+    QTRY_VERIFY(errorDialog(view) && errorDialog(view)->isVisible());
+    QVERIFY(errorDialog(view)->text().contains("abort merge"));
+    QCOMPARE(read(f.repo->dir().filePath("index")), index);
+    QCOMPARE(read(f.repo->dir().filePath("MERGE_HEAD")), mergeHead);
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), working);
+    QCOMPARE(read(QDir(f.root).filePath("other.txt")), QByteArray("unrelated private\r\n"));
+    QCOMPARE(read(QDir(f.root).filePath("untracked.bin")), QByteArray("private\0bytes", 13));
+    QVERIFY(QFile::remove(lockPath));
+    errorDialog(view)->accept();
+    view->mergeAbort();
+    QTRY_VERIFY(!QFile::exists(f.repo->dir().filePath("MERGE_HEAD")));
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("base\n"));
+    QCOMPARE(git(f.root, {"show", ":" + f.file}), QByteArray("base"));
+    QCOMPARE(read(QDir(f.root).filePath("other.txt")), QByteArray("unrelated private\r\n"));
+    QCOMPARE(read(QDir(f.root).filePath("untracked.bin")), QByteArray("private\0bytes", 13));
+  }
+  void abortNativeIntegrationClearsOwnerState_data() {
+    QTest::addColumn<QString>("operation");
+    for (const auto operation : {"merge", "cherry-pick", "revert"})
+      QTest::newRow(operation) << QString(operation);
+  }
+  void abortNativeIntegrationClearsOwnerState() {
+    QFETCH(QString, operation);
+    Fixture f;
+    const auto topic = QString::fromLatin1(git(f.root, {"rev-parse", "topic"}));
+    if (operation == "revert") git(f.root, {"cherry-pick", topic});
+    write(QDir(f.root).filePath(f.file), "main conflict\n"); git(f.root, {"add", f.file}); git(f.root, {"commit", "-m", "Main conflict"});
+    const auto head = git(f.root, {"rev-parse", "HEAD"});
+    QStringList args{operation, "--no-edit", topic};
+    // A second item creates a real sequencer for cherry-pick and revert.
+    if (operation != "merge") args << QString::fromLatin1(head);
+    QCOMPARE(QProcess::execute("git", QStringList{"-C", f.root} + args), 1);
+    const auto marker = operation == "merge" ? "MERGE_HEAD" : operation == "revert" ? "REVERT_HEAD" : "CHERRY_PICK_HEAD";
+    QVERIFY(QFile::exists(f.repo->dir().filePath(marker)));
+    if (operation != "merge") QVERIFY(QDir(f.repo->dir().filePath("sequencer")).exists());
+    write(QDir(f.root).filePath("other.txt"), "unrelated private\r\n");
+    write(QDir(f.root).filePath("untracked.bin"), QByteArray("private\0bytes", 13));
+    auto view = f.open(true);
+    view->mergeAbort();
+    QTRY_VERIFY(!QFile::exists(f.repo->dir().filePath(marker)));
+    QVERIFY(!QDir(f.repo->dir().filePath("sequencer")).exists());
+    QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), head);
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("main conflict\n"));
+    QCOMPARE(git(f.root, {"show", ":" + f.file}), QByteArray("main conflict"));
+    QCOMPARE(read(QDir(f.root).filePath("other.txt")), QByteArray("unrelated private\r\n"));
+    QCOMPARE(read(QDir(f.root).filePath("untracked.bin")), QByteArray("private\0bytes", 13));
   }
   void fetchKeepsItsOwnDialogAndBackgroundPolicy() {
     QFETCH(bool, interactive);

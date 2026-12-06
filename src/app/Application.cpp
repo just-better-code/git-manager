@@ -37,6 +37,7 @@
 #include <QTranslator>
 #include <QUrlQuery>
 #include <QUuid>
+#include <QWindow>
 
 bool Application::mIsInTest = false;
 
@@ -147,6 +148,10 @@ Application::Application(int &argc, char **argv, bool haltOnParseError)
 
   // Remember positional args.
   mPositionalArguments = parser.positionalArguments();
+  // Resolve the caller's path before GUI startup can change the working
+  // directory. Both the first instance and IPC forwarding use this snapshot.
+  if (!mPositionalArguments.isEmpty())
+    mPositionalArguments[0] = QDir::current().absoluteFilePath(mPositionalArguments.first());
 
   // Set debug menu option.
   MenuBar::setDebugMenuVisible(parser.isSet("debug-menu"));
@@ -293,6 +298,15 @@ void Application::autoUpdate() {
 }
 
 bool Application::restoreWindows() {
+  if (!mPositionalArguments.isEmpty()) {
+    // An explicit request must never fall through to a restored, unrelated
+    // session when its path is missing or is not a repository.
+    if (MainWindow *win = MainWindow::open(mPositionalArguments.first(), true)) {
+      win->currentView()->setPathspec(mPathspec);
+      return true;
+    }
+    return false;
+  }
 #if defined(Q_OS_MAC) || defined(Q_OS_LINUX)
   // Check for connection to a terminal.
   if (!isatty(fileno(stdin)))
@@ -304,15 +318,6 @@ bool Application::restoreWindows() {
 #endif
 
   QDir dir = QDir::current();
-  if (!mPositionalArguments.isEmpty()) {
-    // Check for command line repo.
-    QString arg = mPositionalArguments.first();
-    if (QFileInfo(arg).isAbsolute()) {
-      dir.setPath(arg);
-    } else {
-      dir.cd(arg);
-    }
-  }
 
   // Distinguish two different app modes. The normal mode is entered when the
   // current directory is the same as the app directory (e.g. because the user
@@ -369,15 +374,27 @@ static MainWindow *openOrSwitch(QDir repo) {
 
 DBusGittyup::DBusGittyup(QObject *parent) : QObject(parent) {}
 
+static void focusWindow(MainWindow *window) {
+  if (!window)
+    return;
+  // Removing only the minimized flag preserves a maximized window's state.
+  window->setWindowState(window->windowState() & ~Qt::WindowMinimized);
+  window->show();
+  window->raise();
+  window->activateWindow();
+  if (window->windowHandle())
+    window->windowHandle()->requestActivate();
+}
+
 void DBusGittyup::openRepository(const QString &repo) {
   openOrSwitch(QDir(repo));
 }
 
 void DBusGittyup::openAndFocusRepository(const QString &repo) {
-  openOrSwitch(QDir(repo))->activateWindow();
+  focusWindow(openOrSwitch(QDir(repo)));
 }
 
-void DBusGittyup::setFocus() { MainWindow::activeWindow()->activateWindow(); }
+void DBusGittyup::setFocus() { focusWindow(MainWindow::activeWindow()); }
 
 #elif defined(Q_OS_WIN)
 #define COPYDATA_WINDOW_TITLE                                                  \
@@ -424,27 +441,50 @@ protected:
 #endif
 
 bool Application::runSingleInstance() {
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+  // Older Options dialogs saved the previous implicit false default. Migrate
+  // existing profiles once; later deliberate changes to this option still win.
+  auto *settings = Settings::instance();
+  QSettings preferences;
+  if (preferences.value("singleInstancePolicyVersion", 0).toInt() < 1) {
+    settings->setValue(Setting::Id::AllowSingleInstanceOnly, true);
+    preferences.setValue("singleInstancePolicyVersion", 1);
+    preferences.sync();
+  }
+#endif
+#if defined(Q_OS_LINUX)
+  QDBusConnection bus = QDBusConnection::sessionBus();
+  const bool singleInstance = Settings::instance()
+                                  ->value(Setting::Id::AllowSingleInstanceOnly)
+                                  .toBool();
+  if (bus.isConnected() && singleInstance) {
+    // Claim the name before checking another process: two simultaneous launches
+    // must not both pass a separate owner check and create their own windows.
+    if (bus.registerService(DBUS_SERVICE_NAME)) {
+      bus.registerObject(DBUS_OBJECT_PATH, DBUS_INTERFACE_NAME,
+                         new DBusGittyup(this),
+                         QDBusConnection::ExportScriptableSlots);
+      return false;
+    }
+
+    auto request = QDBusMessage::createMethodCall(
+        DBUS_SERVICE_NAME, DBUS_OBJECT_PATH, DBUS_INTERFACE_NAME,
+        mPositionalArguments.isEmpty() ? "setFocus" : "openAndFocusRepository");
+    if (!mPositionalArguments.isEmpty())
+      request << QDir(mPositionalArguments.first()).absolutePath();
+    const auto reply = bus.call(request, QDBus::Block, 10000);
+    if (reply.type() == QDBusMessage::ErrorMessage) {
+      QMessageBox::warning(nullptr, applicationDisplayName(),
+                           tr("Could not activate the running instance: %1")
+                               .arg(reply.errorMessage()));
+    }
+    return true;
+  }
+#else
   if (Settings::instance()
           ->value(Setting::Id::AllowSingleInstanceOnly)
           .toBool()) {
-#if defined(Q_OS_LINUX)
-    QDBusConnection bus = QDBusConnection::sessionBus();
-
-    if (bus.isConnected()) {
-      QDBusInterface masterInstance(DBUS_SERVICE_NAME, DBUS_OBJECT_PATH,
-                                    DBUS_INTERFACE_NAME, bus);
-
-      // Is another instance running on the current DBus session bus?
-      if (masterInstance.isValid()) {
-        if (!mPositionalArguments.isEmpty())
-          masterInstance.call(
-              "openAndFocusRepository",
-              QDir(mPositionalArguments.first()).absolutePath());
-        return true;
-      }
-    }
-
-#elif defined(Q_OS_WIN)
+#if defined(Q_OS_WIN)
     HWND handle = FindWindowA(nullptr, COPYDATA_WINDOW_TITLE);
     // Is another instance running in the current session?
     if (handle != nullptr) {
@@ -474,6 +514,7 @@ bool Application::runSingleInstance() {
 
 #endif
   }
+#endif
 
 #ifndef Q_OS_MAC
   registerService();

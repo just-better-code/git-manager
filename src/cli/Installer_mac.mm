@@ -13,6 +13,7 @@
 #include <QFile>
 #include <QProcess>
 #include <Security/Authorization.h>
+#include <sys/wait.h>
 
 namespace {
 
@@ -78,7 +79,8 @@ bool mkpath(AuthorizationRef auth, const QString &path)
 QString text()
 {
   QString path = QCoreApplication::applicationFilePath();
-  return QString("#!/usr/bin/env sh\n%1 $@\n").arg(path);
+  path.replace("'", "'\\''");
+  return QString("#!/usr/bin/env sh\nexec '%1' \"$@\"\n").arg(path);
 }
 
 bool write(AuthorizationRef auth, const QString &path, const QString &name)
@@ -105,7 +107,7 @@ bool write(AuthorizationRef auth, const QString &path, const QString &name)
 bool Installer::isInstalled() const
 {
   QFile file(QDir(mPath).filePath(mName));
-  return (file.open(QFile::ReadOnly) && file.readAll() == text());
+  return (file.open(QFile::ReadOnly) && file.readAll() == text().toUtf8());
 }
 
 bool Installer::install()

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "ResetWorkflow.h"
+#include "ApplicationOperation.h"
 #include "git2.h"
 #include "git2/sys/errors.h"
 #include <QCryptographicHash>
@@ -56,6 +57,8 @@ int notify(git_checkout_notify_t why, const char *path, const git_diff_file *,
   return 0;
 }
 QString pending(const QString &gitdir, const QString &common) {
+  if (git::hasPendingApplicationOperation(gitdir))
+    return QObject::tr("Finish or abort the pending history operation before resetting.");
   for (const auto &dir : {gitdir, common}) {
     for (const auto marker : {"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
                              "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG",

@@ -12,7 +12,8 @@ DiffConnections::DiffConnections(QWidget *parent, std::function<void(QPainter &,
 
 QColor DiffConnections::fillColor(const QPalette &palette, Kind kind) {
   const bool dark = palette.color(QPalette::Base).lightness() < 128;
-  return QColor(kind == Addition ? (dark ? "#234d38" : "#eaffea")
+  return QColor(kind == Conflict ? (dark ? "#77313f" : "#ffd8dc")
+      : kind == Addition ? (dark ? "#234d38" : "#eaffea")
       : kind == Deletion ? (dark ? "#63343c" : "#ffebed") : (dark ? "#554a28" : "#fff4d8"));
 }
 
@@ -27,7 +28,9 @@ void DiffConnections::paintSpan(QPainter &painter, const QPalette &palette, cons
   path.lineTo(width, rightBottom);
   path.cubicTo(middle, rightBottom, middle, leftBottom, 0, leftBottom);
   path.closeSubpath();
-  painter.setPen(QColor(kind == Addition ? "#70c879" : kind == Deletion ? "#e5959c" : "#d5b668"));
+  const bool dark = palette.color(QPalette::Base).lightness() < 128;
+  painter.setPen(QColor(kind == Conflict ? (dark ? "#f08088" : "#d74b55")
+      : kind == Addition ? "#70c879" : kind == Deletion ? "#e5959c" : "#d5b668"));
   painter.setBrush(fillColor(palette, kind));
   painter.drawPath(path);
 }

@@ -124,6 +124,15 @@ private slots:
     dialog->findChild<QComboBox *>("FlowFinishStrategy")->setCurrentIndex(1);
     QCOMPARE(names->currentText(), QString("manual-name"));
     names->setCurrentIndex(0);
+    // Repeated presentation refreshes must preserve the exact cached ref text,
+    // including on Qt 6.4's editable combo box implementation.
+    for (int i = 0; i < 3; ++i) {
+      dialog->selectOperation("feature", "finish", "existing");
+      dialog->selectOperation("feature", "track");
+      QCOMPARE(names->count(), 1);
+      QCOMPARE(names->itemText(0), QString("remote"));
+      QCOMPARE(names->currentText(), QString("remote"));
+    }
     screenshot(dialog, light ? "flow-track-light.png" : "flow-track-full.png");
     auto engine = dialog->findChild<Flow *>(); QVERIFY(engine);
     QSignalSpy finished(engine, &Flow::finished);

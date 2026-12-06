@@ -109,6 +109,7 @@ public:
   void setInventory(const QList<git::WorkingTreeFile> &files);
   bool isWorkingTree() const { return mWorkingTree; }
   void refresh(const QStringList &paths);
+  void setWritesEnabled(bool enabled) { mWritesEnabled = enabled; }
   void setMultiColumn(bool);
 
   QVariant headerData(int section, Qt::Orientation orientation,
@@ -183,6 +184,7 @@ private:
   bool mWorkingTree = false;
   bool mListView = false;
   bool mMultiColumn{true};
+  bool mWritesEnabled = true;
 };
 
 #endif /* DIFFTREEMODEL */

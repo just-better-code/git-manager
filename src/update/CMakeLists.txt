@@ -28,7 +28,7 @@ set_target_properties(gittyup-relauncher PROPERTIES RUNTIME_OUTPUT_DIRECTORY
 if(APPLE)
   set_target_properties(
     gittyup-relauncher PROPERTIES INSTALL_RPATH
-                                  "/usr/local/qt;@loader_path/../Frameworks")
+                                  "@loader_path/../Frameworks")
 elseif(UNIX)
   set_target_properties(gittyup-relauncher PROPERTIES INSTALL_RPATH "$ORIGIN")
 

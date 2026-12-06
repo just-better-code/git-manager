@@ -8,8 +8,11 @@
 //
 
 #include "FileContextMenu.h"
+#include "DialogParent.h"
 #include "RepoView.h"
+#include "MainWindow.h"
 #include "IgnoreDialog.h"
+#include "ConflictSolverDialog.h"
 #include "conf/Settings.h"
 #include "Debug.h"
 #include "dialogs/SettingsDialog.h"
@@ -50,10 +53,8 @@ struct PreparedWorkingFiles { QList<WorkingSnapshot> snapshots; QString error; }
 
 void workingFileError(RepoView *view, const QString &title, const QString &error) {
   view->addLogEntry(FileContextMenu::tr("Working files"), title)->addEntry(LogEntry::Error, error);
-  auto message = new QMessageBox(QMessageBox::Warning, title, error, QMessageBox::Ok, view);
-  message->setAttribute(Qt::WA_DeleteOnClose);
-  message->setTextFormat(Qt::PlainText);
-  message->open();
+  if (!qobject_cast<MainWindow *>(view->window()))
+    MainWindow::showOperationError(view, title, error, view->repo().workdir().path());
 }
 
 void inspectWorkingFiles(QPointer<RepoView> view, const QStringList &paths, const QString &title,
@@ -108,7 +109,7 @@ void promptMove(QPointer<RepoView> view, const QString &path) {
   inspectWorkingFiles(view, {path}, title, [view, title](const QList<WorkingSnapshot> &snapshots) {
     if (!view || snapshots.isEmpty()) return;
     const auto snapshot = snapshots.first();
-    auto dialog = new QInputDialog(view);
+    auto dialog = new QInputDialog(operationDialogParent(view));
     dialog->setObjectName("MoveRenameDialog");
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowTitle(title);
@@ -219,13 +220,15 @@ void handlePath(const git::Repository &repo, const QString &path,
 } // namespace
 
 FileContextMenu::FileContextMenu(RepoView *view, const QStringList &files,
-                                 const git::Index &index, QWidget *parent)
-    : QMenu(parent), mView(view), mFiles(files) {
+                                 const git::Index &index, QWidget *parent, bool workingTreeContext)
+    : QMenu(parent), mView(view), mFiles(files),
+      mContextDiff(workingTreeContext ? view->workingTreeDiff() : view->diff()),
+      mWorkingContext(workingTreeContext || view->commits().isEmpty()) {
   // Show diff and merge tools for the currently selected diff.
-  git::Diff diff = view->diff();
+  git::Diff diff = mContextDiff;
   git::Repository repo = view->repo();
 
-  if (view->commits().isEmpty() && !repo.isBare() && !files.isEmpty()) {
+  if (mWorkingContext && !repo.isBare() && !files.isEmpty()) {
     QPointer<RepoView> owner(view);
     if (files.size() == 1) {
       auto move = addAction(tr("Move or Rename…"), this, [owner, path = files.first()] { promptMove(owner, path); });
@@ -235,7 +238,7 @@ FileContextMenu::FileContextMenu(RepoView *view, const QStringList &files,
     endings->setObjectName("file.fixLineEndings");
   }
 
-  if (view->commits().isEmpty() && files.size() == 1 && !repo.isBare() &&
+  if (mWorkingContext && files.size() == 1 && !repo.isBare() &&
       !QFileInfo(repo.workdir().filePath(files.first())).isDir()) {
     auto editor = addAction(tr("Index Editor…"), this, [view, path = files.first()] {
       view->openIndexEditor(path);
@@ -243,7 +246,32 @@ FileContextMenu::FileContextMenu(RepoView *view, const QStringList &files,
     editor->setObjectName("file.indexEditor");
   }
 
-  if (view->commits().isEmpty()) addIndexFlagsActions(files);
+  if (mWorkingContext) addIndexFlagsActions(files);
+  if (files.size() == 1) {
+    const auto path = files.first();
+    const auto commits = view->commits();
+    const auto commit = !mWorkingContext && commits.size() == 1 ? commits.first() : git::Commit();
+    const auto blob = commit.isValid() ? commit.blob(path) : git::Blob();
+    const auto workingFile = QFileInfo(repo.workdir().filePath(path));
+    auto blame = addAction(tr("Blame"), this, [owner = QPointer<RepoView>(view), path, blob, commit] {
+      if (owner) owner->openEditor(path, -1, blob, commit);
+    });
+    blame->setObjectName("file.blame");
+    blame->setEnabled(commit.isValid() ? blob.isValid() && !blob.isBinary()
+        : mWorkingContext && repo.index().isTracked(path) && workingFile.isFile());
+    const int patchIndex = diff.isValid() ? diff.indexOf(path) : -1;
+    if (mWorkingContext && patchIndex >= 0 && diff.status(patchIndex) == GIT_DELTA_CONFLICTED) {
+      auto solver = addAction(tr("Conflict Solver"), this, [owner = QPointer<RepoView>(view), path] {
+        if (!owner) return;
+        auto dialog = new ConflictSolverDialog(owner->repo(), path, operationDialogParent(owner));
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(dialog, &ConflictSolverDialog::resolved, owner, [owner] { if (owner) owner->refresh(); });
+        connect(dialog, &ConflictSolverDialog::workingSaved, owner, [owner] { if (owner) owner->refresh(); });
+        dialog->open();
+      });
+      solver->setObjectName("file.conflictSolver");
+    }
+  }
   const bool supplemental = std::any_of(files.begin(), files.end(), [&diff](const auto &file) {
     if (!diff.isValid()) return true;
     if (diff.indexOf(file) >= 0) return false;
@@ -277,7 +305,7 @@ FileContextMenu::FileContextMenu(RepoView *view, const QStringList &files,
     addSeparator();
 
   QList<git::Commit> commits = view->commits();
-  if (commits.isEmpty()) {
+  if (mWorkingContext) {
     handleUncommittedChanges(index, files);
   } else {
     handleCommits(commits, files);
@@ -363,7 +391,7 @@ FileContextMenu::FileContextMenu(RepoView *view, const QStringList &files,
 
 void FileContextMenu::handleUncommittedChanges(const git::Index &index,
                                                const QStringList &files) {
-  git::Diff diff = mView->diff();
+  git::Diff diff = mContextDiff;
   git::Repository repo = mView->repo();
   const auto view = mView;
   if (index.isValid()) {
@@ -443,7 +471,7 @@ void FileContextMenu::handleUncommittedChanges(const git::Index &index,
             new QMessageBox(QMessageBox::Warning, tr("Discard Changes?"),
                             tr("Are you sure you want to discard changes in "
                                "the selected files?"),
-                            QMessageBox::Cancel, view);
+                            QMessageBox::Cancel, operationDialogParent(view));
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setInformativeText(tr("This action cannot be undone."));
         QString detailedText = modified.join('\n');
@@ -479,7 +507,7 @@ void FileContextMenu::handleUncommittedChanges(const git::Index &index,
 
         dialog->open();
       });
-  discard->setEnabled(view->commits().isEmpty() && (!files.isEmpty() || submodules.count()));
+  discard->setEnabled(mWorkingContext && (!files.isEmpty() || submodules.count()));
   discard->setObjectName("file.discard");
 
   QAction *remove = addAction(tr("Remove Untracked Files"),
@@ -509,6 +537,15 @@ void FileContextMenu::handleCommits(const QList<git::Commit> &commits,
   // when the lambdas are handled
   const auto view = mView;
   git::Repository repo = view->repo();
+
+  QPointer<RepoView> owner(view);
+  const auto source = commits.size() == 1 ? commits.first().id().toString() : QString();
+  auto selectedChanges = addAction(tr("Cherry-pick Selected Changes…"), this, [owner, source, files] {
+    if (owner) owner->openHistoricalChanges(source, files);
+  });
+  selectedChanges->setObjectName("file.cherryPickSelectedChanges");
+  selectedChanges->setEnabled(!repo.isBare() && !source.isEmpty() && !files.isEmpty());
+  if (commits.size() != 1) selectedChanges->setToolTip(tr("Select one source commit to apply its selected parent-to-commit changes."));
 
   // Checkout
   QAction *checkout = addAction(tr("Checkout"), [view, files] {

@@ -4,6 +4,8 @@
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
 #include "ui/CommitEditor.h"
+#include "ui/DoubleTreeWidget.h"
+#include "ui/TreeView.h"
 #include <QFile>
 #include <QMessageBox>
 #include <QProcess>
@@ -317,6 +319,10 @@ private slots:
     QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
     QCOMPARE(read(dir.filePath("file.txt")), bytes);
     QVERIFY(!view->findChild<QMessageBox *>("UndoLastCommitStagingBackup"));
+    // Opening Commit with an explicit file selection stages that scope. This
+    // scenario reviews Undo's existing Index and the retained message draft.
+    for (auto tree : view->findChild<DoubleTreeWidget *>()->findChildren<TreeView *>())
+      tree->clearSelection();
     view->commit();
     auto dialog = view->findChild<QDialog *>("WorkspaceCommitDialog");
     QVERIFY(dialog && dialog->isVisible());

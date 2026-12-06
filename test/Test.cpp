@@ -264,6 +264,7 @@ void commit(RepoView *view, bool force) {
     QVERIFY(submit && submit->isEnabled());
     QTest::mouseClick(submit, Qt::LeftButton);
   }
+  QTRY_VERIFY_WITH_TIMEOUT(!view->isCommitJobRunning(), 15000);
 }
 
 Application createApp(int &argc, char *argv[]) {

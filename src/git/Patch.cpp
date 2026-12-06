@@ -19,7 +19,7 @@
 #include <QFile>
 #include <QMap>
 #include <QFileInfo>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 
 namespace git {
 
@@ -589,12 +589,12 @@ bool Patch::revertWorkdirBlock(const Repository &repo, const QByteArray &expecte
     return fail(QObject::tr("Unable to apply this file's Git filters."));
   if (roundtrip != expectedWorking)
     return fail(QObject::tr("Git filters cannot reproduce this working file exactly. Restore the block in Unified view."));
-  QSaveFile save(file.fileName());
+  AtomicSaveFile save(file.fileName());
   save.setDirectWriteFallback(false);
   if (!save.open(QIODevice::WriteOnly)) return fail(save.errorString());
   if (save.write(output) != output.size()) return fail(save.errorString());
   // Confirmation and filters may have taken time. Check again before the
-  // atomic replacement; QSaveFile never truncates the original on failure.
+  // atomic replacement; AtomicSaveFile never truncates the original on failure.
   if (!file.open(QIODevice::ReadOnly) || file.readAll() != expectedWorking)
     return fail(QObject::tr("The file changed while restoring. Refresh and try again."));
   file.close();

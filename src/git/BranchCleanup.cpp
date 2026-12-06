@@ -4,7 +4,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 #include <QScopeGuard>
 #include <QTemporaryFile>
 #include <QRegularExpression>
@@ -227,7 +227,7 @@ git::BranchCleanupResult git::BranchCleanup::remove(const QString &directory, co
   error = command(refs, "commit", "commit: ok");
   if (!error.isEmpty()) return result;
   result.removed = true;
-  QSaveFile save(configPath);
+  AtomicSaveFile save(configPath);
   if (!save.open(QIODevice::WriteOnly) || save.write(updatedConfig) != updatedConfig.size() || !save.commit())
     error = QObject::tr("The branch was deleted, but its configuration could not be cleaned up: %1").arg(save.errorString());
   return result;

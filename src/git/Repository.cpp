@@ -13,6 +13,11 @@
 #include "Branch.h"
 #include "Command.h"
 #include "Commit.h"
+#include "CommitHooks.h"
+#include <QFileInfo>
+#include <QTemporaryFile>
+#include <QScopeGuard>
+#include <QProcessEnvironment>
 #include "Config.h"
 #include "Filter.h"
 #include "FilterList.h"
@@ -24,6 +29,7 @@
 #include "Remote.h"
 #include "RevWalk.h"
 #include "Signature.h"
+#include "SelectiveStash.h"
 #include "Submodule.h"
 #include "TagRef.h"
 #include "Tree.h"
@@ -51,7 +57,7 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QProcess>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 #include <QStandardPaths>
 #include <QVector>
 
@@ -625,11 +631,12 @@ Commit Repository::lookupCommit(const Id &id) const {
 bool Repository::amend(const git::Commit &commitToAmend,
                        const git::Signature &author,
                        const git::Signature &committer,
-                       const QString &commitMessage) {
+                       const QString &commitMessage, QString *hookWarning) {
+  if (hookWarning) hookWarning->clear();
 
   // Write the index tree.
   Index idx = index();
-  if (!idx.isValid())
+  if (!idx.isValid() || !idx.reload())
     return false;
 
   // Add new staged files to the amended commit
@@ -637,7 +644,63 @@ bool Repository::amend(const git::Commit &commitToAmend,
   if (!tree.isValid())
     return false;
 
-  return commitToAmend.amend(author, committer, commitMessage, tree);
+  QFile lock(dir().filePath("index.lock"));
+  if (!lock.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+    git_error_set_str(GIT_ERROR_INDEX, "The index is locked by another operation."); return false;
+  }
+  auto unlock = qScopeGuard([&] { lock.close(); lock.remove(); });
+  QFile realIndex(dir().filePath("index"));
+  if (!realIndex.open(QIODevice::ReadOnly)) return false;
+  const auto originalIndex = realIndex.readAll(); realIndex.close();
+  QTemporaryFile alternate(dir().filePath("undo-index-backup-hook-XXXXXX"));
+  if (!alternate.open() || alternate.write(originalIndex) != originalIndex.size() || !alternate.flush()) return false;
+  const auto alternatePath = alternate.fileName(); alternate.close();
+  const auto expected = head();
+  const auto expectedState = state();
+  const auto standalone = CommitHooks::standaloneIndex(*this, alternatePath);
+  if (!standalone.isEmpty()) { git_error_set_str(GIT_ERROR_INDEX, standalone.toUtf8().constData()); return false; }
+  const auto hooks = CommitHooks::prepare(*this, commitMessage, alternatePath, "commit", commitToAmend.id().toString(), true, CommitHooks::identity(author, committer));
+  QProcess inspect;
+  auto env = QProcessEnvironment::systemEnvironment();
+  for (const auto key : {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX"}) env.remove(key);
+  env.insert("GIT_INDEX_FILE", alternatePath);
+  inspect.setProcessEnvironment(env); inspect.setWorkingDirectory(workdir().path());
+  inspect.start("git", {"write-tree"});
+  const bool treeRead = inspect.waitForFinished(30000) && inspect.exitStatus() == QProcess::NormalExit && !inspect.exitCode();
+  auto failure = hooks.error;
+  if (failure.isEmpty() && (!treeRead || inspect.readAllStandardOutput().trimmed() != static_cast<const Object &>(tree).id().toString().toLatin1()))
+    failure = QObject::tr("A Git hook changed the reviewed staging. No amend was created. Review the hook's changes before retrying.");
+  if (!failure.isEmpty()) {
+    alternate.setAutoRemove(false);
+    failure += QObject::tr("\nThe hook's isolated staging is saved at '%1'. The original Index is kept; working-file edits made by hooks are not rolled back.").arg(alternatePath);
+    git_error_set_str(GIT_ERROR_CALLBACK, failure.toUtf8().constData()); return false;
+  }
+  const auto current = head();
+  if (!expected.isValid() || !current.isValid() || state() != expectedState || current.qualifiedName() != expected.qualifiedName() || current.target().id() != expected.target().id() ||
+      !realIndex.open(QIODevice::ReadOnly) || realIndex.readAll() != originalIndex) {
+    git_error_set_str(GIT_ERROR_INDEX, "HEAD or staging changed while amend hooks were running. Review again."); return false;
+  }
+  if (!commitToAmend.amend(author, committer, hooks.message, tree)) return false;
+  QByteArray beforePostBytes;
+  const bool beforeRead = CommitHooks::readIndexSnapshot(alternatePath, beforePostBytes);
+  QString warnings;
+  const auto post = CommitHooks::run(*this, "post-commit", {}, alternatePath, {}, CommitHooks::identity(author, committer));
+  if (!post.error.isEmpty()) warnings = post.error;
+  const auto mapping = commitToAmend.id().toString().toLatin1() + ' ' + head().target().id().toString().toLatin1() + '\n';
+  const auto notes = CommitHooks::rewriteNotes(*this, mapping, alternatePath);
+  if (!notes.isEmpty()) warnings += (warnings.isEmpty() ? QString() : QString("\n")) + notes;
+  const auto rewritten = CommitHooks::run(*this, "post-rewrite", {"amend"}, alternatePath, mapping, CommitHooks::identity(author, committer));
+  if (!rewritten.error.isEmpty()) warnings += (warnings.isEmpty() ? QString() : QString("\n")) + rewritten.error;
+  QByteArray afterPostBytes;
+  const bool afterRead = CommitHooks::readIndexSnapshot(alternatePath, afterPostBytes);
+  if (!beforeRead || !afterRead)
+    warnings += QObject::tr("\nCould not verify the isolated Index after post-commit hooks.");
+  if (QFileInfo::exists(alternatePath) && (!warnings.isEmpty() || afterPostBytes != beforePostBytes)) {
+    alternate.setAutoRemove(false);
+    warnings += QObject::tr("\nPost-commit hook staging is saved at '%1'. The original Index is kept.").arg(alternatePath);
+  }
+  if (!warnings.isEmpty() && hookWarning) *hookWarning = QObject::tr("Amend completed; review the post-commit hook result:\n%1").arg(warnings);
+  return true;
 }
 
 Commit Repository::commit(const QString &message,
@@ -653,34 +716,88 @@ Commit Repository::commit(const QString &message,
 
 Commit Repository::commit(const Signature &author, const Signature &committer,
                           const QString &message,
-                          const AnnotatedCommit &mergeHead) {
+                          const AnnotatedCommit &mergeHead, QString *hookWarning) {
+  if (hookWarning) hookWarning->clear();
   if (!author.isValid() || !committer.isValid())
     return Commit();
 
   // Write the index tree.
   Index idx = index();
-  if (!idx.isValid())
+  if (!idx.isValid() || !idx.reload())
     return Commit();
+
+  QFile indexLock(dir().filePath("index.lock"));
+  if (!indexLock.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+    git_error_set_str(GIT_ERROR_INDEX, "The index is locked by another operation.");
+    return Commit();
+  }
+  auto unlockIndex = qScopeGuard([&] { indexLock.close(); indexLock.remove(); });
 
   Tree tree = idx.writeTree();
   if (!tree.isValid())
     return Commit();
 
+  const auto expectedHead = head();
+  const auto expectedState = state();
+  const auto expectedHeadName = expectedHead.isValid() ? expectedHead.qualifiedName() : QString();
+  const auto expectedHeadId = expectedHead.isValid() ? expectedHead.target().id() : Id();
+  QFile realIndex(dir().filePath("index"));
+  if (!realIndex.open(QIODevice::ReadOnly)) {
+    git_error_set_str(GIT_ERROR_INDEX, "Could not snapshot the staging area for commit hooks."); return Commit();
+  }
+  const auto originalIndex = realIndex.readAll(); realIndex.close();
+  QTemporaryFile hookIndex(dir().filePath("undo-index-backup-hook-XXXXXX"));
+  if (!hookIndex.open() || hookIndex.write(originalIndex) != originalIndex.size() || !hookIndex.flush()) {
+    git_error_set_str(GIT_ERROR_INDEX, "Could not isolate the staging area for commit hooks."); return Commit();
+  }
+  const auto hookIndexPath = hookIndex.fileName(); hookIndex.close();
+  const auto standalone = CommitHooks::standaloneIndex(*this, hookIndexPath);
+  if (!standalone.isEmpty()) { git_error_set_str(GIT_ERROR_INDEX, standalone.toUtf8().constData()); return Commit(); }
+  const auto hooks = CommitHooks::prepare(*this, message, hookIndexPath,
+      mergeHead.isValid() ? QString("merge") : QString("message"), {}, true, CommitHooks::identity(author, committer));
+  QProcess inspect;
+  auto env = QProcessEnvironment::systemEnvironment();
+  for (const auto key : {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX"}) env.remove(key);
+  env.insert("GIT_INDEX_FILE", hookIndexPath);
+  inspect.setProcessEnvironment(env); inspect.setWorkingDirectory(workdir().path());
+  inspect.start("git", {"write-tree"});
+  const bool treeRead = inspect.waitForFinished(30000) && inspect.exitStatus() == QProcess::NormalExit && !inspect.exitCode();
+  const auto hookTree = inspect.readAllStandardOutput().trimmed();
+  auto hookError = hooks.error;
+  if (hookError.isEmpty() && (!treeRead || hookTree != static_cast<const Object &>(tree).id().toString().toLatin1()))
+    hookError = QObject::tr("A Git hook changed the reviewed staging. No commit was created. Review the hook's changes and stage the intended content before retrying.");
+  if (!hookError.isEmpty()) {
+    hookIndex.setAutoRemove(false);
+    hookError += QObject::tr("\nThe hook's isolated staging is saved at '%1'. The original Index and draft are kept; working-file edits made by hooks are not rolled back.").arg(hookIndexPath);
+    git_error_set_str(GIT_ERROR_CALLBACK, hookError.toUtf8().constData()); return Commit();
+  }
+  const auto currentHead = head();
+  if (state() != expectedState || (currentHead.isValid() ? currentHead.qualifiedName() : QString()) != expectedHeadName ||
+      (currentHead.isValid() ? currentHead.target().id() : Id()) != expectedHeadId ||
+      !realIndex.open(QIODevice::ReadOnly) || realIndex.readAll() != originalIndex) {
+    git_error_set_str(GIT_ERROR_INDEX, "HEAD or staging changed while commit hooks were running. Review again before committing."); return Commit();
+  }
+
   // Lookup the parent commit.
   QVector<git_commit *> parents;
+  QVector<Commit> parentOwners;
   if (Reference ref = head()) {
-    if (Commit commit = ref.target())
+    if (Commit commit = ref.target()) {
+      parentOwners.append(commit);
       parents.append(commit);
+    }
   }
 
   // Add merge head.
-  if (mergeHead.isValid())
-    parents.append(mergeHead.commit());
+  if (mergeHead.isValid()) {
+    parentOwners.append(mergeHead.commit());
+    parents.append(parentOwners.last());
+  }
 
   // Create the commit.
   git_oid id;
   if (git_commit_create(&id, d->repo, "HEAD", author, committer, 0,
-                        message.toUtf8(), tree, parents.size(),
+                        hooks.message.toUtf8(), tree, parents.size(),
                         (const git_commit **)parents.data()))
     return Commit();
 
@@ -701,6 +818,20 @@ Commit Repository::commit(const Signature &author, const Signature &committer,
   git_commit *commit = nullptr;
   git_commit_lookup(&commit, d->repo, &id);
   emit d->notifier->referenceUpdated(head());
+  QByteArray beforePostBytes;
+  const bool beforeRead = CommitHooks::readIndexSnapshot(hookIndexPath, beforePostBytes);
+  const auto post = CommitHooks::run(*this, "post-commit", {}, hookIndexPath, {}, CommitHooks::identity(author, committer));
+  auto warnings = post.error;
+  QByteArray afterPostBytes;
+  const bool afterRead = CommitHooks::readIndexSnapshot(hookIndexPath, afterPostBytes);
+  if (!beforeRead || !afterRead)
+    warnings += QObject::tr("\nCould not verify the isolated Index after post-commit hooks.");
+  if (QFileInfo::exists(hookIndexPath) && (!warnings.isEmpty() || afterPostBytes != beforePostBytes)) {
+    hookIndex.setAutoRemove(false);
+    warnings += QObject::tr("\nPost-commit hook staging is saved at '%1'. The original Index is kept.").arg(hookIndexPath);
+  }
+  if (!warnings.isEmpty() && hookWarning)
+    *hookWarning = QObject::tr("The commit was created; review the post-commit hook result:\n%1").arg(warnings);
   return Commit(commit);
 }
 
@@ -726,7 +857,7 @@ void Repository::setCommitStarred(const Id &commit, bool starred) {
   }
 
   // Write to disk.
-  QSaveFile file(appDir().filePath(kStarFile));
+  AtomicSaveFile file(appDir().filePath(kStarFile));
   if (!file.open(QIODevice::WriteOnly))
     return;
 
@@ -862,25 +993,38 @@ QList<Commit> Repository::stashes() const {
 }
 
 Commit Repository::stash(const QString &message) {
-  Signature signature = defaultSignature();
-  if (!signature.isValid())
-    return Commit();
-
-  git_oid id;
-  QByteArray buffer = message.toUtf8();
-  const char *msg = !buffer.isEmpty() ? buffer.constData() : nullptr;
-  if (git_stash_save(&id, d->repo, signature, msg, GIT_STASH_DEFAULT))
-    return Commit();
-
-  git_commit *commit = nullptr;
-  git_commit_lookup(&commit, d->repo, &id);
-  emit d->notifier->referenceUpdated(stashRef());
-  return Commit(commit);
+  const auto prepared = SelectiveStash::inspectAll(workdir().path());
+  if (!prepared.ok()) {
+    git_error_set_str(GIT_ERROR_STASH, prepared.error.toUtf8().constData()); return Commit();
+  }
+  const auto saved = SelectiveStash::save(prepared.snapshot, message);
+  if (saved.changed) {
+    index().reload();
+    emit d->notifier->referenceUpdated(stashRef());
+    emit d->notifier->indexChanged(prepared.snapshot.paths, false);
+    emit d->notifier->workdirChanged();
+  }
+  if (!saved.ok()) {
+    const auto detail = saved.error + (saved.stashId.isEmpty() ? QString() :
+        QObject::tr("\nThe saved stash %1 remains available for recovery.").arg(QString::fromLatin1(saved.stashId)));
+    git_error_set_str(GIT_ERROR_STASH, detail.toUtf8().constData()); return Commit();
+  }
+  return lookupCommit(QString::fromLatin1(saved.stashId));
 }
 
 bool Repository::applyStash(int index) {
-  git_stash_apply_options opts = GIT_STASH_APPLY_OPTIONS_INIT;
-  return !git_stash_apply(d->repo, index, &opts);
+  const auto entries = stashes();
+  if (index < 0 || index >= entries.size()) {
+    git_error_set_str(GIT_ERROR_STASH, "This stash no longer exists. Refresh the stash list."); return false;
+  }
+  const auto result = SelectiveStash::apply(workdir().path(), entries[index].id().toString().toLatin1());
+  if (result.changed) {
+    this->index().reload();
+    emit d->notifier->indexChanged({}, false);
+    emit d->notifier->workdirChanged();
+  }
+  if (!result.ok()) git_error_set_str(GIT_ERROR_STASH, result.error.toUtf8().constData());
+  return result.ok();
 }
 
 bool Repository::dropStash(int index) {
@@ -898,10 +1042,19 @@ bool Repository::popStash(int index) {
   // Signal that the previous saved reference changed instead.
   Reference ref = stashRef();
 
-  git_stash_apply_options opts = GIT_STASH_APPLY_OPTIONS_INIT;
-  int error = git_stash_pop(d->repo, index, &opts);
+  const auto entries = stashes();
+  if (index < 0 || index >= entries.size()) {
+    git_error_set_str(GIT_ERROR_STASH, "This stash no longer exists. Refresh the stash list."); return false;
+  }
+  const auto result = SelectiveStash::apply(workdir().path(), entries[index].id().toString().toLatin1(), true);
+  if (result.changed) {
+    this->index().reload();
+    emit d->notifier->indexChanged({}, false);
+    emit d->notifier->workdirChanged();
+  }
+  if (!result.ok()) git_error_set_str(GIT_ERROR_STASH, result.error.toUtf8().constData());
   emit d->notifier->referenceUpdated(ref);
-  return !error;
+  return result.ok();
 }
 
 Blame Repository::blame(const QString &name, const Commit &from,
@@ -1212,9 +1365,36 @@ bool Repository::lfsSetLocked(const QString &path, bool locked) {
   return true;
 }
 
-bool Repository::clean(const QString &name) {
-  QDir dir = workdir();
-  return (dir.remove(name) || (dir.cd(name) && dir.removeRecursively()));
+bool Repository::clean(const QString &name, QString *error) {
+  auto fail = [&](const QString &reason) { if (error) *error = reason; return false; };
+  if (error) error->clear();
+  if (isBare() || name.isEmpty() || QDir::isAbsolutePath(name) || name == "." || name == ".." ||
+      QDir::cleanPath(name) != name || name.startsWith("../") || name == ".git" || name.startsWith(".git/"))
+    return fail(tr("The selected path is not a removable file inside this working tree."));
+  const auto absolute = workdir().filePath(name);
+  for (auto parent = QFileInfo(absolute).dir(); parent.absolutePath() != workdir().absolutePath(); parent.cdUp()) {
+    if (QFileInfo(parent.absolutePath()).isSymLink())
+      return fail(tr("A parent directory is a symbolic link. The selected path was not removed."));
+    if (parent.isRoot()) return fail(tr("The selected path is outside this working tree."));
+  }
+  auto currentIndex = index();
+  if (!currentIndex.reload()) return fail(tr("Cannot reload the index before removing untracked files."));
+  const auto prefix = name.toUtf8() + '/';
+  for (size_t i = 0; i < git_index_entrycount(currentIndex); ++i) {
+    const auto entry = git_index_get_byindex(currentIndex, i);
+    if (entry && (QByteArray(entry->path) == name.toUtf8() || QByteArray(entry->path).startsWith(prefix)))
+      return fail(tr("This path now contains tracked files. Refresh and review the selection before removing it."));
+  }
+  const QFileInfo info(absolute);
+  if (!info.exists() && !info.isSymLink()) return true;
+  if (info.isDir() && !info.isSymLink()) {
+    if (!QDir(absolute).removeRecursively())
+      return fail(tr("Could not completely remove this directory. Check permissions and review any files that remain."));
+    return true;
+  }
+  QFile file(absolute);
+  if (!file.remove()) return fail(file.errorString());
+  return true;
 }
 
 int Repository::lastErrorKind() {

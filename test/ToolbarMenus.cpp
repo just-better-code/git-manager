@@ -4,6 +4,14 @@
 #include "ui/RepoView.h"
 #include "ui/ToolBar.h"
 #include "ui/GitFlowDialog.h"
+#include "ui/MenuBar.h"
+#include "ui/DoubleTreeWidget.h"
+#include "ui/TreeView.h"
+#include "ui/EditorWindow.h"
+#include "ui/BlameEditor.h"
+#include "ui/IgnoreDialog.h"
+#include "ui/DetailView.h"
+#include "ui/ConflictSolverDialog.h"
 #include "git/GitFlow.h"
 #include "git/Config.h"
 #include "conf/Settings.h"
@@ -20,6 +28,7 @@
 #include <QSignalSpy>
 #include <QTimer>
 #include <QToolButton>
+#include <QTreeWidget>
 
 class TestToolbarMenus : public QObject {
   Q_OBJECT
@@ -48,6 +57,24 @@ class TestToolbarMenus : public QObject {
     QSignalSpy finished(&engine, &git::GitFlow::finished);
     return engine.run(args) && finished.wait(30000) && finished.first().first().toBool();
   }
+  static bool selectFile(DoubleTreeWidget *panel, const QString &path) {
+    for (auto tree : panel->findChildren<TreeView *>()) tree->clearSelection();
+    for (auto tree : panel->findChildren<TreeView *>()) {
+      QModelIndex match;
+      std::function<void(const QModelIndex &)> visit = [&](const QModelIndex &parent) {
+        for (int row = 0; row < tree->model()->rowCount(parent); ++row) {
+          const auto index = tree->model()->index(row, 0, parent);
+          if (index.data(Qt::EditRole).toString() == path) match = index;
+          visit(index);
+        }
+      };
+      visit({});
+      if (!match.isValid()) continue;
+      tree->selectionModel()->setCurrentIndex(match, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+      return true;
+    }
+    return false;
+  }
   struct Preferences {
     QMap<QString, QVariant> values;
     Preferences() { QSettings settings; for (const auto key : {"toolbar/commands", "toolbar/textBelowIcons", "toolbar/configVersion", "remote/syncPushFirst"}) if (settings.contains(key)) values.insert(key, settings.value(key)); }
@@ -66,6 +93,115 @@ class TestToolbarMenus : public QObject {
     }
   };
 private slots:
+  void referenceFileCommandsUseSelectedContext_data() {
+    QTest::addColumn<int>("layout");
+    QTest::newRow("Main") << int(RepoView::WorkingTreeLayout);
+    QTest::newRow("History") << int(RepoView::HistoryLayout);
+  }
+  void referenceFileCommandsUseSelectedContext() {
+    QFETCH(int, layout); Preferences preferences; Fixture f;
+    write(QDir(f.root).filePath("file.txt"), "working selected bytes\n");
+    write(QDir(f.root).filePath("untracked.txt"), "untracked bytes\n");
+    const auto status = git(f.root, {"status", "--porcelain=v1"});
+    QVERIFY(status.contains("M file.txt")); QVERIFY(status.contains("?? untracked.txt"));
+    QPointer<MainWindow> window = new MainWindow(f.local);
+    const auto cleanup = qScopeGuard([&] { if (window) delete window; });
+    window->show(); auto view = window->currentView();
+    view->setWorkspaceLayout(static_cast<RepoView::WorkspaceLayout>(layout));
+    Test::refresh(view, true);
+    auto panel = view->findChild<DoubleTreeWidget *>(); QVERIFY(panel);
+    auto toolbar = window->toolBar();
+    const QStringList ids{"conflictSolver", "blame", "ignore", "cherryPick", "revert"};
+    toolbar->applyCommands(ids, true); QCOMPARE(toolbar->commandIds(), ids);
+    for (const auto &id : ids) {
+      const auto action = command(toolbar, id); QVERIFY2(action, qPrintable(id));
+      QVERIFY2(!action->icon().isNull(), qPrintable(id));
+      const auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action));
+      QVERIFY(button); QCOMPARE(button->defaultAction(), action);
+    }
+    QTRY_VERIFY(!panel->isLoadingDiff() && selectFile(panel, "file.txt"));
+    toolbar->updateRepository();
+    QVERIFY(command(toolbar, "blame")->isEnabled());
+    QVERIFY(!command(toolbar, "ignore")->isEnabled());
+    QVERIFY(!command(toolbar, "conflictSolver")->isEnabled());
+    QPointer<EditorWindow> editor;
+    const auto cleanupEditor = qScopeGuard([&] { if (editor) delete editor; });
+    command(toolbar, "blame")->trigger();
+    for (auto widget : QApplication::topLevelWidgets())
+      if (auto candidate = qobject_cast<EditorWindow *>(widget)) editor = candidate;
+    QVERIFY(editor); QCOMPARE(editor->widget()->path(), QDir(f.root).filePath("file.txt"));
+    editor->close(); QTRY_VERIFY(editor.isNull()); window->activateWindow();
+    QVERIFY(selectFile(panel, "untracked.txt")); toolbar->updateRepository();
+    QVERIFY(command(toolbar, "ignore")->isEnabled());
+    QVERIFY(!command(toolbar, "blame")->isEnabled());
+    command(toolbar, "ignore")->trigger();
+    auto ignore = view->findChild<IgnoreDialog *>(); QVERIFY(ignore);
+    QCOMPARE(ignore->ignoreText(), QString("untracked.txt")); ignore->reject();
+    view->findChild<DetailView *>()->setLoading(); toolbar->updateRepository();
+    QVERIFY(!command(toolbar, "blame")->isEnabled());
+    QVERIFY(!command(toolbar, "ignore")->isEnabled());
+    QVERIFY(!command(toolbar, "conflictSolver")->isEnabled());
+    QCOMPARE(read(QDir(f.root).filePath("untracked.txt")), QByteArray("untracked bytes\n"));
+    QVERIFY(!QFileInfo::exists(QDir(f.root).filePath(".gitignore")));
+  }
+  void historicalBlameUsesBlobWhenWorkingPathIsAbsent() {
+    Preferences preferences; Fixture f;
+    const auto original = f.local->lookupCommit(QString::fromLatin1(git(f.root, {"rev-parse", "HEAD"})));
+    git(f.root, {"rm", "file.txt"});
+    git(f.root, {"-c", "commit.gpgsign=false", "commit", "-m", "Remove file"});
+    QPointer<MainWindow> window = new MainWindow(f.local);
+    const auto cleanup = qScopeGuard([&] { if (window) delete window; });
+    window->show(); auto view = window->currentView(); Test::refresh(view, false);
+    view->setWorkspaceLayout(RepoView::HistoryLayout); view->selectCommit(original, "file.txt");
+    QTRY_VERIFY(view->commits().size() == 1 && view->commits().first().id() == original.id());
+    auto panel = view->findChild<DoubleTreeWidget *>(); QVERIFY(panel);
+    QTRY_VERIFY(!panel->isLoadingDiff() && selectFile(panel, "file.txt"));
+    auto toolbar = window->toolBar(); toolbar->applyCommands({"blame", "cherryPick", "revert"}, false);
+    toolbar->updateRepository(); MenuBar::instance(window)->updateBranch();
+    QVERIFY(command(toolbar, "blame")->isEnabled());
+    QVERIFY(command(toolbar, "cherryPick")->isEnabled()); QVERIFY(command(toolbar, "revert")->isEnabled());
+    command(toolbar, "blame")->trigger(); QPointer<EditorWindow> editor;
+    const auto cleanupEditor = qScopeGuard([&] { if (editor) delete editor; });
+    for (auto widget : QApplication::topLevelWidgets())
+      if (auto candidate = qobject_cast<EditorWindow *>(widget)) editor = candidate;
+    QVERIFY(editor); QCOMPARE(editor->widget()->revision(), original.shortId());
+    editor->close(); QTRY_VERIFY(editor.isNull());
+    QVERIFY(!QFileInfo::exists(QDir(f.root).filePath("file.txt")));
+    for (const auto id : {"cherryPick", "revert"}) {
+      command(toolbar, id)->trigger();
+      QTRY_VERIFY(view->findChild<QDialog *>("NativeReplayDialog"));
+      QPointer<QDialog> review = view->findChild<QDialog *>("NativeReplayDialog");
+      const auto commits = review->findChild<QTreeWidget *>("ReplayCommits"); QVERIFY(commits);
+      QCOMPARE(commits->topLevelItemCount(), 1);
+      QCOMPARE(commits->topLevelItem(0)->data(0, Qt::UserRole).toString(), original.id().toString());
+      review->reject(); QTRY_VERIFY(review.isNull()); window->activateWindow();
+    }
+    QCOMPARE(git(f.root, {"log", "-1", "--format=%s"}), QByteArray("Remove file"));
+  }
+  void conflictSolverCommandOpensSelectedConflict() {
+    Preferences preferences; Fixture f;
+    git(f.root, {"checkout", "-b", "incoming"});
+    write(QDir(f.root).filePath("file.txt"), "incoming bytes\n"); git(f.root, {"add", "."});
+    git(f.root, {"-c", "commit.gpgsign=false", "commit", "-m", "Incoming"});
+    git(f.root, {"checkout", "trunk"});
+    write(QDir(f.root).filePath("file.txt"), "local bytes\n"); git(f.root, {"add", "."});
+    git(f.root, {"-c", "commit.gpgsign=false", "commit", "-m", "Local"});
+    QProcess merge; merge.start("git", {"-C", f.root, "merge", "incoming"});
+    QVERIFY(merge.waitForFinished(30000)); QCOMPARE(merge.exitCode(), 1);
+    QVERIFY(!git(f.root, {"ls-files", "-u", "--", "file.txt"}).isEmpty());
+    const auto before = read(QDir(f.root).filePath("file.txt"));
+    QPointer<MainWindow> window = new MainWindow(f.local);
+    const auto cleanup = qScopeGuard([&] { if (window) delete window; });
+    window->show(); auto view = window->currentView(); Test::refresh(view, true);
+    auto panel = view->findChild<DoubleTreeWidget *>(); QVERIFY(panel);
+    QTRY_VERIFY(!panel->isLoadingDiff() && selectFile(panel, "file.txt"));
+    auto toolbar = window->toolBar(); toolbar->applyCommands({"conflictSolver"}, false); toolbar->updateRepository();
+    auto action = command(toolbar, "conflictSolver"); QVERIFY(action && action->isEnabled()); action->trigger();
+    QTRY_VERIFY(window->findChild<ConflictSolverDialog *>());
+    window->findChild<ConflictSolverDialog *>()->reject();
+    QCOMPARE(read(QDir(f.root).filePath("file.txt")), before);
+    QVERIFY(!git(f.root, {"ls-files", "-u", "--", "file.txt"}).isEmpty());
+  }
   void initTestCase() {
     if (qEnvironmentVariableIsEmpty("GIT_MANAGER_GIT_FLOW")) {
       const auto engine = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../../tools/git-flow");

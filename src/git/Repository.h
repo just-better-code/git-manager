@@ -160,10 +160,10 @@ public:
                 const QString &overrideEmail = QString());
   Commit commit(const Signature &author, const Signature &commiter,
                 const QString &message,
-                const AnnotatedCommit &mergeHead = AnnotatedCommit());
+                const AnnotatedCommit &mergeHead = AnnotatedCommit(), QString *hookWarning = nullptr);
 
   bool amend(const Commit &commitToAmend, const Signature &author,
-             const Signature &committer, const QString &commitMessage);
+             const Signature &committer, const QString &commitMessage, QString *hookWarning = nullptr);
 
   QList<Commit> starredCommits() const;
   bool isCommitStarred(const Id &commit) const;
@@ -237,7 +237,7 @@ public:
   QString decode(const QByteArray &text) const;
 
   // clean
-  bool clean(const QString &name);
+  bool clean(const QString &name, QString *error = nullptr);
 
   QString attributeValue(const QString &attribute, const QString &path);
 

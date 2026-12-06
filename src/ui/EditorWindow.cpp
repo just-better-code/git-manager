@@ -59,7 +59,7 @@ EditorWindow *EditorWindow::open(const QString &path, const git::Blob &blob,
                                  const git::Repository &repo) {
   QDir dir = repo.isValid() ? repo.workdir() : QDir::current();
   QFileInfo file(QDir::isAbsolutePath(path) ? path : dir.filePath(path));
-  if (!file.exists() || !file.isFile())
+  if (!blob.isValid() && (!file.exists() || !file.isFile()))
     return nullptr;
 
   EditorWindow *window = new EditorWindow(repo);

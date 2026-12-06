@@ -19,7 +19,7 @@ set_target_properties(gittyup-indexer PROPERTIES RUNTIME_OUTPUT_DIRECTORY
 if(APPLE)
   set_target_properties(
     gittyup-indexer PROPERTIES INSTALL_RPATH
-                               "/usr/local/qt;@loader_path/../Frameworks")
+                               "@loader_path/../Frameworks")
 else()
   if(WIN32)
     target_link_libraries(gittyup-indexer Dbghelp.lib)

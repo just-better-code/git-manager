@@ -166,6 +166,11 @@ void RemoteCallbacks::sideband(const QString &text) {
   emit queueSideband(text, tr("remote: %1"));
 }
 
+QString RemoteCallbacks::diagnosticDetails() const {
+  // Transport chunks can split a URL or token: redact after joining them.
+  return LogEntry::sanitizedText((mDiagnosticOutput + '\n' + rejectionDetails()).trimmed());
+}
+
 bool RemoteCallbacks::transfer(int total, int current, size_t bytes) {
   int elapsed = mTimer.elapsed();
   if (current == 0 || current == total || elapsed > 100) {
@@ -192,7 +197,7 @@ void RemoteCallbacks::update(const QString &name, const git::Id &a,
 
 void RemoteCallbacks::rejected(const QString &name, const QString &status) {
   mRejected = true;
-  mRejections << name + ": " + status;
+  mRejections << LogEntry::sanitizedText(name + ": " + status);
   emit queueRejected(name, status);
 }
 

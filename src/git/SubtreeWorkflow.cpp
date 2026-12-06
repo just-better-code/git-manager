@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "SubtreeWorkflow.h"
+#include "ApplicationOperation.h"
 #include "SubtreeDiscovery.h"
 #include "git2.h"
 #include <QCryptographicHash>
@@ -10,7 +11,7 @@
 #include <QMap>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
@@ -122,6 +123,8 @@ QString state(Workflow::Snapshot &s) {
   s.headKey += '\0' + out.trimmed();
   error = run(s.workdir, {"rev-parse", "--path-format=absolute", "--git-dir"}, out); if (!error.isEmpty()) return error;
   s.gitdir = QString::fromUtf8(out).trimmed();
+  if (git::hasPendingApplicationOperation(s.gitdir))
+    return QObject::tr("Finish or abort the pending history operation before using Subtree.");
   error = run(s.workdir, {"rev-parse", "--path-format=absolute", "--git-common-dir"}, out); if (!error.isEmpty()) return error;
   s.commonDir = QString::fromUtf8(out).trimmed();
   error = run(s.workdir, {"rev-parse", "--path-format=absolute", "--git-path", "index"}, out); if (!error.isEmpty()) return error;
@@ -141,7 +144,7 @@ QString state(Workflow::Snapshot &s) {
   return {};
 }
 QString writeMarker(const Workflow::Snapshot &s, const QString &kind, const QByteArray &target) {
-  QSaveFile file(QDir(s.gitdir).filePath("git-manager-subtree-pending.json")); file.setDirectWriteFallback(false);
+  AtomicSaveFile file(QDir(s.gitdir).filePath("git-manager-subtree-pending.json")); file.setDirectWriteFallback(false);
   const auto bytes = QJsonDocument(QJsonObject{{"head", QString::fromLatin1(s.headKey.toBase64())},
       {"kind", kind}, {"prefix", s.options.prefix}, {"source", QString::fromLatin1(s.targetId)},
       {"mergeTarget", QString::fromLatin1(target)}}).toJson(QJsonDocument::Compact);

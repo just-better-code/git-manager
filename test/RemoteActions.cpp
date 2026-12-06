@@ -218,7 +218,11 @@ private slots:
     QVERIFY(fixture.local->stash("External insertion").isValid());
     current = window->addTab(second);
     selected->trigger();
+    // Stash apply is now deliberately asynchronous (including smudge filters).
+    // Wait for the pinned view's actual completion, not an arbitrary delay.
+    QVERIFY(first->isRepositoryOperationRunning());
     apply->close();
+    QTRY_VERIFY_WITH_TIMEOUT(!first->isRepositoryOperationRunning(), 15000);
     QCOMPARE(read(QDir(fixture.root).filePath("shared.txt")), QByteArray("older stash\n"));
     QCOMPARE(fixture.local->stashes().size(), 3);
     QCOMPARE(read(QDir(secondPath).filePath("unrelated.txt")), QByteArray("untouched\n"));

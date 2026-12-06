@@ -102,9 +102,18 @@ void TestDiffView::loadsUntilScrollbarVisible() {
   RepoView *repoView = window.currentView();
   // Give the diff a known viewport, independent of saved workspace geometry.
   repoView->setWorkspaceLayout(RepoView::WorkingTreeLayout);
-  repoView->setSizes({300, 1300, 300});
-  if (committed)
-    repoView->selectFirstCommit();
+  repoView->setSizes({300, 1300, 300, 0});
+  Test::refresh(repoView, !committed);
+  if (committed) {
+    // A clean Working Tree row is still row zero. Pick the actual commit by
+    // identity after the asynchronous history load, rather than that status row.
+    const auto target = repo->head().target();
+    repoView->selectCommit(target, {});
+    QTRY_COMPARE(repoView->commits().size(), 1);
+    QTRY_COMPARE(repoView->commits().first().id(), target.id());
+    QTRY_VERIFY(repoView->diff().isValid() && !repoView->diff().isStatusDiff());
+    QCOMPARE(repoView->diff().count(), manyFiles ? kHunkCount : 1);
+  }
 
   auto doubleTree = repoView->findChild<DoubleTreeWidget *>();
   QVERIFY(doubleTree);
@@ -121,6 +130,7 @@ void TestDiffView::loadsUntilScrollbarVisible() {
 
   auto diffView = repoView->findChild<DiffView *>();
   QVERIFY(diffView);
+  QTRY_VERIFY(diffView->isVisible());
   QScrollBar *scrollBar = diffView->verticalScrollBar();
   auto hunks = [diffView] {
     return diffView->widget()->findChildren<HunkWidget *>();

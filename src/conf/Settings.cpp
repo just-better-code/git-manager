@@ -198,11 +198,25 @@ QString Settings::promptDescription(Prompt::Kind kind) const {
 }
 
 void Settings::setHotkey(const QString &action, const QString &hotkey) {
-  setValue("hotkeys/" + action, hotkey);
+  const QString key = "hotkeys/" + action;
+  QSettings settings;
+  settings.beginGroup(group());
+  const bool changed = !settings.contains(key) || settings.value(key).toString() != hotkey;
+  // Presence is significant: an explicitly empty shortcut disables its
+  // default. Do not pass it through default-elision in setValue().
+  settings.setValue(key, hotkey);
+  mCache[key] = hotkey;
+  if (changed) emit settingsChanged(false);
 }
 
 QString Settings::hotkey(const QString &action) {
   return value("hotkeys/" + action, "").toString();
+}
+
+bool Settings::hasHotkey(const QString &action) const {
+  QSettings settings;
+  settings.beginGroup(group());
+  return settings.contains("hotkeys/" + action);
 }
 
 bool Settings::isTextEditorWrapLines() { return value(kWrapLines).toBool(); }

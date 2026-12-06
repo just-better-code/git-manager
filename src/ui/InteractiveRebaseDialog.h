@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #pragma once
 #include "git/InteractiveRebase.h"
+#include "git/RewordCommit.h"
 #include <QDialog>
 #include <QFutureWatcher>
 #include <QStringList>
@@ -16,10 +17,11 @@ class QLineEdit;
 class InteractiveRebaseDialog : public QDialog {
   Q_OBJECT
 public:
-  InteractiveRebaseDialog(const git::Repository &repo, const QString &oldest = {}, QWidget *parent = nullptr);
+  InteractiveRebaseDialog(const git::Repository &repo, const QString &oldest = {}, QWidget *parent = nullptr, bool messageOnly = false);
   ~InteractiveRebaseDialog() override;
   void resumeWhenReady(git::InteractiveRebase::Action action, const QString &message = {});
   void prepareAction(const QString &action, const QStringList &commits = {});
+  bool isWriting() const { return mWriting; }
 signals:
   void repositoryChanged();
 protected:
@@ -28,6 +30,7 @@ protected:
 private:
   void reload();
   void complete();
+  void completeReword();
   void selectRow();
   void updateControls();
   void moveRow(int direction);
@@ -38,15 +41,21 @@ private:
   git::InteractiveRebasePlan mPlan;
   git::InteractiveRebaseState mState;
   QFutureWatcher<git::InteractiveRebaseResult> mWatcher;
+  QFutureWatcher<git::RewordCommitResult> mRewordWatcher;
+  git::RewordCommitSnapshot mReword;
   QTreeWidget *mTree;
   QComboBox *mAction;
   QPlainTextEdit *mMessage, *mOutput;
   QWidget *mAuthorBox;
   QLineEdit *mAuthorName, *mAuthorEmail, *mAuthorDate;
+  QLineEdit *mOnto, *mBase;
+  QWidget *mTargets;
   QLabel *mStatus, *mHint;
   QPushButton *mStart, *mReload, *mUp, *mDown, *mContinue, *mSkip, *mAbort, *mAmend;
   QPushButton *mStep, *mAnyway, *mRestoreSplit;
-  QCheckBox *mFlatten, *mPublished;
+  QPushButton *mStashStart, *mRestoreChanges, *mKeepStash;
+  QCheckBox *mFlatten, *mPublished, *mSignatures;
+  bool mMessageOnly = false;
   bool mBusy = false, mWriting = false, mApplying = false;
   bool mQueued = false;
   git::InteractiveRebase::Action mQueuedAction = git::InteractiveRebase::Continue;

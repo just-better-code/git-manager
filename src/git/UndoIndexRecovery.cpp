@@ -6,7 +6,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 #include <QScopeGuard>
 #include <QSet>
 #include <QTemporaryFile>
@@ -365,7 +365,7 @@ git::UndoIndexRecoveryResult git::UndoIndexRecovery::restore(const UndoIndexReco
   }
   result.error = available(ctx);
   if (!result.ok()) return result;
-  QSaveFile output(ctx.indexPath);
+  AtomicSaveFile output(ctx.indexPath);
   output.setDirectWriteFallback(false);
   if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
     result.error = output.errorString(); return result;

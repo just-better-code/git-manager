@@ -44,6 +44,10 @@ public:
                            QString *error = nullptr);
   static IndexEditorResult applyBlock(const IndexEditorSnapshot &snapshot,
                                       BlockAction action, int block);
+  static IndexEditorResult saveSelection(const IndexEditorSnapshot &snapshot,
+                                         const QByteArray &reviewedSelection,
+                                         const QByteArray &selected,
+                                         bool stage);
 
 private:
   static IndexEditorResult saveIndexEntry(const IndexEditorSnapshot &snapshot,

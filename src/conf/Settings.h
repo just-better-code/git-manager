@@ -36,6 +36,7 @@ public:
 
   void setHotkey(const QString &action, const QString &hotkey);
   QString hotkey(const QString &action);
+  bool hasHotkey(const QString &action) const;
 
   // wrap lines in TextEditor in DiffView
   bool isTextEditorWrapLines();
