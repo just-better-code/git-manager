@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
+#include "git/Config.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
 #include "ui/DoubleTreeWidget.h"
@@ -13,6 +14,7 @@
 #include "ui/BlameEditor.h"
 #include "ui/SearchField.h"
 #include "ui/DiffView/FileWidget.h"
+#include "ui/DiffView/Images.h"
 #include "ui/GitFlowDialog.h"
 #include "ui/FileContextMenu.h"
 #include "ui/IgnoreDialog.h"
@@ -35,6 +37,8 @@
 #include <QPlainTextEdit>
 #include <QScrollBar>
 #include <QTextBlock>
+#include <QTextEdit>
+#include <QSplitter>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QPointer>
@@ -95,6 +99,234 @@ class TestWorkspace : public QObject {
     write("// Workspace\nint main() {\n  return 2;\n}\n");
   }
 private slots:
+  void loadingSelectionKeepsOnlyLatestPaneCommitScope_data() {
+    QTest::addColumn<bool>("history");
+    QTest::newRow("Main") << false;
+    QTest::newRow("History") << true;
+  }
+  void loadingSelectionKeepsOnlyLatestPaneCommitScope() {
+    QFETCH(bool, history);
+    const auto oldSingle = Settings::instance()->value(Setting::Id::ShowChangedFilesInSingleView);
+    const auto oldList = Settings::instance()->value(Setting::Id::ShowChangedFilesAsList);
+    const auto restoreSettings = qScopeGuard([&] {
+      Settings::instance()->setValue(Setting::Id::ShowChangedFilesInSingleView, oldSingle);
+      Settings::instance()->setValue(Setting::Id::ShowChangedFilesAsList, oldList);
+    });
+    Settings::instance()->setValue(Setting::Id::ShowChangedFilesInSingleView, false);
+    Settings::instance()->setValue(Setting::Id::ShowChangedFilesAsList, true);
+    Test::ScratchRepository repo;
+    const auto root = repo->workdir().path();
+    auto git = [&root](const QStringList &args) {
+      QProcess process; process.start("git", QStringList{"-C", root} + args);
+      if (!process.waitForFinished(10000) || process.exitCode()) qFatal("Selection fixture Git failed");
+      return process.readAllStandardOutput();
+    };
+    auto write = [&root](const QString &path, const QByteArray &bytes) {
+      QFile file(QDir(root).filePath(path));
+      if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()) qFatal("Selection fixture write failed");
+    };
+    auto read = [&root](const QString &path) {
+      QFile file(QDir(root).filePath(path));
+      if (!file.open(QIODevice::ReadOnly)) qFatal("Selection fixture read failed");
+      return file.readAll();
+    };
+    write("A.txt", "A base\n"); write("B.txt", "B base\n");
+    git({"add", "A.txt", "B.txt"}); git({"-c", "commit.gpgsign=false", "commit", "-m", "Scope baseline"});
+    write("A.txt", "A staged\n"); git({"add", "A.txt"});
+    write("B.txt", "B working\n");
+    repo->appConfig().setValue("autofetch.enable", false);
+    repo->appConfig().setValue("index.enable", false);
+    QSettings().setValue("workspace/diffMode", 2);
+    QPointer<MainWindow> window = new MainWindow(repo); window->resize(1500, 1000); window->show();
+    const auto closeWindow = qScopeGuard([&] {
+      if (window) { window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); }
+    });
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    view->setWorkspaceLayout(history ? RepoView::HistoryLayout : RepoView::WorkingTreeLayout);
+    Test::refresh(view, true); QVERIFY(view->commits().isEmpty());
+    auto files = view->findChild<DoubleTreeWidget *>(); QVERIFY(files);
+    auto staged = files->findChild<TreeView *>("Staged");
+    auto unstaged = files->findChild<TreeView *>("Unstaged"); QVERIFY(staged && unstaged);
+    auto index = [](TreeView *tree, const QString &path) {
+      const auto found = tree->model()->match(tree->model()->index(0, 0), Qt::EditRole, path, 1,
+          Qt::MatchFixedString | Qt::MatchRecursive);
+      return found.isEmpty() ? QModelIndex() : found.first();
+    };
+    QTRY_VERIFY(index(staged, "A.txt").isValid() && index(unstaged, "B.txt").isValid());
+    auto click = [&](TreeView *tree, const QString &path) {
+      const auto row = index(tree, path); tree->scrollTo(row);
+      const auto rect = tree->visualRect(row);
+      QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier,
+          QPoint(rect.left() + qMin(45, rect.width() - 3), rect.center().y()));
+    };
+    click(staged, "A.txt"); QTRY_COMPARE(files->selectedFiles(), QStringList{"A.txt"});
+    auto paneSplitter = qobject_cast<QSplitter *>(staged->parentWidget()->parentWidget()); QVERIFY(paneSplitter);
+    const auto geometry = paneSplitter->sizes();
+    const auto indexBefore = git({"ls-files", "--stage", "-z"});
+    const auto status = view->workingTreeDiff(); QVERIFY(status.isStatusDiff());
+    files->setLoading(); QVERIFY(files->isLoadingDiff());
+    click(unstaged, "B.txt");
+    QCOMPARE(files->selectedFiles(), QStringList{"B.txt"});
+    QVERIFY(staged->selectionModel()->selectedRows().isEmpty());
+    QCOMPARE(paneSplitter->sizes(), geometry);
+    // Retain the old inventory until a delayed status result is delivered.
+    QTimer::singleShot(100, files, [files, status] { files->setDiff(status); });
+    QTRY_VERIFY(!files->isLoadingDiff());
+    QTRY_COMPARE(files->selectedFiles(), QStringList{"B.txt"});
+    QVERIFY(staged->selectionModel()->selectedRows().isEmpty());
+    QCOMPARE(paneSplitter->sizes(), geometry);
+    QCOMPARE(git({"ls-files", "--stage", "-z"}), indexBefore);
+    QCOMPARE(read("A.txt"), QByteArray("A staged\n")); QCOMPARE(read("B.txt"), QByteArray("B working\n"));
+    view->commit();
+    auto dialog = view->findChild<QDialog *>("WorkspaceCommitDialog"); QTRY_VERIFY(dialog && dialog->isVisible());
+    auto message = dialog->findChild<QTextEdit *>("MessageEditor"); QVERIFY(message);
+    message->setPlainText("Commit only latest loading selection");
+    auto submit = dialog->findChild<QPushButton *>("SubmitCommit"); QVERIFY(submit);
+    QTRY_VERIFY(submit->isEnabled()); QTest::mouseClick(submit, Qt::LeftButton);
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isCommitJobRunning(), 15000);
+    QTRY_VERIFY(!dialog->isVisible());
+    QCOMPARE(git({"show", "HEAD:A.txt"}), QByteArray("A base\n"));
+    QCOMPARE(git({"show", "HEAD:B.txt"}), QByteArray("B working\n"));
+    QCOMPARE(git({"show", ":A.txt"}), QByteArray("A staged\n"));
+    QCOMPARE(git({"show", ":B.txt"}), QByteArray("B working\n"));
+    QCOMPARE(git({"diff", "--cached", "--name-only"}), QByteArray("A.txt\n"));
+    QCOMPARE(read("A.txt"), QByteArray("A staged\n")); QCOMPARE(read("B.txt"), QByteArray("B working\n"));
+  }
+
+  void historicalImagesNeverLoadReintroducedWorkingBytes() {
+    Test::ScratchRepository repo;
+    const auto root = repo->workdir().path();
+    auto git = [&root](const QStringList &args) {
+      QProcess process; process.start("git", QStringList{"-C", root} + args);
+      if (!process.waitForFinished(10000) || process.exitCode()) qFatal("Image fixture Git failed");
+      return process.readAllStandardOutput();
+    };
+    auto writeImage = [&](int side, QColor color) {
+      QImage image(side, side, QImage::Format_RGB32); image.fill(color);
+      return image.save(QDir(root).filePath("history.png"));
+    };
+    QVERIFY(writeImage(16, Qt::red));
+    git({"add", "history.png"}); git({"-c", "commit.gpgsign=false", "commit", "-m", "Image before deletion"});
+    const auto added = repo->head().target();
+    git({"rm", "history.png"}); git({"-c", "commit.gpgsign=false", "commit", "-m", "Delete historical image"});
+    const auto removed = repo->head().target();
+    QVERIFY(writeImage(32, Qt::blue));
+    git({"add", "history.png"}); git({"-c", "commit.gpgsign=false", "commit", "-m", "Reintroduce image"});
+    const auto reintroduced = repo->head().target();
+    QVERIFY(writeImage(48, Qt::green));
+    const auto indexBefore = git({"ls-files", "--stage", "-z"});
+    auto check = [&](const git::Commit &commit, int expectedSize) {
+      const auto diff = commit.diff();
+      const int index = diff.indexOf("history.png");
+      if (index < 0) return false;
+      Images images(diff.patch(index));
+      images.resize(450, 160); images.show(); QCoreApplication::processEvents();
+      QList<QWidget *> rendered;
+      for (auto widget : images.findChildren<QWidget *>())
+        if (dynamic_cast<_Images::Image *>(widget)) rendered << widget;
+      if (rendered.size() != 1 || rendered.first()->sizeHint() != QSize(expectedSize, expectedSize)) return false;
+      const auto pixel = rendered.first()->grab().toImage().pixelColor(rendered.first()->rect().center());
+      return pixel == (expectedSize == 16 ? QColor(Qt::red) : QColor(Qt::blue));
+    };
+    QVERIFY(check(added, 16));
+    QVERIFY(check(removed, 16));
+    QVERIFY(check(reintroduced, 32));
+    // Even a status deletion must not rediscover a same-path file after its snapshot.
+    QVERIFY(QFile::remove(QDir(root).filePath("history.png")));
+    const auto deletedStatus = repo->status(repo->index());
+    const auto deletedPatch = deletedStatus.patch(deletedStatus.indexOf("history.png"));
+    QVERIFY(writeImage(48, Qt::green));
+    Images statusImages(deletedPatch, false, nullptr, true);
+    int renderedCount = 0;
+    for (auto widget : statusImages.findChildren<QWidget *>())
+      if (dynamic_cast<_Images::Image *>(widget)) ++renderedCount;
+    QCOMPARE(renderedCount, 1);
+    QCOMPARE(git({"ls-files", "--stage", "-z"}), indexBefore);
+    QImage working(QDir(root).filePath("history.png"));
+    QCOMPARE(working.size(), QSize(48, 48)); QCOMPARE(working.pixelColor(0, 0), QColor(Qt::green));
+  }
+
+  void unifiedSearchAndChangeNavigationUseVisibleEditors() {
+    Test::ScratchRepository repo; prepare(repo);
+    QByteArray before;
+    for (int line = 0; line < 90; ++line) before += "unchanged line " + QByteArray::number(line) + '\n';
+    QFile file(repo->workdir().filePath("navigation.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(before), before.size()); file.close();
+    QCOMPARE(QProcess::execute("git", {"-C", repo->workdir().path(), "add", "navigation.txt"}), 0);
+    // Native Unified shows HEAD to Working, so the baseline must be tracked in
+    // HEAD. A merely staged new file is one addition hunk, regardless of gaps.
+    QCOMPARE(QProcess::execute("git", {"-C", repo->workdir().path(), "commit", "--only", "-m", "Navigation baseline", "--", "navigation.txt"}), 0);
+    auto after = before;
+    after.replace("unchanged line 8\n", "working needle first\n");
+    after.replace("unchanged line 70\n", "working needle last\n");
+    QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(after), after.size()); file.close();
+    QSettings().setValue("workspace/diffMode", 1);
+    QPointer<MainWindow> window = new MainWindow(repo); window->resize(1400, 950); window->show();
+    const auto closeWindow = qScopeGuard([&] {
+      if (window) { window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); }
+    });
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView(); Test::refresh(view, true);
+    auto tree = view->findChild<TreeView *>("Unstaged"); QVERIFY(tree);
+    auto matches = [&] { return tree->model()->match(tree->model()->index(0, 0), Qt::EditRole,
+        "navigation.txt", 1, Qt::MatchFixedString | Qt::MatchRecursive); };
+    QTRY_VERIFY(!matches().isEmpty()); tree->setCurrentIndex(matches().first());
+    auto panel = view->findChild<DoubleTreeWidget *>();
+    auto unified = view->findChild<DiffView *>(); auto blame = view->findChild<BlameEditor *>();
+    QVERIFY(panel && unified && blame); QTRY_VERIFY(unified->isVisible());
+    QTRY_VERIFY(unified->editors().size() >= 2);
+    auto query = view->findChild<QLineEdit *>("DiffSearch"); QVERIFY(query);
+    panel->find(); QTRY_VERIFY(query->isVisible());
+    QVERIFY(query->isEnabled());
+    query->window()->activateWindow();
+    QTest::mouseClick(query, Qt::LeftButton);
+    QTRY_COMPARE(QApplication::focusWidget(), query);
+    query->setText("working needle"); QTest::keyClick(query, Qt::Key_Return);
+    auto selection = [&] {
+      for (auto editor : unified->editors())
+        if (editor->selectionEnd() > editor->selectionStart())
+          return qMakePair(editor, int(editor->selectionStart()));
+      return qMakePair(static_cast<TextEditor *>(nullptr), -1);
+    };
+    QTRY_VERIFY(selection().first);
+    const auto first = selection(); panel->findNext();
+    QTRY_VERIFY(selection() != first);
+    panel->findPrevious(); QTRY_COMPARE(selection(), first);
+    panel->find(); QTRY_VERIFY(query->isVisible());
+    query->window()->activateWindow(); QTest::mouseClick(query, Qt::LeftButton);
+    QTRY_COMPARE(QApplication::focusWidget(), query);
+    QTest::keyClick(query, Qt::Key_Escape); QTRY_VERIFY(!query->isVisible());
+    // Xvfb has no window manager to reactivate the owner after a popup closes.
+    QApplication::setActiveWindow(window);
+    window->activateWindow();
+    QTRY_VERIFY(window->isActiveWindow());
+    panel->navigateChange();
+    auto focusedChange = [&] {
+      auto editor = qobject_cast<TextEditor *>(QApplication::focusWidget());
+      return editor && unified->isAncestorOf(editor) ? editor : nullptr;
+    };
+    auto focusDiagnostics = [&] {
+      auto active = QApplication::activeWindow(); auto focus = QApplication::focusWidget();
+      return QString("active=%1/%2 focus=%3/%4 ownerActive=%5 unifiedVisible=%6")
+          .arg(active ? active->metaObject()->className() : "null", active ? active->objectName() : QString(),
+               focus ? focus->metaObject()->className() : "null", focus ? focus->objectName() : QString())
+          .arg(window->isActiveWindow()).arg(unified->isVisible());
+    };
+    QTRY_VERIFY2(focusedChange(), qPrintable(focusDiagnostics()));
+    auto firstChange = focusedChange();
+    const auto firstPosition = firstChange->selectionStart();
+    panel->navigateChange();
+    QTRY_VERIFY2(focusedChange() && focusedChange() != firstChange, qPrintable(focusDiagnostics()));
+    auto lastChange = focusedChange();
+    QVERIFY(lastChange != firstChange);
+    panel->navigateChange(true); QTRY_COMPARE(QApplication::focusWidget(), firstChange);
+    QCOMPARE(firstChange->selectionStart(), firstPosition);
+    QCOMPARE(blame->editor()->textLength(), 0);
+    QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), after); file.close();
+    QCOMPARE(repo->index().isStaged("navigation.txt"), git::Index::Unstaged);
+    window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
   void backgroundRefreshRetainsDiffViewport_data() {
     QTest::addColumn<bool>("history");
     QTest::newRow("main") << false;
@@ -569,12 +801,68 @@ private slots:
     force->trigger();
     QTRY_VERIFY_WITH_TIMEOUT(!force->isVisible(), 15000);
     QVERIFY(limited->toPlainText().contains("+large marker 5999"));
+    auto panel = view->findChild<DoubleTreeWidget *>(); QVERIFY(panel);
+    auto query = view->findChild<QLineEdit *>("DiffSearch"); QVERIFY(query);
+    panel->find(); QTRY_VERIFY(query->isVisible());
+    QVERIFY(query->isEnabled());
+    query->window()->activateWindow();
+    QTest::mouseClick(query, Qt::LeftButton);
+    QTRY_COMPARE(QApplication::focusWidget(), query);
+    query->setText("large marker"); QTest::keyClick(query, Qt::Key_Return);
+    QTRY_COMPARE(limited->textCursor().selectedText(), QString("large marker"));
+    const int firstHit = limited->textCursor().selectionStart();
+    panel->findNext(); QVERIFY(limited->textCursor().selectionStart() > firstHit);
+    panel->findPrevious(); QCOMPARE(limited->textCursor().selectionStart(), firstHit);
+    panel->navigateChange();
+    QCOMPARE(limited->textCursor().selectedText(), QString::fromUtf8("+" + contents.left(contents.indexOf('\n'))));
+    const int changePosition = limited->textCursor().selectionStart();
+    panel->navigateChange(); QCOMPARE(limited->textCursor().selectionStart(), changePosition);
+    panel->navigateChange(true); QCOMPARE(limited->textCursor().selectionStart(), changePosition);
+    QVERIFY(limited->isVisible());
+    QCOMPARE(view->findChild<BlameEditor *>()->editor()->textLength(), 0);
     if (!screenshots.isEmpty())
       QVERIFY(window->grab().save(QDir(screenshots).filePath("large-comparison-history.png")));
     QCOMPARE(QSettings().value("workspace/diffMode").toInt(), 1);
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), contents);
+    file.close();
     QCOMPARE(repo->index().isStaged("large.txt"), git::Index::Unstaged);
+    // Full-context Force Compare can have one @@ hunk but several real change
+    // runs. A modest tracked fixture exceeds the line limit without huge bytes.
+    QByteArray baseline, changed;
+    for (int line = 0; line < 11020; ++line) {
+      const auto original = "baseline " + QByteArray::number(line);
+      baseline += original + '\n';
+      changed += ((line < 5001 || (line >= 6000 && line < 11001))
+          ? "changed " + QByteArray::number(line) : original) + '\n';
+    }
+    QFile runs(repo->workdir().filePath("runs.txt"));
+    QVERIFY(runs.open(QIODevice::WriteOnly)); QCOMPARE(runs.write(baseline), baseline.size()); runs.close();
+    QCOMPARE(QProcess::execute("git", {"-C", repo->workdir().path(), "add", "runs.txt"}), 0);
+    QCOMPARE(QProcess::execute("git", {"-C", repo->workdir().path(), "commit", "--only", "-m", "Run navigation baseline", "--", "runs.txt"}), 0);
+    QVERIFY(runs.open(QIODevice::WriteOnly)); QCOMPARE(runs.write(changed), changed.size()); runs.close();
+    QVERIFY(repo->index().reload());
+    Test::refresh(view, true); select("runs.txt");
+    QTRY_VERIFY(force->isVisible()); QVERIFY(limited->isVisible());
+    QFile indexFile(repo->dir().filePath("index")); QVERIFY(indexFile.open(QIODevice::ReadOnly));
+    const auto indexBytes = indexFile.readAll(); indexFile.close();
+    force->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(!force->isVisible(), 15000);
+    QCOMPARE(limited->toPlainText().count("\n@@"), 1);
+    auto cursor = limited->textCursor(); cursor.movePosition(QTextCursor::Start); limited->setTextCursor(cursor);
+    panel->navigateChange();
+    QCOMPARE(limited->textCursor().selectedText(), QString("-baseline 0"));
+    const int firstRun = limited->textCursor().selectionStart();
+    panel->navigateChange();
+    QCOMPARE(limited->textCursor().selectedText(), QString("-baseline 6000"));
+    const int secondRun = limited->textCursor().selectionStart(); QVERIFY(secondRun > firstRun);
+    panel->navigateChange(); QCOMPARE(limited->textCursor().selectionStart(), firstRun);
+    panel->navigateChange(true); QCOMPARE(limited->textCursor().selectionStart(), secondRun);
+    panel->navigateChange(true); QCOMPARE(limited->textCursor().selectionStart(), firstRun);
+    QCOMPARE(view->findChild<BlameEditor *>()->editor()->textLength(), 0);
+    QVERIFY(runs.open(QIODevice::ReadOnly)); QCOMPARE(runs.readAll(), changed); runs.close();
+    QCOMPARE(repo->index().isStaged("runs.txt"), git::Index::Unstaged);
+    QVERIFY(indexFile.open(QIODevice::ReadOnly)); QCOMPARE(indexFile.readAll(), indexBytes); indexFile.close();
     window->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }
@@ -1505,10 +1793,13 @@ private slots:
     // closes. Restore the parent activation before invoking a user command.
     window->activateWindow();
     QVERIFY(QTest::qWaitForWindowActive(window));
-    // The Commit focus command must leave a historical selection and open the
-    // working-tree composer, not focus an invisible old editor.
+    // The composer uses Index independently of the visible historical graph.
+    const auto selectedBeforeCommit = view->commits();
+    QVERIFY(!selectedBeforeCommit.isEmpty());
     window->findChild<QAction *>("command.focusCommit")->trigger();
-    QTRY_VERIFY(view->commits().isEmpty());
+    QCOMPARE(view->commits().size(), selectedBeforeCommit.size());
+    for (int i = 0; i < selectedBeforeCommit.size(); ++i)
+      QCOMPARE(view->commits()[i].id(), selectedBeforeCommit[i].id());
     auto composer = view->findChild<QTextEdit *>("MessageEditor");
     QTRY_VERIFY(composer->isVisible());
     QTRY_VERIFY2(composer->hasFocus(), qPrintable(QString("focus=%1/%2, active=%3")
@@ -1805,6 +2096,7 @@ private slots:
     QContextMenuEvent event(QContextMenuEvent::Mouse, pos, tree->viewport()->mapToGlobal(pos));
     QApplication::sendEvent(tree->viewport(), &event);
     QVERIFY(applied);
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isRepositoryOperationRunning(), 30000);
     QFile file(QDir(path).filePath("sample.cpp"));
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), content(0));
@@ -1813,6 +2105,7 @@ private slots:
     file.close();
     git({"reset", "--hard", "HEAD"});
     QVERIFY(view->runStashAction(older, RepoView::PopStash));
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isRepositoryOperationRunning(), 30000);
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), content(0));
     QCOMPARE(repo->stashes().size(), 12);
@@ -2108,7 +2401,7 @@ private slots:
     QVERIFY(QTest::qWaitForWindowExposed(window));
     auto view = window->currentView();
     Test::refresh(view, true);
-    auto message = view->findChild<QTextEdit *>("MessageEditor");
+    QPointer<QTextEdit> message = view->findChild<QTextEdit *>("MessageEditor");
     QVERIFY(message && !message->isVisible());
     const auto headBefore = repo->head().target().id();
     auto repositories = window->findChild<QTreeView *>("RepositoriesTree");
@@ -2116,20 +2409,23 @@ private slots:
     QVERIFY(!window->findChild<TabWidget *>()->tabBar()->isVisible());
     for (auto tree : view->findChild<DoubleTreeWidget *>()->findChildren<TreeView *>()) tree->clearSelection();
     view->commit();
-    auto dialog = view->findChild<QDialog *>("WorkspaceCommitDialog");
+    QPointer<QDialog> dialog = view->findChild<QDialog *>("WorkspaceCommitDialog");
     QTRY_VERIFY(dialog && dialog->isVisible());
     QTRY_VERIFY(!view->isLoading());
-    QCOMPARE(message->window(), dialog);
+    QCOMPARE(message->window(), dialog.data());
     auto files = dialog->findChild<TreeView *>("CommitFiles");
     QVERIFY(files && files->model()->rowCount() > 0);
     message->setPlainText("Commit staged content from dialog");
-    dialog->findChild<QPushButton *>("CancelCommit")->click();
+    auto cancel = dialog->findChild<QPushButton *>("CancelCommit");
+    QVERIFY(cancel);
+    cancel->click();
     QVERIFY(!dialog->isVisible());
     QCOMPARE(repo->head().target().id(), headBefore);
     QCOMPARE(repo->index().isStaged("sample.cpp"), git::Index::PartiallyStaged);
     for (auto tree : view->findChild<DoubleTreeWidget *>()->findChildren<TreeView *>()) tree->clearSelection();
     view->commit();
-    QTRY_VERIFY(dialog->isVisible());
+    QTRY_VERIFY(dialog && dialog->isVisible());
+    QVERIFY(message);
     QCOMPARE(message->toPlainText(), QString("Commit staged content from dialog"));
     QString shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
     if (!shots.isEmpty()) QVERIFY(dialog->grab().save(QDir(shots).filePath("commit-dialog.png")));

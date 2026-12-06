@@ -6,7 +6,7 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QProcessEnvironment>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 #include <QScopeGuard>
 #include <QSet>
 #include <QTemporaryFile>
@@ -229,7 +229,7 @@ QString git::DiscardWorkflow::apply(const DiscardSnapshot &s) {
     QFile changed(temporaryPath);
     if (!changed.open(QIODevice::ReadOnly)) return QObject::tr("Working files may have been discarded, but the private index could not be read. Original staging is retained.");
     const auto bytes = changed.readAll();
-    QSaveFile save(indexPath); save.setDirectWriteFallback(false);
+    AtomicSaveFile save(indexPath); save.setDirectWriteFallback(false);
     if (changed.error() != QFileDevice::NoError || !save.open(QIODevice::WriteOnly) || save.write(bytes) != bytes.size() || !save.commit())
       return QObject::tr("Working files may have been discarded, but the updated index could not be saved. Original staging is retained. Review the current file state before retrying.");
   }

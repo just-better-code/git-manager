@@ -41,7 +41,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 #include <QScrollArea>
 #include <QScreen>
 #include <QSignalBlocker>
@@ -64,6 +64,8 @@ public:
   GeneralPanel(QWidget *parent = nullptr) : QWidget(parent) {
     mName = new QLineEdit(this);
     mEmail = new QLineEdit(this);
+    mName->setObjectName("GitUserName");
+    mEmail->setObjectName("GitUserEmail");
 
     mFetch = new QCheckBox(tr("Fetch every"), this);
     mFetchMinutes = new QSpinBox(this);
@@ -161,15 +163,27 @@ public:
     init();
 
     // Connect signals after initializing fields.
-    connect(mName, &QLineEdit::textChanged, [](const QString &text) {
-      git::Config config = git::Config::global();
-      config.setValue("user.name", text);
-    });
-
-    connect(mEmail, &QLineEdit::textChanged, [](const QString &text) {
-      git::Config config = git::Config::global();
-      config.setValue("user.email", text);
-    });
+    const auto saveIdentity = [this](QLineEdit *field, const QString &key) {
+      auto config = git::Config::global();
+      if (config.isValid() && config.value<QString>(key) == field->text()) return;
+      if (config.setValue(key, field->text())) return;
+      const QString reason = git::Repository::lastError(tr("Could not write the global Git configuration."));
+      // Reopen after a failed write: the displayed identity must match the
+      // actual configuration, including external changes to the other field.
+      config = git::Config::global();
+      const QSignalBlocker nameSignals(mName), emailSignals(mEmail);
+      mName->setText(config.value<QString>("user.name"));
+      mEmail->setText(config.value<QString>("user.email"));
+      // Keep the error visible if editingFinished was triggered by closing
+      // Options: its queued dialog must outlive the settings page.
+      QWidget *presenter = MainWindow::activeWindow();
+      MainWindow::showOperationError(presenter ? presenter : window(),
+                                     tr("Save Git identity"), reason);
+    };
+    connect(mName, &QLineEdit::editingFinished, this,
+            [this, saveIdentity] { saveIdentity(mName, "user.name"); });
+    connect(mEmail, &QLineEdit::editingFinished, this,
+            [this, saveIdentity] { saveIdentity(mEmail, "user.email"); });
 
     connect(mFetch, &QCheckBox::toggled, this, [](bool checked) {
       Settings::instance()->setValue(Setting::Id::FetchAutomatically, checked);

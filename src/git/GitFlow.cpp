@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "GitFlow.h"
+#include "ApplicationOperation.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -7,7 +8,7 @@
 #include <QStandardPaths>
 #include <QMap>
 #include <QFile>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -512,7 +513,7 @@ bool GitFlow::saveRecoveryOptions(const QStringList &args) {
 
 bool GitFlow::writeRecoveryOptions(const QJsonObject &object) {
   const auto path = gitPath("git-manager/flow-recovery.json");
-  QSaveFile file(path);
+  AtomicSaveFile file(path);
   auto data = QJsonDocument(object).toJson(QJsonDocument::Compact);
   if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
     emit output(tr("Cannot save Git Flow completion options: %1\n").arg(file.errorString()));
@@ -526,6 +527,10 @@ bool GitFlow::isRunning() const { return mRunning; }
 bool GitFlow::run(const QStringList &arguments, const QString &initialRemote) {
   if (mRunning || arguments.isEmpty())
     return false;
+  if (git::hasPendingApplicationOperation(QFileInfo(gitPath("HEAD")).absolutePath())) {
+    emit output(tr("Finish or abort the pending history operation before starting Git Flow.\n"));
+    return false;
+  }
   if (version().isEmpty()) {
     emit output(tr("git-flow-next is unavailable. Run scripts/setup-git-flow.sh "
                    "or set GIT_MANAGER_GIT_FLOW to its executable.\n"));

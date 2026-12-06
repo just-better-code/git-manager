@@ -1,4 +1,46 @@
-# Хендоф — 2026-10-25
+# Хендоф — 2026-12-02
+
+## 0.9.20 — B114, передано після наскрізних виправлень
+
+Пакет `build/packages/git-manager_0.9.20_amd64.deb` передано до документації. SHA-256 `0c291d788417962cef7f1999fc2844a3f650f6be61224f7a22a17f1c525057ae`, 12 185 672 bytes. Production зібраний у незалежному snapshot Ubuntu 24.04.5 / Qt 6.4.2 / GCC 13.2, без доступу до Git metadata checkout. Пакет містить helper та git-flow-next 2.1.0, без Debian revision.
+
+Після запитання про фактичний рівень SmartGit відповідь залишилась чесною: повна відповідність ще не доведена. Закрито додаткові daily gaps, знайдені за кодом, референсами та офіційним manual: partial Conflict Solver Save Working/Ctrl+S/reopen; асинхронний standalone Apply/Pop із безпечним Working-only fallback; loading selection однієї pane; наскрізний name filter незалежно від status toggles. Fallback лишає stash, оскільки в ньому може лишатися staged-only версія.
+
+Generic interactive rebase має незалежні base/onto та reviewed/stale guards. Native --rebase-merges зберігає labels/reset/merge commands; Modify/Reword merge і ordinary child Squash/Fixup у merge підтримуються за відсутності topology barriers. Explicit Flatten збережено. Batch Cherry-pick/Revert змішує ordinary/merge parent2 через durable native segments, із current-step guards, empty-Revert checkpoint, Skip/Continue/Abort/reopen та без повторного apply після ambiguous crash. Selected historical-file Cherry-pick переносить parent→commit delta, зберігає unrelated dirty state, показує штатний Solver і durable recovery. Complete не створює коміт; Abort переглядає CURRENT owned state й повертає лише ці шляхи.
+
+Перший runtime прогін знайшов спільний crash у Merge/Flow/Subtree: recursive findChildren всередині historicalChangesActive викликався з focusChanged під час QWidget teardown. UI state queries замінено на weak QWidget operation pointers із qobject_cast/closing guard. Native empty Revert і два застарілі test assumptions виправлено. Примусовий RLIMIT_FSIZE виявив buffered flush risk Qt 6.4; додано AtomicSaveFile, переведено всі src атомарні writers, legacy UI failures більше не скидають draft/savepoint. Невдалі ранні reports збережені як історія діагностики, не доказ готовності.
+
+**Фінальні результати:** `tests-atomic.log/xml` — 28/28 suites, а `ctest-28-details.log` підтверджує нуль failures/skips усередині Qt cases; `workspace-final.txt` — 29 pass; `workspace-x11.txt` — 6 pass; `conflict-x11.txt` — 4 pass. X11 повторює окремі UI-сценарії, це не додаткові незалежні функції. Пройшли також actionlint та два package verifiers: `mint-install.log` — actual APT install+dependencies+launcher/licenses/libs/helper/engine/X11 у чистому Ubuntu 24.04; `package-verification.log` — host Ubuntu 26.04 isolated startup і APT simulation 0.9.18 → 0.9.20. Main/History, Solver, stash fallback, generic onto та historical recovery screenshots переглянуті. Докази в `build/verification/b114/`, короткий індекс — `RESULTS.md`.
+
+Відкриті межі: preserved topology rows не reorder-яться; сам merge не Split/Squash into parent; selected historical targets мають бути clean, gitlink/nested/D-F cases відхиляються. Локальні native fixtures не доводять усі реальні SSH/HTTPS credentials, усі великі репозиторії чи суб'єктивну зручність еталона. Discover/локалізація виключені, Subtree Reset відкладено. Особисте схвалення ще потрібне; ціль не закрита.
+
+Commit/push не виконано через чинне обмеження доступу до Git metadata. Останній відомий опублікований success GitHub Actions — старий `44261294695`; він не перевіряє B114. Workflow має нові targets/Workspace slot і локальний actionlint pass; після доступної публікації потрібен actual remote run.
+
+## 0.9.19 — B113, доставлено для особистої перевірки
+
+Пакет `build/packages/git-manager_0.9.19_amd64.deb` передано користувачеві перед оновленням документації. SHA-256 `c252ebc360f7f0e0efd4c37c73bb00082c4dc00c23054bb4fb18af6f420bf5e4`; 11 979 638 bytes. Версія застосунку й пакета однакова, без Debian revision.
+
+Після 0.9.18 додано Worktrees manager із Create/Open/Remove/Prune та збереженням унікальних detached-комітів у гілку; Reflog/Recover Commits із точним OID preview і відновленням через нову гілку; ordered batch Cherry-pick/Revert із Continue/Skip/Abort/reopen; Reword вибраного merge-коміту зі збереженням дерева й порядку батьків. Commit/Amend виконують native hooks у асинхронному helper без блокування GUI, з відновленням hook staging/message та notes/post-rewrite.
+
+Звичайний і partial Unified staging використовують свіжі транзакції Index зі збереженням сторонніх staged bytes/flags/conflicts і явною відмовою на stale/lock/write errors. Stash доступний для untracked-only, підтримує симлінки; config/upstream writes перевіряються. Виправлено relative CLI paths, збереження вимкнених hotkeys, історично видалені зображення, contextual toolbar commands та пошук/навігацію в активному renderer, включно з великим Limited diff.
+
+Збірка централізована в snapshot без Git metadata: Ubuntu 24.04.5, GCC 13.2, Qt 6.4.2, Git 2.43, git-flow-next 2.1.0. Початковий фінальний CTest run дав 34/35 suites; дві відмови NativeReplay виправлено, після чого пов'язаний run NativeReplay/NativeReplayOwnership/ConflictBlocks/ToolbarMenus пройшов 4/4. Отже всі 35 вибраних suites пройшли у своїх останніх запусках; одного повторного aggregate run не було. Workspace — 25 pass, 0 failures/skips. Окремий X11/Xvfb запуск пошуку й large comparison — 4 pass, 0 failures/skips; після popup fixture явно повертає foreground у середовищі без window manager. Production пакет після цих test-only правок не змінювався.
+
+Чистий runtime Ubuntu 24.04 фактично встановив `.deb` із залежностями через APT, перевірив launcher/licenses/libraries/helper/Flow та X11 startup. Host Ubuntu 26.04 verifier пройшов isolated startup і APT simulation 0.9.18 → 0.9.19. Shell syntax та actionlint пройшли. Докази в `build/verification/b113/`: `tests-final.xml`, `replay-ready.xml`, `workspace-delivery.txt`, `workspace-x11-delivery.txt`, `mint-install.log`, `package-verification.log` і screenshots Main/History та нових діалогів. Повний upstream набір не повторювався.
+
+Git metadata checkout недоступні за чинним профілем, тому commit/push не виконано. Read-only GitHub перевірка бачить останній опублікований успішний run `44261294695` від 2026-11-18; він не перевіряє поточний локальний snapshot. Оновлений workflow для Ubuntu 24.04 і нових suites ще потребує запуску після публікації змін.
+
+Відкриті межі: generic Rebase --onto; selected historical-file Cherry-pick; batch із mainline > 1 разом зі звичайними комітами (явна відмова до змін, можна розділити batch); merge-preserving Modify/Squash topology; реальні SSH/HTTPS credentials та особиста оцінка UX. Discover і локалізація виключені, Subtree Reset відкладено користувачем. Повний паритет зі SmartGit і завершення цілі не оголошено; потрібне особисте схвалення.
+
+## 0.9.18 — B103–B112, доставлено для перевірки
+
+Пакет `build/packages/git-manager_0.9.18_amd64.deb` передано користувачеві до оновлення документації. SHA-256 `0c975655d6f687519c3fc9cf866dd3ff315c6f619135e245e8861daab9e9d133`. Конфлікти вирішуються окремими блоками з поясненими джерелами; stash має опис і точне відновлення; dirty Pull/Reword мають guarded stash recovery. Commit зберігає staged bytes, чернетку, selection і компонування; статуси файлів розрізняються формою; базові клавіші й один екземпляр працюють через штатні дії.
+
+Зібрано на Ubuntu 24.04 / Qt 6.4, у snapshot без Git metadata. Чистий runtime Ubuntu 24.04 встановив залежності через APT і запустив пакет через X11/Xvfb; host Ubuntu 26.04 verifier перевірив launcher/runtime/engine, фактичний запуск і APT simulation. Qt dependency alternatives зберігають мінімальні версії та враховують перейменування пакетів зі збереженим SONAME. Engine 2.1.0 включено з ліцензією.
+
+У фінальному стані пройшли 16 цільових suites після виправлення знайдених відмов; окремий Workspace — 23 Qt cases без skips. Фінальні докази в `build/verification/b103`: `final-actions.xml`, `clipboard-final.xml`, `workspace-final.txt`, `mint-install.log`, `package-verification.log`; Main/History та Conflict Solver screenshots переглянуті. Повний upstream набір не повторювався.
+
+Чинний профіль не надає доступу до Git metadata checkout, тому нових commit/push не було. Останній опублікований GitHub Actions run `44261294695` успішний, але не перевіряє цей локальний snapshot. CI переведено на Ubuntu 24.04, локальний actionlint пройшов. Особисте схвалення користувача очікується. Після прямого уточнення щодо повноти запущено системний аудит B113 та виконавців ширших виправлень для 0.9.19; загальну ціль не закрито.
 
 ## 0.9.5 — errors, tracking та review після Fetch
 

@@ -142,7 +142,8 @@ private slots:
       QVERIFY2(view->commit(QStringLiteral("Reviewed subtree integration")),
           qPrintable(QString("Commit failed; cached conflicts before completion: %1; native error: %2")
               .arg(cachedConflicts).arg(git::Repository::lastError())));
-      QVERIFY(!view->hasSubtreeIntegrationPending());
+      QTRY_VERIFY_WITH_TIMEOUT(!view->isCommitJobRunning(), 15000);
+      QTRY_VERIFY_WITH_TIMEOUT(!view->hasSubtreeIntegrationPending(), 15000);
       const auto parents = git(f.root, {"rev-list", "--parents", "-n1", "HEAD"}).split(' '); QCOMPARE(parents.size(), cherry ? 2 : 3);
       if (!cherry) QCOMPARE(git(f.root, {"rev-parse", "HEAD^2"}), pending.mergeTarget.toLatin1());
       else QCOMPARE(git(f.root, {"show", "-s", "--format=%an <%ae>%n%aI", "HEAD"}), git(f.upstream, {"show", "-s", "--format=%an <%ae>%n%aI", "HEAD"}));

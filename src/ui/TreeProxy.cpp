@@ -32,6 +32,7 @@ TreeProxy::~TreeProxy() {}
 
 bool TreeProxy::setData(const QModelIndex &index, const QVariant &value,
                         int role, bool ignoreIndexChanges) {
+  if (!sourceModel()) return false;
   QModelIndex sourceIndex = mapToSource(index);
   if (index.isValid() && !sourceIndex.isValid())
     return false;
@@ -49,6 +50,7 @@ void TreeProxy::setFileFilters(bool unchanged, bool unversioned, bool ignored,
 
 bool TreeProxy::filterAcceptsRow(int source_row,
                                  const QModelIndex &source_parent) const {
+  if (!sourceModel()) return false;
   QModelIndex index = sourceModel()->index(source_row, 0, source_parent);
   if (!index.isValid())
     return false;
@@ -68,13 +70,17 @@ bool TreeProxy::filterAcceptsRow(int source_row,
   if (model->isWorkingTree()) {
     const auto path = index.data(Qt::EditRole).toString();
     if (!mRecursive && path.contains('/')) return false;
-    const int category = index.data(DiffTreeModel::CategoryRole).toInt();
-    if (category == DiffTreeModel::Unversioned && !mUnversioned) return false;
-    if (category == DiffTreeModel::Unchanged && !mUnchanged) return false;
-    if (category == DiffTreeModel::Ignored && !mIgnored) return false;
-    if (category == DiffTreeModel::IndexFlagged &&
-        !(mAssumed && index.data(DiffTreeModel::AssumeUnchangedRole).toBool()) &&
-        !(mSkipped && index.data(DiffTreeModel::SkipWorktreeRole).toBool())) return false;
+    // A name lookup can reach any known matching file without changing the
+    // user's state toggles. Directory scope and index membership stay intact.
+    if (filterRegularExpression().pattern().isEmpty()) {
+      const int category = index.data(DiffTreeModel::CategoryRole).toInt();
+      if (category == DiffTreeModel::Unversioned && !mUnversioned) return false;
+      if (category == DiffTreeModel::Unchanged && !mUnchanged) return false;
+      if (category == DiffTreeModel::Ignored && !mIgnored) return false;
+      if (category == DiffTreeModel::IndexFlagged &&
+          !(mAssumed && index.data(DiffTreeModel::AssumeUnchangedRole).toBool()) &&
+          !(mSkipped && index.data(DiffTreeModel::SkipWorktreeRole).toBool())) return false;
+    }
   }
 
   if (!mFilter)

@@ -87,6 +87,34 @@ class TestHistoryActions : public QObject {
     if (!dir.isEmpty()) { QDir().mkpath(dir); widget->grab().save(QDir(dir).filePath(name)); }
   }
 private slots:
+  void f2RewordsSelectedMergeWithoutFlatteningOrStashing() {
+    QTemporaryDir dir, remote; const auto ids = prepare(dir.path(), remote.path());
+    git(dir.path(), {"switch", "-c", "feature/fixture", ids.first()});
+    write(dir.filePath("feature"), "feature bytes\n"); git(dir.path(), {"add", "feature"}); git(dir.path(), {"commit", "-m", "Feature"});
+    git(dir.path(), {"switch", "main"}); git(dir.path(), {"merge", "--no-ff", "feature/fixture", "-m", "Finish feature"});
+    const auto merge = QString::fromLatin1(git(dir.path(), {"rev-parse", "HEAD"}));
+    const auto parents = git(dir.path(), {"show", "-s", "--format=%P", "HEAD"});
+    write(dir.filePath("file.txt"), "staged draft\n"); git(dir.path(), {"add", "file.txt"});
+    write(dir.filePath("file.txt"), "working draft\n");
+    const auto index = read(dir.filePath(".git/index")), working = read(dir.filePath("file.txt")), untracked = read(dir.filePath("untracked.bin"));
+    auto repository = git::Repository::open(dir.path()); repository.appConfig().setValue("autofetch.enable", false);
+    QPointer<MainWindow> window = new MainWindow(repository); window->show();
+    const auto cleanup = qScopeGuard([&] { if (window) delete window; });
+    auto view = window->currentView(); QTRY_VERIFY_WITH_TIMEOUT(!view->isLoading(), 15000);
+    view->setWorkspaceLayout(RepoView::HistoryLayout); view->selectCommit(repository.lookupCommit(merge), "feature");
+    QTRY_VERIFY(view->commits().size() == 1 && view->commits().first().id().toString() == merge);
+    auto list = view->findChild<CommitList *>(); QVERIFY(list); list->setFocus(); QTest::keyClick(list, Qt::Key_F2);
+    QPointer<InteractiveRebaseDialog> dialog = view->findChild<InteractiveRebaseDialog *>(); QVERIFY(dialog);
+    auto save = dialog->findChild<QPushButton *>("StartInteractiveRebase"); auto message = dialog->findChild<QPlainTextEdit *>("InteractiveRebaseMessage");
+    QTRY_VERIFY_WITH_TIMEOUT(save->isEnabled(), 15000); QCOMPARE(save->text(), QString("Save Message"));
+    QVERIFY(dialog->findChild<QTreeWidget *>("InteractiveRebasePlan")->isHidden());
+    message->setPlainText("Renamed feature finish"); QTest::mouseClick(save, Qt::LeftButton);
+    QTRY_VERIFY_WITH_TIMEOUT(dialog.isNull(), 30000);
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%P", "HEAD"}), parents);
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD"}), QByteArray("Renamed feature finish"));
+    QCOMPARE(read(dir.filePath(".git/index")), index); QCOMPARE(read(dir.filePath("file.txt")), working); QCOMPARE(read(dir.filePath("untracked.bin")), untracked);
+    QVERIFY(git(dir.path(), {"stash", "list"}).isEmpty());
+  }
   void quickHistoricalActionPrefillsReviewWithoutWrites_data() {
     QTest::addColumn<QString>("command"); QTest::addColumn<QString>("action"); QTest::addColumn<bool>("context");
     QTest::newRow("Branch Modify Commit") << QString("modifyCommit") << QString("edit") << false;

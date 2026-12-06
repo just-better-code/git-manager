@@ -75,6 +75,7 @@ protected:
   void checkout(git::Reference &ref);
 
 private:
+  void showContextMenu(const QModelIndex &index, const QPoint &globalPos, const QString &requestedAction = {});
   void promptToDeleteBranch(const git::Reference &ref);
   void restoreExpansion();
   bool mPopup;

@@ -11,6 +11,7 @@
 #define MENUBAR
 
 #include <QMenuBar>
+#include <QMap>
 
 class History;
 class RepoView;
@@ -20,6 +21,7 @@ class MenuBar : public QMenuBar {
   Q_OBJECT
 
 public:
+  static void copyObjectSelection(QWidget *widget);
   MenuBar(QWidget *parent = nullptr);
 
   void update();
@@ -31,6 +33,7 @@ public:
   void updateFind();
   void updateView();
   void updateRepository();
+  void updateFileCommands();
   void updateRemote();
   void updateBranch();
   void updateSubmodules();
@@ -96,9 +99,14 @@ private:
 
   // Repository
   QAction *mConfigureRepository;
+  QAction *mWorktrees;
+  QAction *mRecoverCommits;
   QAction *mStageAll;
   QAction *mUnstageAll;
   QAction *mIndexEditor;
+  QMap<QString, QAction *> mFileCommands;
+  QAction *mCherryPick;
+  QAction *mRevert;
   QAction *mCommit;
   QAction *mAmendCommit;
   QAction *mUndoLastCommit;

@@ -1,10 +1,11 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "UndoLastCommit.h"
+#include "ApplicationOperation.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 #include <QScopeGuard>
 #include <QTemporaryFile>
 
@@ -46,12 +47,14 @@ QString read(const QString &path, QByteArray &bytes, bool &exists) {
   return file.error() == QFileDevice::NoError ? QString() : file.errorString();
 }
 QString write(const QString &path, const QByteArray &bytes) {
-  QSaveFile file(path);
+  AtomicSaveFile file(path);
   if (!file.open(QIODevice::WriteOnly)) return file.errorString();
   if (file.write(bytes) != bytes.size() || !file.commit()) return file.errorString();
   return {};
 }
 QString pending(const QString &workdir, const QString &gitdir) {
+  if (git::hasPendingApplicationOperation(gitdir))
+    return QObject::tr("Finish or abort the pending history operation before undoing a commit.");
   for (const auto marker : {"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
                             "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG",
                             "gitflow/state/merge.json"}) {

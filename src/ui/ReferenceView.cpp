@@ -8,6 +8,8 @@
 //
 
 #include "ReferenceView.h"
+#include "MenuBar.h"
+#include "ContextMenuAction.h"
 #include "Icons.h"
 #include "RepoView.h"
 #include "MainWindow.h"
@@ -509,11 +511,27 @@ void ReferenceView::promptToDeleteBranch(const git::Reference &ref) {
 }
 
 void ReferenceView::keyPressEvent(QKeyEvent *event) {
-  if (!mPopup && event->key() == Qt::Key_Delete && event->modifiers() == Qt::NoModifier) {
-    const auto ref = currentReference();
-    if (ref.isLocalBranch() && !ref.isHead()) {
-      promptToDeleteBranch(ref);
+  if (event->matches(QKeySequence::Copy)) {
+    MenuBar::copyObjectSelection(this);
+    event->accept();
+    return;
+  }
+  if (!mPopup && !event->isAutoRepeat() && event->modifiers() == Qt::NoModifier) {
+    const auto selected = selectionModel()->selectedRows();
+    const auto target = selected.size() == 1 ? selected.first() : QModelIndex();
+    const auto ref = target.data(Qt::UserRole).value<git::Reference>();
+    const bool stash = target.data(StashCommitRole).value<git::Commit>().isValid();
+    QString action;
+    if (event->key() == Qt::Key_F2) action = stash ? "stash.rename" : ref.isLocalBranch() ? "branch.rename" : QString();
+    if (event->key() == Qt::Key_Delete) action = stash ? "stash.drop" : ref.isLocalBranch() ? "branch.delete" : ref.isTag() ? "reference.delete" : QString();
+    if (!action.isEmpty()) {
       event->accept();
+      showContextMenu(target, {}, action);
+      return;
+    }
+    if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && target.isValid()) {
+      event->accept();
+      emit doubleClicked(target);
       return;
     }
   }
@@ -521,7 +539,11 @@ void ReferenceView::keyPressEvent(QKeyEvent *event) {
 }
 
 void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
-  QModelIndex index = indexAt(event->pos());
+  const auto index = event->reason() == QContextMenuEvent::Keyboard ? currentIndex() : indexAt(event->pos());
+  showContextMenu(index, event->globalPos());
+}
+
+void ReferenceView::showContextMenu(const QModelIndex &index, const QPoint &globalPos, const QString &requestedAction) {
   const auto stash = index.data(StashCommitRole).value<git::Commit>();
   if (stash.isValid()) {
     QMenu menu(this);
@@ -533,11 +555,11 @@ void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
     auto pop = menu.addAction(tr("Pop Stash"), [view, stash] {
       view->runStashAction(stash, RepoView::PopStash);
     });
-    menu.addAction(tr("Rename Stash…"), [view, stash] { view->promptToRenameStash(stash); });
-    menu.addAction(tr("Drop Stash…"), [view, stash] { view->promptToDropStash(stash); });
+    menu.addAction(tr("Rename Stash…"), [view, stash] { view->promptToRenameStash(stash); })->setObjectName("stash.rename");
+    menu.addAction(tr("Drop Stash…"), [view, stash] { view->promptToDropStash(stash); })->setObjectName("stash.drop");
     apply->setEnabled(!view->repo().isBare());
     pop->setEnabled(!view->repo().isBare());
-    menu.exec(event->globalPos());
+    presentContextMenu(menu, globalPos, requestedAction);
     return;
   }
   const auto subtree = index.data(SubtreeRecordRole).value<git::SubtreeWorkflow::Record>();
@@ -555,7 +577,7 @@ void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
   git::Reference ref = index.data(Qt::UserRole).value<git::Reference>();
   if (!ref.isValid()) {
     if (!subtree.prefix.isEmpty()) {
-      QMenu menu; menu.setObjectName("SubtreeContextMenu"); subtreeActions(menu); menu.exec(event->globalPos());
+      QMenu menu; menu.setObjectName("SubtreeContextMenu"); subtreeActions(menu); presentContextMenu(menu, globalPos, requestedAction);
     }
     return;
   }
@@ -680,7 +702,7 @@ void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
     menu.addSeparator();
     auto copy = menu.addAction(tr("Copy"), [ref] { QApplication::clipboard()->setText(ref.name()); });
     copy->setObjectName("branch.copy");
-    menu.exec(event->globalPos());
+    presentContextMenu(menu, globalPos, requestedAction);
     return;
   }
 
@@ -714,6 +736,7 @@ void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
       }
     });
 
+    remove->setObjectName("reference.delete");
     remove->setEnabled(ref.isTag() || !ref.isHead());
   }
 
@@ -772,7 +795,7 @@ void ReferenceView::contextMenuEvent(QContextMenuEvent *event) {
   rebase->setEnabled(!isStash);
   squash->setEnabled(!isStash);
 
-  menu.exec(event->globalPos());
+  presentContextMenu(menu, globalPos, requestedAction);
 }
 
 #include "ReferenceView.moc"

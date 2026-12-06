@@ -6,7 +6,7 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QProcessEnvironment>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 #include <QScopeGuard>
 #include <QTemporaryFile>
 #include "git2/filter.h"
@@ -338,6 +338,32 @@ git::IndexEditorResult git::IndexEditorState::saveIndex(const IndexEditorSnapsho
   return saveIndexEntry(s, bytes, true, false);
 }
 
+git::IndexEditorResult git::IndexEditorState::saveSelection(const IndexEditorSnapshot &s,
+    const QByteArray &reviewedSelection, const QByteArray &selected, bool stage) {
+  IndexEditorResult result{s, {}};
+  blockPatch(s, stage ? StageBlock : UnstageBlock, &result.error);
+  if (!result.ok()) return result;
+  QByteArray bytes = selected;
+  if (reviewedSelection != s.index) {
+    // A HEAD/Working display cannot represent staged-only changes that Working
+    // has undone. Apply only the user's selection delta to the reviewed Index.
+    // Refuse overlaps instead of replacing those hidden staged bytes.
+    QTemporaryFile ours, base, theirs;
+    if (!ours.open() || !base.open() || !theirs.open() ||
+        ours.write(s.index) != s.index.size() || base.write(reviewedSelection) != reviewedSelection.size() ||
+        theirs.write(selected) != selected.size() || !ours.flush() || !base.flush() || !theirs.flush()) {
+      result.error = QObject::tr("Unable to prepare the selected changes."); return result;
+    }
+    result.error = run(s.workdir, {"merge-file", "-p", ours.fileName(), base.fileName(), theirs.fileName()}, bytes);
+    if (!result.ok()) {
+      result.error = QObject::tr("The selected changes overlap staging that is not represented in this comparison. Refresh or use Index Editor to review both versions.");
+      return result;
+    }
+  }
+  const bool sourceExists = stage ? s.workingExists : s.headExists;
+  return saveIndexEntry(s, bytes, sourceExists || !bytes.isEmpty(), stage);
+}
+
 git::IndexEditorResult git::IndexEditorState::removeIndex(const IndexEditorSnapshot &s) {
   return saveIndexEntry(s, {}, false, false);
 }
@@ -380,6 +406,8 @@ git::IndexEditorResult git::IndexEditorState::saveIndexEntry(const IndexEditorSn
     error = run(s.workdir, {"read-tree", "--empty"}, out, {}, temporaryPath);
     if (!error.isEmpty()) return result;
   }
+  error = run(s.workdir, {"update-index", "--no-split-index"}, out, {}, temporaryPath);
+  if (!error.isEmpty()) return result;
   if (entryExists) {
     error = run(s.workdir, {"hash-object", "-w", "--stdin"}, out, bytes);
     if (!error.isEmpty()) return result;
@@ -400,7 +428,7 @@ git::IndexEditorResult git::IndexEditorState::saveIndexEntry(const IndexEditorSn
   if (!changed.open(QIODevice::ReadOnly)) { error = changed.errorString(); return result; }
   const auto index = changed.readAll();
   if (changed.error() != QFileDevice::NoError) { error = changed.errorString(); return result; }
-  QSaveFile save(s.indexPath);
+  AtomicSaveFile save(s.indexPath);
   save.setDirectWriteFallback(false);
   if (!save.open(QIODevice::WriteOnly) || save.write(index) != index.size()) {
     error = save.errorString();
@@ -482,7 +510,7 @@ git::IndexEditorResult git::IndexEditorState::saveWorking(const IndexEditorSnaps
     error = QObject::tr("The working file changed outside Index Editor. Reload before saving; your draft is still open.");
     return result;
   }
-  QSaveFile save(QDir(s.workdir).filePath(s.path));
+  AtomicSaveFile save(QDir(s.workdir).filePath(s.path));
   save.setDirectWriteFallback(false);
   if (!save.open(QIODevice::WriteOnly) || save.write(bytes) != bytes.size()) {
     error = save.errorString();

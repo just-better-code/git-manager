@@ -136,6 +136,7 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   mRemote->addItem(tr("Default remote"), QString());
   for (const auto &name : mFlow.remotes()) mRemote->addItem(name, name);
   mInitialize = new QPushButton(tr("Initialize workflow"), init);
+  mInitialize->setObjectName("InitializeGitFlow");
   mInitialize->setIcon(Icons::flow("configure"));
   form->addRow(tr("Model"), mPreset);
   form->addRow(tr("Production branch"), mMain);
@@ -149,6 +150,7 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   mPages->addTab(init, tr("Configuration"));
   connect(mPreset, &QComboBox::currentIndexChanged, this, &GitFlowDialog::updateConfiguration);
   connect(mInitialize, &QPushButton::clicked, this, [this] {
+    if (mView->routeNativeReplayOwner(tr("Configure Git Flow"))) return;
     if (mMain->text().trimmed().isEmpty() ||
         (mPreset->currentData() == "classic" &&
          (mDevelop->text().trimmed().isEmpty() || mMain->text() == mDevelop->text()))) {
@@ -730,6 +732,12 @@ void GitFlowDialog::execute() {
 }
 
 void GitFlowDialog::launch(const QStringList &args) {
+  if (mView->nativeReplayActive() || mView->historicalChangesActive()) {
+    hide();
+    mView->routeNativeReplayOwner(tr("Git Flow"));
+    return;
+  }
+  if (mView->routeNativeReplayOwner(tr("Git Flow"))) return;
   mControls->setEnabled(false);
   mRun->setEnabled(false); mInitialize->setEnabled(false);
   mContinue->setEnabled(false);

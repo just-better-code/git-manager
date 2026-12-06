@@ -13,6 +13,7 @@
 #include "git/Id.h"
 #include "git/Index.h"
 #include "git/Commit.h"
+#include "git/Diff.h"
 #include <QMenu>
 
 class ExternalTool;
@@ -24,7 +25,7 @@ class FileContextMenu : public QMenu {
 public:
   FileContextMenu(RepoView *view, const QStringList &files,
                   const git::Index &index = git::Index(),
-                  QWidget *parent = nullptr);
+                  QWidget *parent = nullptr, bool workingTreeContext = false);
 
 private slots:
   void ignoreFile();
@@ -40,6 +41,8 @@ private:
 
   RepoView *mView;
   QStringList mFiles;
+  git::Diff mContextDiff;
+  bool mWorkingContext = false;
   void addIndexFlagsActions(const QStringList &files);
 
   friend class TestTreeView;

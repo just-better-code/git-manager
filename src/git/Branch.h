@@ -25,7 +25,7 @@ public:
 
   // Valid for local branches.
   Branch upstream() const;
-  void setUpstream(const Branch &upstream);
+  bool setUpstream(const Branch &upstream);
 
   struct TrackingCandidate {
     QString localRef, localOid, remoteName, remoteRef, remoteOid;

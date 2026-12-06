@@ -1012,6 +1012,8 @@ ToolBar::ToolBar(MainWindow *parent) : QToolBar(parent) {
       {"pull", "arrow-down-to-line"}, {"push", "cloud-upload"},
       {"sync", "refresh-cw"}, {"fetchMore", "cloud-download"}, {"setDepth", "cloud-download"},
       {"recoverStaging", "archive-restore"},
+      {"conflictSolver", "git-pull-request-arrow"}, {"blame", "user"},
+      {"ignore", "file-x"}, {"cherryPick", "git-commit-horizontal"}, {"revert", "refresh-cw"},
       {"commit", "git-commit-horizontal"}, {"amend", "command-amend"},
       {"stage", "command-stage"}, {"stageAll", "command-stage"},
       {"indexEditor", "git-compare-arrows"},
@@ -1205,6 +1207,7 @@ void ToolBar::updateButtons(int ahead, int behind) {
 
 void ToolBar::updateRepository() {
   RepoView *view = currentView();
+  MenuBar::instance(this)->updateFileCommands();
   mFlowAction->setEnabled(view && !view->repo().isBare() &&
                           view->repo().workdir().path() == mFlowContext.workdir);
   mStageAction->setEnabled(view && view->isStageEnabled());
@@ -1459,7 +1462,7 @@ void ToolBar::updateHistory() {
 
 void ToolBar::updateStash() {
   RepoView *view = currentView();
-  mStashButton->setEnabled(view && view->isWorkingDirectoryDirty());
+  mStashButton->setEnabled(view && view->canStashChanges());
   mStashPopButton->setEnabled(view && view->repo().stashRef().isValid());
 }
 

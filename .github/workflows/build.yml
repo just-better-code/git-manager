@@ -16,8 +16,8 @@ concurrency:
 
 jobs:
   ubuntu:
-    name: Ubuntu 26.04 — build, test and package
-    runs-on: ubuntu-26.04
+    name: Ubuntu 24.04 — build, test and compatible package
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
       verified-package-artifact: ${{ steps.package-artifact.outputs.artifact-id }}
@@ -40,7 +40,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            build-essential cmake ninja-build pkg-config git python3 \
+            build-essential cmake ninja-build pkg-config git python3 dbus-daemon dbus-bin \
             qt6-base-dev qt6-5compat-dev qt6-svg-dev qt6-tools-dev qt6-tools-dev-tools \
             libssl-dev libssh2-1-dev zlib1g-dev desktop-file-utils dpkg-dev
 
@@ -70,14 +70,18 @@ jobs:
             test_FilePresentation test_CommitWorkflow test_CommitGraphPicker test_MergeTarget test_RepositoryGroups \
             test_CommitPublication test_BranchTracking test_InteractiveRebase test_NativeHistoryRoutes \
             test_SubtreeWorkflow test_SplitCheckpointGc test_SideBySideDiff test_RenameTracking test_commitMessageTemplate \
-            test_PullRebase test_PushWorkflow test_RemoteActions
+            test_PullRebase test_PushWorkflow test_RemoteActions \
+            test_ConflictBlocks test_SelectiveStash test_HistoryActions test_SingleInstance \
+            test_IndexStagingFailures test_IndexEditorState test_CommitAuthorCommitter \
+            test_HotkeyPersistence test_Worktrees test_ReflogRecovery test_NativeReplay test_NativeReplayOwnership test_RewordCommit \
+            test_HistoricalChanges test_HistoricalChangesOwnership test_AtomicSaveFile
 
       - name: Verify Git Flow, file operations and controls
         run: |
           ctest --test-dir build/release --parallel "$BUILD_JOBS" \
             --output-on-failure --no-tests=error --timeout 300 \
             --output-junit "$GITHUB_WORKSPACE/build/ci-results.xml" \
-            -R '^(GitFlow|GitFlowSequentialRecovery|FlowToolbar|FlowFinishOptions|GitFlowRemoteStart|DiscardSelection|SettingsDialog|DiffChecks|ToolbarMenus|CommandIcons|OperationErrors|LogErrorDialogs|BranchNaming|ClipboardActions|ConflictSolver|FilePresentation|CommitWorkflow|CommitGraphPicker|MergeTarget|RepositoryGroups|CommitPublication|BranchTracking|InteractiveRebase|NativeHistoryRoutes|SubtreeWorkflow|SplitCheckpointGc|RenameTracking|commitMessageTemplate|PullRebase|PushWorkflow|RemoteActions)$'
+            -R '^(GitFlow|GitFlowSequentialRecovery|FlowToolbar|FlowFinishOptions|GitFlowRemoteStart|DiscardSelection|SettingsDialog|DiffChecks|ToolbarMenus|CommandIcons|OperationErrors|LogErrorDialogs|BranchNaming|ClipboardActions|ConflictSolver|ConflictBlocks|SelectiveStash|HistoryActions|SingleInstance|FilePresentation|CommitWorkflow|CommitGraphPicker|MergeTarget|RepositoryGroups|CommitPublication|BranchTracking|InteractiveRebase|NativeHistoryRoutes|SubtreeWorkflow|SplitCheckpointGc|RenameTracking|commitMessageTemplate|PullRebase|PushWorkflow|RemoteActions|IndexStagingFailures|IndexEditorState|CommitAuthorCommitter|HotkeyPersistence|Worktrees|ReflogRecovery|NativeReplay|NativeReplayOwnership|RewordCommit|HistoricalChanges|HistoricalChangesOwnership|AtomicSaveFile)$'
 
       - name: Verify Main and History workspaces
         run: |
@@ -88,6 +92,8 @@ jobs:
             flowRecoveryUsesJournalWhileDetached flowSupportStartsFromSelectedTag \
             flowDialogSelectsCurrentTopicBranch commitDialogUsesNativeStagedContentAndRetainsDraft \
             largeComparisonPreservesRendererAndCancelsStaleResults forcedTrackedComparisonKeepsIndexAndWorkingSides \
+            historicalImagesNeverLoadReintroducedWorkingBytes unifiedSearchAndChangeNavigationUseVisibleEditors \
+            loadingSelectionKeepsOnlyLatestPaneCommitScope \
             doubleClickDiffWindowEditsWorkingSafely \
             doubleClickDiffWindowConnectionsMatchMainDiff \
             backgroundRefreshRetainsDiffViewport \
@@ -105,6 +111,8 @@ jobs:
           bash scripts/dev.sh package
           package="build/packages/git-manager_$(cat build/release/DebianVersion.txt)_$(dpkg --print-architecture).deb"
           bash scripts/dev.sh verify-package "$package"
+          docker build --target runtime -t git-manager-runtime:ubuntu24.04 pack/ubuntu
+          bash scripts/package-compatible.sh verify "$package"
           package_name=${package##*/}
           (cd build/packages && sha256sum "$package_name" > "$package_name.sha256")
           cp build/release/Version.txt build/packages/Version.txt
@@ -113,7 +121,7 @@ jobs:
         id: package-artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: git-manager-ubuntu-26.04-amd64-${{ github.sha }}
+          name: git-manager-ubuntu-24.04-amd64-${{ github.sha }}
           path: build/packages/
           if-no-files-found: error
           retention-days: 30

@@ -8,6 +8,7 @@
 //
 
 #include "MainWindow.h"
+#include "OperationErrorDialog.h"
 #include "AdvancedSearchWidget.h"
 #include "IndexCompleter.h"
 #include "MenuBar.h"
@@ -49,6 +50,7 @@
 #include <QTimer>
 #include <QTextDocumentFragment>
 #include <QThread>
+#include <QRegularExpression>
 #include <functional>
 #include "util/Debug.h"
 
@@ -65,6 +67,29 @@ const QString kSidebarKey = "sidebar";
 const QString kGeometryKey = "geometry";
 const QString kWindowsGroup = "windows";
 const QString kLastGeometryKey = "lastGeometry";
+
+QString errorNextStep(const QString &reason) {
+  const auto matches = [&reason](const QString &pattern) {
+    return QRegularExpression(pattern, QRegularExpression::CaseInsensitiveOption |
+        QRegularExpression::MultilineOption).match(reason).hasMatch();
+  };
+  // Match diagnostics, rather than words that can occur in a path/ref name.
+  if (matches(R"((?:^|\n)(?:fatal: |error: )?(?:authentication failed(?: for |$)|.*permission denied \(publickey\)\.?$|authentication required\.?$))"))
+    return MainWindow::tr("Check the remote URL and your credentials or SSH key, then retry the operation.");
+  if (matches(R"((?:\[rejected\].*(?:non-fast-forward|fetch first)|(?:^|\n)(?:error: )?(?:cannot push .*not .*fast.?forward|.*non-fast-forward update rejected)))"))
+    return MainWindow::tr("Fetch, review the remote branch, then merge or rebase its changes before pushing again.");
+  if (matches(R"((?:unable to create|failed to create|could not create|failed to lock|cannot lock)[^\n]*\.lock[^\n]*(?:file exists|already exists))"))
+    return MainWindow::tr("Wait for other Git operations, then retry. Remove the named lock only after checking that no Git process is using the repository.");
+  if (matches(R"((?:^|\n)(?:error: |fatal: )?(?:you have unmerged files\.?$|unresolved conflicts(?: exist)?(?: in |\.?$)|.*index contains unmerged entries\.?$|conflict \([^)]+\):))"))
+    return MainWindow::tr("Resolve the files in Conflict Solver, then continue the pending operation, or abort it to return to its starting state.");
+  return {};
+}
+
+QString errorExplanation(const QString &reason) {
+  const auto next = errorNextStep(reason);
+  const auto summary = MainWindow::summarizeOperationError(reason);
+  return next.isEmpty() ? summary : summary + "\n\n" + MainWindow::tr("Next step: %1").arg(next);
+}
 
 QString outputWindowKey(RepoView *repo) {
   return "outputWindows/" + QString::fromLatin1(QCryptographicHash::hash(
@@ -522,6 +547,31 @@ void MainWindow::observeOperationLog(LogEntry *root, const git::Repository &repo
   });
 }
 
+QString MainWindow::summarizeOperationError(const QString &reason) {
+  const auto safe = LogEntry::sanitizedText(reason);
+  static const QRegularExpression diagnostic(
+      R"((?:^|\b)(?:fatal:|error:|failed\b|cannot\b|unable\b|refused\b|rejected\b|conflict\b|permission denied\b|not possible\b))",
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression dump(
+      R"(^(?:[0-9a-f]{40,64}(?:\s|$)|refs/|[ :]*[0-7]{6}\s))",
+      QRegularExpression::CaseInsensitiveOption);
+  QString selected;
+  for (const auto &line : safe.split('\n')) {
+    const auto candidate = line.simplified();
+    if (candidate.isEmpty() || dump.match(candidate).hasMatch()) continue;
+    if (selected.isEmpty()) selected = candidate;
+    if (diagnostic.match(candidate).hasMatch()) { selected = candidate; break; }
+  }
+  if (selected.isEmpty()) selected = tr("The operation failed. Open Details for the full diagnostic.");
+  constexpr int limit = 320;
+  if (selected.size() > limit) {
+    int end = selected.lastIndexOf(' ', limit - 1);
+    if (end < limit / 2) end = limit - 1;
+    selected = selected.left(end) + QChar(0x2026);
+  }
+  return selected;
+}
+
 void MainWindow::showOperationError(QWidget *presenter, const QString &operation,
                                     const QString &reason, const QString &repository) {
   if (!presenter) return;
@@ -557,7 +607,7 @@ void MainWindow::observeOperationLog(LogEntry *root, const QString &repository,
     QString operation;
     for (auto entry = error->parentEntry(); entry; entry = entry->parentEntry())
       if (!entry->title().isEmpty()) { operation = entry->title(); break; }
-    const QString reason = plain(error);
+    const QString reason = LogEntry::sanitizedText(plain(error));
     QStringList initialLines;
     collect(collect, error, initialLines);
     const QPointer<LogEntry> guardedError(error);
@@ -577,7 +627,7 @@ void MainWindow::observeOperationLog(LogEntry *root, const QString &repository,
       }
       const QString context = tr("Repository: %1\nOperation: %2")
           .arg(repository, operation.isEmpty() ? tr("Git operation") : operation);
-      const QString details = context + "\n\n" + lines.join('\n');
+      const QString details = LogEntry::sanitizedText(context + "\n\n" + lines.join('\n'));
       QMessageBox *dialog = nullptr;
       for (auto candidate : presenter->findChildren<QMessageBox *>("GitOperationErrorDialog"))
         if (candidate->property("commonOperationError").toBool() && candidate->isVisible()) {
@@ -597,7 +647,7 @@ void MainWindow::observeOperationLog(LogEntry *root, const QString &repository,
         dialog->setProperty("operationErrors", errors);
         dialog->setProperty("operationErrorCounts", counts);
         dialog->setDetailedText(combined.join("\n\n"));
-        dialog->setInformativeText(reason + "\n\n" + tr("%n error(s) occurred. Full reasons and repository details are available below.",
+        dialog->setInformativeText(errorExplanation(reason) + "\n\n" + tr("%n error(s) occurred. Full reasons and repository details are available below.",
             nullptr, [&counts] { int count = 0; for (const auto &value : counts) count += value.toInt(); return count; }()));
         return;
       }
@@ -607,8 +657,8 @@ void MainWindow::observeOperationLog(LogEntry *root, const QString &repository,
       if (auto modal = QApplication::activeModalWidget())
         for (auto ancestor = static_cast<QObject *>(modal); ancestor; ancestor = ancestor->parent())
           if (ancestor == presenter) { dialogParent = modal; break; }
-      dialog = new QMessageBox(QMessageBox::Warning, tr("Git operation failed"),
-          operation.isEmpty() ? tr("A Git operation failed.") : tr("%1 failed.").arg(operation),
+      dialog = new OperationErrorDialog(QMessageBox::Warning, tr("Git operation failed"),
+          operation.isEmpty() ? tr("A Git operation failed.") : tr("%1 failed.").arg(LogEntry::sanitizedText(operation)),
           QMessageBox::Close, dialogParent);
       dialog->setProperty("commonOperationError", true);
       dialog->setObjectName("GitOperationErrorDialog");
@@ -616,16 +666,29 @@ void MainWindow::observeOperationLog(LogEntry *root, const QString &repository,
       dialog->setWindowModality(Qt::WindowModal);
       dialog->setEscapeButton(QMessageBox::Close);
       dialog->setTextFormat(Qt::PlainText);
-      dialog->setInformativeText(reason);
+      dialog->setInformativeText(errorExplanation(reason));
       dialog->setDetailedText(details);
       dialog->setProperty("operationErrors", QStringList{details});
       dialog->setProperty("operationErrorCounts", QVariantList{1});
-      auto copy = dialog->addButton(tr("Copy Error"), QMessageBox::ActionRole);
+      auto copy = OperationErrorDialog::addCopyButton(dialog, tr("Copy Error"));
       copy->setObjectName("CopyOperationError");
       QObject::connect(copy, &QPushButton::clicked, dialog, [dialog] {
         QApplication::clipboard()->setText(dialog->text() + "\n\n" +
             dialog->informativeText() + "\n\n" + dialog->detailedText());
       });
+      if (reason.contains("undo-index-backup-hook-")) {
+        QPointer<RepoView> owner = qobject_cast<RepoView *>(presenter);
+        if (!owner) owner = RepoView::parentView(presenter);
+        if (owner && QFileInfo(owner->repo().workdir().path()).canonicalFilePath() ==
+                         QFileInfo(repository).canonicalFilePath()) {
+          auto recover = dialog->addButton(tr("Review Saved Hook Changes…"), QMessageBox::ActionRole);
+          recover->setObjectName("RecoverHookStaging");
+          QObject::connect(recover, &QPushButton::clicked, dialog, [dialog, owner] {
+            dialog->accept();
+            if (owner) owner->promptToRecoverStaging();
+          });
+        }
+      }
       if (showOutput) {
         auto output = dialog->addButton(tr("Show Output"), QMessageBox::ActionRole);
         output->setObjectName("ShowOperationErrorOutput");
@@ -971,6 +1034,12 @@ void MainWindow::showEvent(QShowEvent *event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+  for (int i = 0; i < count(); ++i) {
+    if (view(i)->isRepositoryOperationRunning()) {
+      event->ignore();
+      return;
+    }
+  }
   setPanelMaximized(false);
   if (auto repo = currentView()) saveNavigationState(repo->workspaceLayout());
   // FIXME: Attempt to close windows before writing settings?

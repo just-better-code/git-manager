@@ -2,6 +2,7 @@
 #include "Test.h"
 #include "git/SelectiveStash.h"
 #include "git/Config.h"
+#include "git/Index.h"
 #include "log/LogEntry.h"
 #include "ui/MainWindow.h"
 #include "ui/MenuBar.h"
@@ -14,7 +15,13 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QProcess>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QTimer>
 #include <QSignalSpy>
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 class TestSelectiveStash : public QObject {
   Q_OBJECT
@@ -38,6 +45,20 @@ class TestSelectiveStash : public QObject {
     if (!file.open(QIODevice::ReadOnly)) qFatal("Fixture read failed");
     return file.readAll();
   }
+#ifdef Q_OS_UNIX
+  static void link(const QString &path, const QByteArray &target) {
+    const auto native = QFile::encodeName(path);
+    ::unlink(native.constData());
+    if (::symlink(target.constData(), native.constData())) qFatal("Fixture symlink failed");
+  }
+  static QByteArray linkTarget(const QString &path) {
+    QByteArray bytes(8192, Qt::Uninitialized);
+    const auto size = ::readlink(QFile::encodeName(path).constData(), bytes.data(), size_t(bytes.size()));
+    if (size < 0 || size == bytes.size()) qFatal("Fixture readlink failed");
+    bytes.resize(size);
+    return bytes;
+  }
+#endif
   struct Fixture {
     Test::ScratchRepository repo;
     QString root;
@@ -72,6 +93,387 @@ class TestSelectiveStash : public QObject {
     return false;
   }
 private slots:
+  void standaloneApplyRunsSlowSmudgeOutsideGuiAndGuardsClose() {
+    Fixture f;
+    write(f.file(".gitattributes"), "other.txt filter=slow\n"); git(f.root, {"add", ".gitattributes"}); git(f.root, {"commit", "-m", "Slow smudge fixture"});
+    write(f.file("other.txt"), "slow saved working bytes\n"); git(f.root, {"stash", "push", "-m", "Slow Apply", "--", "other.txt"});
+    git(f.root, {"config", "filter.slow.smudge", "sleep 1; cat"});
+    const auto stash = f.repo->stashes().first();
+    QPointer<MainWindow> window = new MainWindow(f.repo); window->show();
+    const auto view = window->currentView(); Test::refresh(view, false);
+    bool responsiveWhileBusy = false; QTimer heartbeat;
+    connect(&heartbeat, &QTimer::timeout, view, [&] { if (view->isRepositoryOperationRunning()) responsiveWhileBusy = true; });
+    heartbeat.start(5);
+    QVERIFY(view->runStashAction(stash, RepoView::ApplyStash));
+    QTRY_VERIFY_WITH_TIMEOUT(responsiveWhileBusy, 10000);
+    QVERIFY(!window->close()); QVERIFY(window->isVisible());
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isRepositoryOperationRunning(), 15000);
+    QCOMPARE(read(f.file("other.txt")), QByteArray("slow saved working bytes\n"));
+    heartbeat.stop(); window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void reviewedIndexRefusalOffersSafeWorkingOnlyRetry() {
+    Fixture f;
+    write(f.file("selected.txt"), "saved staged-only bytes\n"); git(f.root, {"add", "selected.txt"});
+    write(f.file("selected.txt"), "selected.txt base\n"); write(f.file("other.txt"), "saved working change\n");
+    git(f.root, {"stash", "push", "-m", "Partial staging saved"});
+    const auto oid = git(f.root, {"rev-parse", "refs/stash"}).trimmed();
+    write(f.file("selected.txt"), "new committed bytes\n"); git(f.root, {"add", "selected.txt"}); git(f.root, {"commit", "-m", "Different committed index base"});
+    const auto beforeEntries = git(f.root, {"ls-files", "--stage", "-v", "-z"});
+    const auto review = git::SelectiveStash::inspectApply(f.root, oid); QVERIFY2(review.ok(), qPrintable(review.error));
+    const auto result = git::SelectiveStash::applyReviewed(review.applySnapshot);
+    QVERIFY(!result.ok()); QVERIFY(!result.changed); QVERIFY(result.retryWithoutIndex);
+    QCOMPARE(git(f.root, {"ls-files", "--stage", "-v", "-z"}), beforeEntries);
+    QCOMPARE(read(f.file("selected.txt")), QByteArray("new committed bytes\n")); QCOMPARE(read(f.file("other.txt")), QByteArray("other.txt base\n"));
+    const auto applied = git::SelectiveStash::applyReviewed(result.applySnapshot, false, false);
+    QVERIFY2(applied.ok(), qPrintable(applied.error));
+    QCOMPARE(read(f.file("selected.txt")), QByteArray("new committed bytes\n")); QCOMPARE(read(f.file("other.txt")), QByteArray("saved working change\n"));
+    QCOMPARE(git(f.root, {"show", QString::fromLatin1(oid) + "^2:selected.txt"}), QByteArray("saved staged-only bytes\n"));
+    QCOMPARE(f.repo->stashes().first().id().toString().toLatin1(), oid);
+  }
+  void workingOnlyRetryRejectsChangedBytesAndNeverRepeatsOverConflicts_data() {
+    QTest::addColumn<bool>("conflict");
+    QTest::newRow("new working bytes after refusal") << false;
+    QTest::newRow("partial conflicting apply") << true;
+  }
+  void workingOnlyRetryRejectsChangedBytesAndNeverRepeatsOverConflicts() {
+    QFETCH(bool, conflict); Fixture f;
+    write(f.file("selected.txt"), "saved selected\n");
+    if (!conflict) { git(f.root, {"add", "selected.txt"}); write(f.file("selected.txt"), "selected.txt base\n"); }
+    write(f.file("other.txt"), "saved other\n"); git(f.root, {"stash", "push", "-m", "Retained staged and working"});
+    const auto oid = git(f.root, {"rev-parse", "refs/stash"}).trimmed();
+    write(f.file("selected.txt"), "new committed selected\n"); git(f.root, {"add", "selected.txt"}); git(f.root, {"commit", "-m", "Changed branch"});
+    const auto review = git::SelectiveStash::inspectApply(f.root, oid); QVERIFY(review.ok());
+    const auto result = git::SelectiveStash::applyReviewed(review.applySnapshot);
+    QVERIFY(!result.ok()); QCOMPARE(result.retryWithoutIndex, !conflict);
+    if (conflict) { QVERIFY(result.changed); QVERIFY(!git(f.root, {"ls-files", "--unmerged"}).isEmpty()); }
+    else write(f.file("other.txt"), "new user draft after refusal\n");
+    const auto before = read(f.file("other.txt")); const auto entries = git(f.root, {"ls-files", "--stage", "-v", "-z"});
+    const auto refused = git::SelectiveStash::applyReviewed(result.applySnapshot, false, false);
+    QVERIFY(!refused.ok()); QCOMPARE(read(f.file("other.txt")), before); QCOMPARE(git(f.root, {"ls-files", "--stage", "-v", "-z"}), entries);
+    QCOMPARE(f.repo->stashes().first().id().toString().toLatin1(), oid);
+  }
+  void standaloneApplyAndPopOfferActualWorkingOnlyButton_data() {
+    QTest::addColumn<bool>("pop");
+    QTest::newRow("Apply") << false;
+    QTest::newRow("Pop retains staged-only stash on explicit fallback") << true;
+  }
+  void standaloneApplyAndPopOfferActualWorkingOnlyButton() {
+    QFETCH(bool, pop); Fixture f;
+    write(f.file("selected.txt"), "saved staged-only bytes\n"); git(f.root, {"add", "selected.txt"});
+    write(f.file("selected.txt"), "selected.txt base\n"); write(f.file("other.txt"), "saved working change\n");
+    git(f.root, {"stash", "push", "-m", "UI saved staging"});
+    const auto oid = git(f.root, {"rev-parse", "refs/stash"}).trimmed();
+    write(f.file("selected.txt"), "new committed bytes\n"); git(f.root, {"add", "selected.txt"}); git(f.root, {"commit", "-m", "New committed base"});
+    QPointer<MainWindow> window = new MainWindow(f.repo); window->show();
+    const auto view = window->currentView(); Test::refresh(view, false);
+    const auto stash = f.repo->stashes().first();
+    bool eventLoopRan = false; QTimer::singleShot(0, view, [&] { eventLoopRan = true; });
+    QVERIFY(view->runStashAction(stash, pop ? RepoView::PopStash : RepoView::ApplyStash));
+    QTRY_VERIFY(eventLoopRan);
+    QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("StashApplyRecoveryDialog"), 15000);
+    auto dialog = view->findChild<QMessageBox *>("StashApplyRecoveryDialog");
+    auto working = dialog->findChild<QPushButton *>("ApplyStashWorkingOnly"); QVERIFY(working);
+    QVERIFY(!dialog->informativeText().contains("git stash")); QVERIFY(!dialog->detailedText().isEmpty());
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QVERIFY(QDir().mkpath(shots)); QTRY_VERIFY(dialog->isVisible());
+      QVERIFY(dialog->grab().save(QDir(shots).filePath(pop ? "stash-pop-recovery.png" : "stash-apply-recovery.png")));
+    }
+    // A new stash changes every stash@{n}; retry must still use the captured OID.
+    write(f.file("removed.txt"), "newest external stash\n"); git(f.root, {"stash", "push", "-m", "External newer stash", "--", "removed.txt"});
+    QTest::mouseClick(working, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(read(f.file("other.txt")), QByteArray("saved working change\n"), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!view->isRepositoryOperationRunning(), 15000);
+    QCOMPARE(read(f.file("selected.txt")), QByteArray("new committed bytes\n"));
+    bool retained = false; for (const auto &entry : f.repo->stashes()) retained |= entry.id().toString().toLatin1() == oid;
+    QVERIFY(retained); QCOMPARE(f.repo->stashes().size(), 2);
+    window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+  void symbolicLinksKeepRawTargetsAndStaging_data() {
+    QTest::addColumn<bool>("all");
+    QTest::addColumn<bool>("split");
+    QTest::newRow("all ordinary") << true << false;
+    QTest::newRow("all split") << true << true;
+    QTest::newRow("selected ordinary") << false << false;
+    QTest::newRow("selected split") << false << true;
+  }
+  void symbolicLinksKeepRawTargetsAndStaging() {
+#ifndef Q_OS_UNIX
+    QSKIP("Native link bytes are tested on Unix.");
+#else
+    QFETCH(bool, all);
+    QFETCH(bool, split);
+    Fixture fixture;
+    QTemporaryDir outside;
+    const auto external = outside.filePath("external.txt");
+    write(external, "external bytes must never be stashed\n");
+    // Text attributes must not turn a symbolic-link target into filtered text.
+    write(fixture.file(".gitattributes"), "*.link text eol=crlf\n");
+    link(fixture.file("tracked.link"), "missing-base-target");
+    link(fixture.file("deleted.link"), "missing-deleted-target");
+    git(fixture.root, {"add", ".gitattributes", "tracked.link", "deleted.link"});
+    git(fixture.root, {"commit", "-m", "Base symlink"});
+    const QByteArray stagedTarget("staged-\xff\nrelative-target");
+    const auto workingTarget = QFile::encodeName(external);
+    const QByteArray untrackedTarget("../dangling-\xfe\ntarget");
+    link(fixture.file("tracked.link"), stagedTarget);
+    write(fixture.file("selected.txt"), "selected staged\n");
+    QFile selected(fixture.file("selected.txt"));
+    QVERIFY(selected.setPermissions(selected.permissions() | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther));
+    git(fixture.root, {"add", "tracked.link", "selected.txt"});
+    link(fixture.file("tracked.link"), workingTarget);
+    link(fixture.file("new.link"), untrackedTarget);
+    QVERIFY(QFile::remove(fixture.file("deleted.link")));
+    write(fixture.file("selected.txt"), "selected working\n");
+    write(fixture.file("other.txt"), "unrelated staged\n");
+    git(fixture.root, {"add", "other.txt"});
+    write(fixture.file("other.txt"), "unrelated working\n");
+    if (split) git(fixture.root, {"update-index", "--split-index"});
+    const auto prepared = all ? git::SelectiveStash::inspectAll(fixture.root) :
+        git::SelectiveStash::inspect(fixture.root, {"tracked.link", "new.link", "deleted.link", "selected.txt"});
+    QVERIFY2(prepared.ok(), qPrintable(prepared.error));
+    const auto saved = git::SelectiveStash::save(prepared.snapshot, "Links and partial staging");
+    QVERIFY2(saved.ok(), qPrintable(saved.error));
+    const auto id = QString::fromLatin1(saved.stashId);
+    QCOMPARE(git(fixture.root, {"show", id + ":tracked.link"}), workingTarget);
+    QCOMPARE(git(fixture.root, {"show", id + "^2:tracked.link"}), stagedTarget);
+    QCOMPARE(git(fixture.root, {"show", id + "^3:new.link"}), untrackedTarget);
+    QVERIFY(git(fixture.root, {"ls-tree", id, "tracked.link"}).startsWith("120000 blob "));
+    QVERIFY(git(fixture.root, {"ls-tree", id + "^2", "tracked.link"}).startsWith("120000 blob "));
+    QVERIFY(git(fixture.root, {"ls-tree", id + "^3", "new.link"}).startsWith("120000 blob "));
+    QVERIFY(git(fixture.root, {"ls-tree", id, "selected.txt"}).startsWith("100755 blob "));
+    QCOMPARE(linkTarget(fixture.file("tracked.link")), QByteArray("missing-base-target"));
+    QCOMPARE(linkTarget(fixture.file("deleted.link")), QByteArray("missing-deleted-target"));
+    QVERIFY(!QFileInfo(fixture.file("new.link")).isSymLink());
+    if (!all) {
+      QCOMPARE(read(fixture.file("other.txt")), QByteArray("unrelated working\n"));
+      QCOMPARE(git(fixture.root, {"show", ":other.txt"}), QByteArray("unrelated staged\n"));
+    }
+    QCOMPARE(read(external), QByteArray("external bytes must never be stashed\n"));
+    QTemporaryDir restored;
+    git(fixture.root, {"worktree", "add", "--detach", restored.path(), "HEAD"});
+    const auto applied = git::SelectiveStash::apply(restored.path(), saved.stashId);
+    QVERIFY2(applied.ok(), qPrintable(applied.error));
+    QCOMPARE(linkTarget(QDir(restored.path()).filePath("tracked.link")), workingTarget);
+    QCOMPARE(linkTarget(QDir(restored.path()).filePath("new.link")), untrackedTarget);
+    QVERIFY(!QFileInfo(QDir(restored.path()).filePath("deleted.link")).isSymLink());
+    QCOMPARE(git(restored.path(), {"show", ":tracked.link"}), stagedTarget);
+    QVERIFY(git(restored.path(), {"ls-files", "--stage", "selected.txt"}).startsWith("100755 "));
+    QCOMPARE(read(QDir(restored.path()).filePath("selected.txt")), QByteArray("selected working\n"));
+    QCOMPARE(read(external), QByteArray("external bytes must never be stashed\n"));
+    QCOMPARE(git(fixture.root, {"rev-parse", "refs/stash"}).trimmed(), saved.stashId);
+#endif
+  }
+  void symbolicLinkSnapshotChecksLinkRatherThanTarget_data() {
+    QTest::addColumn<QString>("change");
+    QTest::newRow("link target changed") << QString("target");
+    QTest::newRow("link replaced with ordinary file") << QString("type");
+    QTest::newRow("referent changed") << QString("referent");
+  }
+  void symbolicLinkSnapshotChecksLinkRatherThanTarget() {
+#ifndef Q_OS_UNIX
+    QSKIP("Native link bytes are tested on Unix.");
+#else
+    QFETCH(QString, change);
+    Fixture fixture;
+    QTemporaryDir outside;
+    const auto external = outside.filePath("external");
+    write(external, "before\n");
+    link(fixture.file("new.link"), QFile::encodeName(external));
+    const auto prepared = git::SelectiveStash::inspectAll(fixture.root);
+    QVERIFY2(prepared.ok(), qPrintable(prepared.error));
+    if (change == "target") link(fixture.file("new.link"), "new-dangling-target");
+    else if (change == "type") {
+      QVERIFY(QFile::remove(fixture.file("new.link")));
+      write(fixture.file("new.link"), QFile::encodeName(external));
+    } else write(external, "changed externally\n");
+    const auto saved = git::SelectiveStash::save(prepared.snapshot, "Reviewed link");
+    if (change != "referent") {
+      QVERIFY(!saved.ok());
+      QVERIFY(!saved.changed);
+      if (change == "target") QCOMPARE(linkTarget(fixture.file("new.link")), QByteArray("new-dangling-target"));
+      else QCOMPARE(read(fixture.file("new.link")), QFile::encodeName(external));
+      QCOMPARE(read(prepared.snapshot.indexPath), prepared.snapshot.indexBytes);
+      QVERIFY(fixture.repo->stashes().isEmpty());
+    } else {
+      QVERIFY2(saved.ok(), qPrintable(saved.error));
+      QCOMPARE(git(fixture.root, {"show", QString::fromLatin1(saved.stashId) + "^3:new.link"}), QFile::encodeName(external));
+      QCOMPARE(read(external), QByteArray("changed externally\n"));
+    }
+#endif
+  }
+  void symbolicLinkTypeChangesRoundtrip_data() {
+    QTest::addColumn<bool>("workingLink");
+    QTest::newRow("ordinary to link") << true;
+    QTest::newRow("link to executable") << false;
+  }
+  void symbolicLinkTypeChangesRoundtrip() {
+#ifndef Q_OS_UNIX
+    QSKIP("Native link bytes are tested on Unix.");
+#else
+    QFETCH(bool, workingLink);
+    Fixture fixture;
+    const auto path = fixture.file("type.txt");
+    if (workingLink) write(path, "base regular\n");
+    else link(path, "base-link-target");
+    git(fixture.root, {"add", "type.txt"});
+    git(fixture.root, {"commit", "-m", "Base type"});
+    if (workingLink) link(path, "working-link-target");
+    else {
+      QVERIFY(QFile::remove(path));
+      write(path, "working executable\n");
+      QFile regular(path);
+      QVERIFY(regular.setPermissions(regular.permissions() | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther));
+    }
+    const auto prepared = git::SelectiveStash::inspectAll(fixture.root);
+    QVERIFY2(prepared.ok(), qPrintable(prepared.error));
+    const auto saved = git::SelectiveStash::save(prepared.snapshot, "Type change");
+    QVERIFY2(saved.ok(), qPrintable(saved.error));
+    const auto applied = git::SelectiveStash::apply(fixture.root, saved.stashId);
+    QVERIFY2(applied.ok(), qPrintable(applied.error));
+    if (workingLink) QCOMPARE(linkTarget(path), QByteArray("working-link-target"));
+    else {
+      QVERIFY(!QFileInfo(path).isSymLink());
+      QVERIFY(QFileInfo(path).isExecutable());
+      QCOMPARE(read(path), QByteArray("working executable\n"));
+    }
+#endif
+  }
+  void allChangesRoundtripWithFreshNativeIndex_data() {
+    QTest::addColumn<bool>("split");
+    QTest::newRow("ordinary") << false;
+    QTest::newRow("split") << true;
+  }
+  void allChangesRoundtripWithFreshNativeIndex() {
+    QFETCH(bool, split);
+    Fixture fixture;
+    // Populate libgit2's cached index before external Git changes it.
+    fixture.repo->index();
+    write(fixture.file("selected.txt"), "staged version\n");
+    git(fixture.root, {"add", "selected.txt"});
+    write(fixture.file("selected.txt"), "working version\r\nwithout newline");
+    write(fixture.file("new[file].txt"), QByteArray("new\0bytes", 9));
+    write(fixture.file(".gitignore"), "ignored.tmp\n");
+    write(fixture.file("ignored.tmp"), "leave ignored\n");
+    if (split) git(fixture.root, {"update-index", "--split-index"});
+    const auto prepared = git::SelectiveStash::inspectAll(fixture.root);
+    QVERIFY2(prepared.ok(), qPrintable(prepared.error));
+    QVERIFY(prepared.snapshot.allChanges);
+    QVERIFY(prepared.snapshot.paths.contains("new[file].txt"));
+    QVERIFY(!prepared.snapshot.paths.contains("ignored.tmp"));
+    const auto saved = git::SelectiveStash::save(prepared.snapshot, "Daily work description");
+    QVERIFY2(saved.ok(), qPrintable(saved.error));
+    QVERIFY(saved.changed);
+    QCOMPARE(read(fixture.file("selected.txt")), QByteArray("selected.txt base\n"));
+    QVERIFY(!QFileInfo::exists(fixture.file("new[file].txt")));
+    QCOMPARE(read(fixture.file("ignored.tmp")), QByteArray("leave ignored\n"));
+    QVERIFY(git(fixture.root, {"status", "--porcelain", "--untracked-files=no"}).isEmpty());
+    const auto restored = git::SelectiveStash::apply(fixture.root, saved.stashId);
+    QVERIFY2(restored.ok(), qPrintable(restored.error));
+    QCOMPARE(git(fixture.root, {"show", ":selected.txt"}), QByteArray("staged version\n"));
+    QCOMPARE(read(fixture.file("selected.txt")), QByteArray("working version\r\nwithout newline"));
+    QCOMPARE(read(fixture.file("new[file].txt")), QByteArray("new\0bytes", 9));
+    QCOMPARE(git(fixture.root, {"rev-parse", "refs/stash"}).trimmed(), saved.stashId);
+  }
+  void allChangesReviewRejectsNewUntrackedAndNoChanges() {
+    Fixture fixture;
+    const auto clean = git::SelectiveStash::inspectAll(fixture.root);
+    QVERIFY(!clean.ok());
+    QVERIFY(clean.error.contains("no changes", Qt::CaseInsensitive));
+    write(fixture.file("selected.txt"), "reviewed\n");
+    const auto prepared = git::SelectiveStash::inspectAll(fixture.root);
+    QVERIFY2(prepared.ok(), qPrintable(prepared.error));
+    write(fixture.file("new-after-review.txt"), "unreviewed\n");
+    const auto saved = git::SelectiveStash::save(prepared.snapshot, "Must refuse");
+    QVERIFY(!saved.ok());
+    QVERIFY(!saved.changed);
+    QVERIFY(fixture.repo->stashes().isEmpty());
+    QCOMPARE(read(fixture.file("selected.txt")), QByteArray("reviewed\n"));
+    QCOMPARE(read(fixture.file("new-after-review.txt")), QByteArray("unreviewed\n"));
+  }
+  void popConflictPreservesExactStash() {
+    Fixture fixture;
+    const auto id = fixture.stash("Saved change", "stash change\n");
+    write(fixture.file("selected.txt"), "upstream change\n");
+    git(fixture.root, {"add", "selected.txt"});
+    git(fixture.root, {"commit", "-m", "Upstream"});
+    const auto result = git::SelectiveStash::apply(fixture.root, id, true);
+    QVERIFY(!result.ok());
+    QVERIFY(result.changed);
+    QCOMPARE(git(fixture.root, {"rev-parse", "refs/stash"}).trimmed(), id);
+    QVERIFY(!git(fixture.root, {"ls-files", "--unmerged"}).isEmpty());
+    QVERIFY(read(fixture.file("selected.txt")).contains("stash change"));
+    const auto retry = git::SelectiveStash::apply(fixture.root, id, true);
+    QVERIFY(!retry.ok());
+    QVERIFY(!retry.changed);
+    QCOMPARE(git(fixture.root, {"rev-parse", "refs/stash"}).trimmed(), id);
+  }
+  void anchoredRecoverySurvivesDropAndKeepsAnchor() {
+    Fixture fixture;
+    const auto id = fixture.stash("Recovery", "saved bytes\n");
+    git(fixture.root, {"update-ref", "refs/git-manager/pull-stash/test", QString::fromLatin1(id)});
+    git(fixture.root, {"stash", "drop"});
+    const auto result = git::SelectiveStash::apply(fixture.root, id);
+    QVERIFY2(result.ok(), qPrintable(result.error));
+    QCOMPARE(read(fixture.file("selected.txt")), QByteArray("saved bytes\n"));
+    QCOMPARE(git(fixture.root, {"rev-parse", "refs/git-manager/pull-stash/test"}).trimmed(), id);
+    QVERIFY(fixture.repo->stashes().isEmpty());
+  }
+  void workingOnlyApplyRequiresExplicitCallerChoice() {
+    Fixture fixture;
+    write(fixture.file("selected.txt"), "saved staged\n");
+    git(fixture.root, {"add", "selected.txt"});
+    write(fixture.file("selected.txt"), "saved working\n");
+    const auto prepared = git::SelectiveStash::inspectAll(fixture.root);
+    QVERIFY2(prepared.ok(), qPrintable(prepared.error));
+    const auto saved = git::SelectiveStash::save(prepared.snapshot, "Index and working");
+    QVERIFY2(saved.ok(), qPrintable(saved.error));
+    write(fixture.file("selected.txt"), "upstream version\n");
+    git(fixture.root, {"add", "selected.txt"});
+    git(fixture.root, {"commit", "-m", "Upstream"});
+    const auto index = read(prepared.snapshot.indexPath);
+    const auto refused = git::SelectiveStash::apply(fixture.root, saved.stashId);
+    QVERIFY(!refused.ok());
+    QCOMPARE(read(prepared.snapshot.indexPath), index);
+    QCOMPARE(read(fixture.file("selected.txt")), QByteArray("upstream version\n"));
+    QVERIFY(git(fixture.root, {"status", "--porcelain"}).isEmpty());
+    const auto explicitWorkingOnly = git::SelectiveStash::apply(fixture.root, saved.stashId, false, false);
+    QVERIFY(!explicitWorkingOnly.ok());
+    QVERIFY(explicitWorkingOnly.changed);
+    QVERIFY(!git(fixture.root, {"ls-files", "--unmerged"}).isEmpty());
+    QCOMPARE(git(fixture.root, {"show", QString::fromLatin1(saved.stashId) + "^2:selected.txt"}), QByteArray("saved staged\n"));
+    QCOMPARE(git(fixture.root, {"rev-parse", "refs/stash"}).trimmed(), saved.stashId);
+  }
+  void normalStashAlwaysOffersDescriptionAndCancelPreservesBytes() {
+    Fixture fixture;
+    write(fixture.file("selected.txt"), "working\n");
+    write(fixture.file("untracked.txt"), "untracked\n");
+    QPointer<MainWindow> window = new MainWindow(fixture.repo);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto view = window->currentView();
+    view->promptToStash();
+    auto dialog = view->findChild<QDialog *>("StashDialog");
+    QVERIFY(dialog);
+    auto message = dialog->findChild<QLineEdit *>("StashMessage");
+    QVERIFY(message);
+    message->setText("My daily work");
+    dialog->reject();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(fixture.repo->stashes().isEmpty());
+    QCOMPARE(read(fixture.file("selected.txt")), QByteArray("working\n"));
+    QCOMPARE(read(fixture.file("untracked.txt")), QByteArray("untracked\n"));
+    view->promptToStash();
+    dialog = view->findChild<QDialog *>("StashDialog");
+    QVERIFY(dialog);
+    dialog->findChild<QLineEdit *>("StashMessage")->setText("My daily work");
+    dialog->accept();
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.repo->stashes().isEmpty(), 10000);
+    QTRY_COMPARE(read(fixture.file("selected.txt")), QByteArray("selected.txt base\n"));
+    QVERIFY(fixture.repo->stashes().first().summary().contains("My daily work"));
+    window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
   void selectedFilesPreserveOtherStagingAndWorking_data() {
     QTest::addColumn<bool>("split");
     QTest::newRow("ordinary index") << false;

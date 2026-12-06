@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "ResetDialog.h"
 #include "ui/MainWindow.h"
+#include "ui/RepoView.h"
 #include "git/Reference.h"
 #include "ui/CommitGraphPicker.h"
 #include <QCloseEvent>
@@ -141,6 +142,9 @@ void ResetDialog::choose() {
   }));
 }
 void ResetDialog::apply(const git::ResetSnapshot &snapshot) {
+  if (auto view = RepoView::parentView(this); view && view->nativeReplayActive()) {
+    setBusy(false); hide(); view->routeNativeReplayOwner(tr("Reset")); return;
+  }
   mStatus->setText(tr("Resetting…"));
   auto worker = new QFutureWatcher<git::ResetResult>(this);
   connect(worker, &QFutureWatcher<git::ResetResult>::finished, this, [this, worker] {

@@ -11,6 +11,7 @@
 #include "BlameMargin.h"
 #include "FindWidget.h"
 #include "MenuBar.h"
+#include "MainWindow.h"
 #include "RepoView.h"
 #include "conf/Constants.h"
 #include "editor/TextEditor.h"
@@ -22,7 +23,7 @@
 #include <QCloseEvent>
 #include <QFile>
 #include <QFileDialog>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 #include <QShortcut>
 #include <QSplitter>
 #include <QTextStream>
@@ -202,15 +203,27 @@ void BlameEditor::save() {
     mEditor->startStyling(0, 0);
   }
 
-  QSaveFile file(path);
-  if (!file.open(QFile::WriteOnly))
+  AtomicSaveFile file(path);
+  const auto report = [this, &path](const QString &reason) {
+    MainWindow::showOperationError(this, tr("Save File"),
+        tr("Unable to save '%1': %2").arg(path, reason),
+        mRepo.isValid() ? mRepo.workdir().path() : QString());
+  };
+  if (!file.open(QFile::WriteOnly)) {
+    report(file.errorString());
     return;
+  }
 
   QTextStream out(&file);
   if (mRepo.isValid())
     out.setEncoding(mRepo.encoding());
   out << mEditor->getText(mEditor->textLength());
-  file.commit();
+  out.flush();
+  if (out.status() != QTextStream::Ok) {
+    const auto reason = file.error() == QFileDevice::NoError ? tr("Writing the complete file failed.") : file.errorString();
+    file.cancelWriting(); report(reason); return;
+  }
+  if (!file.commit()) { report(file.errorString()); return; }
 
   mEditor->setSavePoint();
 

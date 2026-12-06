@@ -14,6 +14,7 @@
 #include "DiffTreeModel.h"
 #include "FileContextMenu.h"
 #include "MainWindow.h"
+#include "MenuBar.h"
 #include "git/WorkingTreeFiles.h"
 #include <QFutureWatcher>
 #include <QtConcurrent>
@@ -38,6 +39,8 @@
 #include <QLineEdit>
 #include <QToolButton>
 #include <QHeaderView>
+#include <QScrollBar>
+#include <QToolTip>
 #include "Icons.h"
 #include <QActionGroup>
 #include <QToolBar>
@@ -48,8 +51,13 @@
 #include <QPainter>
 #include <QPointer>
 #include <QPlainTextEdit>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QKeyEvent>
+#include <QFrame>
 #include <QFontDatabase>
 #include <QDateTime>
+#include <functional>
 #include <git2/blob.h>
 #include <git2/oid.h>
 #include <git2/repository.h>
@@ -247,14 +255,14 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
   mDiffSearch->setObjectName("DiffSearch");
   mDiffSearch->setPlaceholderText(tr("Find in diff"));
   mDiffSearch->setClearButtonEnabled(true);
-  mFindMenu = new QMenu(this);
-  auto searchWidget = new QWidgetAction(mFindMenu);
-  searchWidget->setDefaultWidget(mDiffSearch);
-  mFindMenu->addAction(searchWidget);
+  connect(mDiffSearch, &QLineEdit::textChanged, this, [this](const QString &text) {
+    FindWidget::setText(text);
+    if (auto menu = MenuBar::instance(this)) menu->updateFind();
+  });
   auto search = tools->addAction(Icons::get("search"), QString());
   search->setToolTip(tr("Find in diff"));
   connect(search, &QAction::triggered, this, &DoubleTreeWidget::find);
-  connect(mDiffSearch, &QLineEdit::returnPressed, this, [this] { mFindMenu->hide(); findNext(); });
+  mDiffSearch->installEventFilter(this);
 
   auto contextMenu = new QMenu(this);
   auto appearance = tools->addAction(Icons::get("settings"), QString());
@@ -360,6 +368,17 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
   mFilePanel = fileView;
   fileView->setObjectName("ChangesPanel");
   fileView->setLayout(fileViewLayout);
+  // ChangesPanel is reparented into the visible workspace. The content host
+  // itself can be hidden, so it must not own the popup's focus ancestry.
+  mFindPopup = new QFrame(fileView, Qt::Popup);
+  mFindPopup->setObjectName("DiffSearchPopup");
+  mFindPopup->setFrameShape(QFrame::StyledPanel);
+  mFindPopup->setMinimumWidth(260);
+  auto searchLayout = new QHBoxLayout(mFindPopup);
+  searchLayout->setContentsMargins(6, 6, 6, 6);
+  searchLayout->addWidget(mDiffSearch);
+  mFindPopup->setFocusProxy(mDiffSearch);
+  mFindPopup->installEventFilter(this);
 
   auto *repoView = qobject_cast<RepoView *>(parent->parent());
 
@@ -434,11 +453,16 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
   static_cast<TreeProxy *>(unstagedFiles->model())->setFilterRole(Qt::EditRole);
   if (unstagedFiles->model()->columnCount() == 3) unstagedFiles->header()->moveSection(2, 1);
   connect(fileFilter, &QLineEdit::textChanged, this, [this](const QString &text) {
+    const bool nameFilterChanged = text.isEmpty() !=
+        static_cast<TreeProxy *>(unstagedFiles->model())->filterRegularExpression().pattern().isEmpty();
     for (auto tree : {stagedFiles, unstagedFiles}) {
       auto proxy = static_cast<TreeProxy *>(tree->model());
       proxy->setFilterFixedString(text);
       if (!text.isEmpty()) tree->expandAll();
     }
+    // Scan the supplemental inventory only when entering/leaving name search,
+    // not on every keystroke. In-flight results use the latest proxy pattern.
+    if (nameFilterChanged) refreshFileFilters();
   });
 
   hBoxLayout = new QHBoxLayout();
@@ -529,6 +553,9 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
         connect(dialog, &ConflictSolverDialog::resolved, this, [this] {
           if (auto view = RepoView::parentView(this)) view->refresh();
         });
+        connect(dialog, &ConflictSolverDialog::workingSaved, this, [this] {
+          if (auto view = RepoView::parentView(this)) view->refresh();
+        });
         dialog->open();
         return;
       }
@@ -577,8 +604,17 @@ DoubleTreeWidget::DoubleTreeWidget(const git::Repository &repo, QWidget *parent)
 
   connect(repo.notifier(), &git::RepositoryNotifier::indexChanged, this,
           [this](const QStringList &paths) {
+    if (mLoadingDiff) return;
+    storeSelection();
+    mIgnoreSelectionChange = true;
     mDiffTreeModel->refresh(paths);
-    QTimer::singleShot(0, this, [this] { loadEditorContent(selectedIndices()); });
+    mIgnoreSelectionChange = false;
+    loadSelection(false);
+    // Index notifications can originate inside a checkbox/hunk callback.
+    // Leave that widget's stack before replacing its editor children.
+    QTimer::singleShot(0, this, [this] {
+      if (!mLoadingDiff) loadEditorContent(selectedIndices());
+    });
   });
 
   RepoView *view = RepoView::parentView(this);
@@ -640,29 +676,43 @@ static void addNodeToMenu(const git::Index &index, QStringList &files,
 
 void DoubleTreeWidget::showFileContextMenu(const QPoint &pos, RepoView *view,
                                            QTreeView *tree, bool staged) {
+  auto menu = createFileContextMenu(view, tree, staged);
+  if (!menu) return;
+  menu->setAttribute(Qt::WA_DeleteOnClose);
+  menu->popup(tree->mapToGlobal(pos));
+}
+
+QMenu *DoubleTreeWidget::createFileContextMenu(RepoView *view, QTreeView *tree, bool staged) {
+  if (auto files = view->findChild<DoubleTreeWidget *>(); files && files->isLoadingDiff()) {
+    auto menu = new QMenu(tree);
+    menu->addAction(tr("Refreshing file status. File actions will be available shortly."))->setEnabled(false);
+    return menu;
+  }
   QStringList files;
   QModelIndexList indexes = tree->selectionModel()->selectedIndexes();
   const auto diff = view->diff();
-  const bool statusDiff = view->commits().isEmpty();
+  const bool statusDiff = tree->objectName() == "CommitFiles" || view->commits().isEmpty();
   for (const QModelIndex &index : indexes) {
     auto node = index.data(Qt::UserRole).value<Node *>();
 
     addNodeToMenu(view->repo().index(), files, node, staged, statusDiff);
+    if (tree->objectName() == "CommitFiles")
+      addNodeToMenu(view->repo().index(), files, node, !staged, statusDiff);
   }
 
   files.removeDuplicates();
-  if (files.isEmpty()) return;
+  if (files.isEmpty()) return nullptr;
 
-  auto menu = new FileContextMenu(view, files, git::Index(), tree);
-  menu->setAttribute(Qt::WA_DeleteOnClose);
-  menu->popup(tree->mapToGlobal(pos));
+  auto menu = new FileContextMenu(view, files, git::Index(), tree, tree->objectName() == "CommitFiles");
+  menu->setProperty("selectedFiles", files);
+  return menu;
 }
 
 QStringList DoubleTreeWidget::selectedFiles() const {
   QStringList files;
   auto view = RepoView::parentView(this);
   const auto index = view->repo().index();
-  const bool status = view->commits().isEmpty();
+  const bool status = isWorkingTreeComparison();
   for (auto tree : {stagedFiles, unstagedFiles}) {
     for (const auto &selected : tree->selectionModel()->selectedRows()) {
       const auto node = selected.data(Qt::UserRole).value<Node *>();
@@ -705,21 +755,17 @@ QString DoubleTreeWidget::selectedFile() const {
 void DoubleTreeWidget::setLoading() {
   if (!mLoadingDiff) storeSelection();
   mLoadingDiff = true;
+  mDiffTreeModel->setWritesEnabled(false);
   cancelForcedComparison();
   resetBlockTransfer();
   ++mInventoryGeneration;
   mWorkdirPatch = git::Patch();
   mSideBySide->setRevertEnabled(false);
-  // Clear the file list's rows, the diff view, and the blame editor, then
-  // let the file list and the diff view paint their own spinner over the
-  // now-empty content while we wait.
   // Keep the read-only source surface until its replacement arrives. Clearing
   // it here loses cursor/fold/source anchors on every background status refresh.
   // All write controls and their snapshots were invalidated above.
-  mIgnoreSelectionChange = true;
-  mDiffTreeModel->setDiff(git::Diff());
-  mIgnoreSelectionChange = false;
-
+  // Keep the last file inventory too: clearing it on every watcher refresh
+  // makes staging membership disappear and loses the multi-selection/viewport.
   mEditor->clear();
   mDiffView->setDiff(git::Diff());
 
@@ -753,8 +799,9 @@ void DoubleTreeWidget::setDiff(const git::Diff &diff, const QString &file,
   mComparisonMode->setVisible(diff.isValid() && diff.isStatusDiff());
 
   // Remember selection.
-  if (!mLoadingDiff) storeSelection();
+  storeSelection();
   mLoadingDiff = false;
+  mDiffTreeModel->setWritesEnabled(true);
 
   // Reset model.
   // because of this, the content in the view is shown.
@@ -827,22 +874,97 @@ void DoubleTreeWidget::setDiff(const git::Diff &diff, const QString &file,
                                   << "Counter: " << mSetDiffCounter);
 }
 
+bool DoubleTreeWidget::eventFilter(QObject *watched, QEvent *event) {
+  if (mDiffSearch && mFindPopup &&
+      (watched == mDiffSearch.data() || watched == mFindPopup.data()) &&
+      (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride)) {
+    auto key = static_cast<QKeyEvent *>(event);
+    if (key->modifiers() == Qt::NoModifier &&
+        (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter || key->key() == Qt::Key_Escape)) {
+      event->accept();
+      if (event->type() == QEvent::KeyPress) {
+        mFindPopup->hide();
+        if (key->key() != Qt::Key_Escape) findNext();
+      }
+      return true;
+    }
+  }
+  return ContentWidget::eventFilter(watched, event);
+}
+
 void DoubleTreeWidget::find() {
-  if (mFileView->currentWidget() == mSideBySide) {
-    mFindMenu->popup(mFilePanel->mapToGlobal(QPoint(qMax(0, mFilePanel->width() - 250), 28)));
-    mDiffSearch->setFocus();
-    mDiffSearch->selectAll();
-  } else mEditor->find();
+  const auto active = mFileView->currentWidget();
+  if ((active == mSideBySide || active == mDiffView || active == mLimitedUnified) &&
+      mFindPopup && mDiffSearch) {
+    mDiffSearch->setText(FindWidget::text());
+    mFindPopup->adjustSize();
+    mFindPopup->move(mFilePanel->mapToGlobal(QPoint(qMax(0, mFilePanel->width() - mFindPopup->width()), 28)));
+    mFindPopup->show();
+    mFindPopup->raise();
+    // Popup activation is deferred on some window systems. Focus its input
+    // after activation, rather than allowing the workspace's previous focus
+    // owner to reclaim the keyboard while the menu becomes visible.
+    QTimer::singleShot(0, this, [this] {
+      if (!mFindPopup || !mDiffSearch || !mFindPopup->isVisible()) return;
+      mFindPopup->activateWindow();
+      mDiffSearch->setFocus(Qt::PopupFocusReason);
+      mDiffSearch->selectAll();
+    });
+  } else if (active == mEditor) mEditor->find();
 }
 
 void DoubleTreeWidget::findNext() {
-  if (mFileView->currentWidget() == mSideBySide) mSideBySide->find(mDiffSearch->text());
-  else mEditor->findNext();
+  findInComparison(false);
 }
 
 void DoubleTreeWidget::findPrevious() {
-  if (mFileView->currentWidget() == mSideBySide) mSideBySide->find(mDiffSearch->text(), true);
-  else mEditor->findPrevious();
+  findInComparison(true);
+}
+
+void DoubleTreeWidget::findInComparison(bool previous) {
+  const auto active = mFileView->currentWidget();
+  if (active == mEditor) {
+    if (previous) mEditor->findPrevious(); else mEditor->findNext();
+    return;
+  }
+  const auto text = FindWidget::text();
+  if (text.isEmpty()) return;
+  if (active == mSideBySide) {
+    mSideBySide->find(text, previous);
+  } else if (active == mLimitedUnified) {
+    const auto flags = previous ? QTextDocument::FindBackward : QTextDocument::FindFlags();
+    if (!mLimitedUnified->find(text, flags)) {
+      auto cursor = mLimitedUnified->textCursor();
+      cursor.movePosition(previous ? QTextCursor::End : QTextCursor::Start);
+      mLimitedUnified->setTextCursor(cursor);
+      mLimitedUnified->find(text, flags);
+    }
+    mLimitedUnified->ensureCursorVisible();
+  } else if (active == mDiffView) {
+    const auto editors = mDiffView->editors();
+    if (editors.isEmpty()) return;
+    int current = qBound(0, mDiffView->property("searchEditor").toInt(), int(editors.size()) - 1);
+    if (mDiffView->property("searchText").toString() != text) {
+      current = previous ? editors.size() - 1 : 0;
+      editors[current]->setSelection(previous ? editors[current]->length() : 0,
+          previous ? editors[current]->length() : 0);
+    }
+    mDiffView->setProperty("searchText", text);
+    for (int attempt = 0; attempt <= editors.size(); ++attempt) {
+      auto editor = editors[current];
+      const int edge = previous ? editor->selectionStart() : editor->selectionEnd();
+      editor->setSelection(edge, edge);
+      const int position = editor->find(text, !previous, true);
+      if (position >= 0) {
+        mDiffView->setProperty("searchEditor", current);
+        mDiffView->ensureVisible(editor, position);
+        return;
+      }
+      current = (current + (previous ? -1 : 1) + editors.size()) % editors.size();
+      const int start = previous ? editors[current]->length() : 0;
+      editors[current]->setSelection(start, start);
+    }
+  }
 }
 
 void DoubleTreeWidget::cancelBackgroundTasks() {
@@ -853,6 +975,29 @@ void DoubleTreeWidget::cancelBackgroundTasks() {
 }
 
 void DoubleTreeWidget::storeSelection() {
+  int treeIndex = 0;
+  for (auto tree : {stagedFiles, unstagedFiles}) {
+    auto &state = mTreeStates[treeIndex++];
+    state = {};
+    for (const auto &row : tree->selectionModel()->selectedRows())
+      state.selected << row.data(Qt::EditRole).toString();
+    state.current = tree->currentIndex().data(Qt::EditRole).toString();
+    const auto top = tree->indexAt(QPoint(0, 0));
+    state.top = top.data(Qt::EditRole).toString();
+    state.topOffset = top.isValid() ? tree->visualRect(top).top() : 0;
+    state.vertical = tree->verticalScrollBar()->value();
+    state.horizontal = tree->horizontalScrollBar()->value();
+    std::function<void(const QModelIndex &)> rememberExpanded = [&](const QModelIndex &parent) {
+      for (int row = 0; row < tree->model()->rowCount(parent); ++row) {
+        const auto index = tree->model()->index(row, 0, parent);
+        if (!tree->isExpanded(index)) continue;
+        state.expanded << index.data(Qt::EditRole).toString();
+        rememberExpanded(index);
+      }
+    };
+    rememberExpanded({});
+  }
+  mHaveTreeState = stagedFiles->model()->rowCount() || unstagedFiles->model()->rowCount();
   QModelIndexList indexes = stagedFiles->selectionModel()->selectedIndexes();
   if (!indexes.isEmpty()) {
     mSelectedFile.filename = indexes.first().data(Qt::EditRole).toString();
@@ -869,7 +1014,60 @@ void DoubleTreeWidget::storeSelection() {
   mSelectedFile.filename = "";
 }
 
-void DoubleTreeWidget::loadSelection() {
+void DoubleTreeWidget::loadSelection(bool updateEditor) {
+  if (mHaveTreeState) {
+    mIgnoreSelectionChange = true;
+    bool restored = false;
+    int treeIndex = 0;
+    for (auto tree : {stagedFiles, unstagedFiles}) {
+      const auto &state = mTreeStates[treeIndex++];
+      auto proxy = static_cast<TreeProxy *>(tree->model());
+      auto mapped = [&](const QString &path) {
+        return path.isEmpty() ? QModelIndex() : proxy->mapFromSource(mDiffTreeModel->index(path));
+      };
+      tree->collapseAll();
+      for (const auto &path : state.expanded) tree->setExpanded(mapped(path), true);
+      tree->clearSelection();
+      tree->selectionModel()->setCurrentIndex(mapped(state.current), QItemSelectionModel::NoUpdate);
+      for (const auto &path : state.selected) {
+        const auto row = mapped(path);
+        if (!row.isValid()) continue;
+        tree->selectionModel()->select(row, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        restored = true;
+      }
+      const auto top = mapped(state.top);
+      if (top.isValid()) {
+        tree->scrollTo(top, QAbstractItemView::PositionAtTop);
+        if (tree->verticalScrollMode() == QAbstractItemView::ScrollPerPixel)
+          tree->verticalScrollBar()->setValue(tree->verticalScrollBar()->value() - state.topOffset);
+      } else tree->verticalScrollBar()->setValue(state.vertical);
+      tree->horizontalScrollBar()->setValue(state.horizontal);
+    }
+    // Stage/Unstage can move a selected path to the other pane. Preserve its
+    // identity there instead of replacing a whole selection with the first row.
+    treeIndex = 0;
+    for (auto tree : {stagedFiles, unstagedFiles}) {
+      const auto &state = mTreeStates[treeIndex++];
+      auto own = static_cast<TreeProxy *>(tree->model());
+      auto otherTree = tree == stagedFiles ? unstagedFiles : stagedFiles;
+      auto other = static_cast<TreeProxy *>(otherTree->model());
+      for (const auto &path : state.selected) {
+        const auto source = mDiffTreeModel->index(path);
+        if (own->mapFromSource(source).isValid()) continue;
+        const auto row = other->mapFromSource(source);
+        if (!row.isValid() || otherTree->isHidden()) continue;
+        otherTree->selectionModel()->select(row, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        if (path == state.current)
+          otherTree->selectionModel()->setCurrentIndex(row, QItemSelectionModel::NoUpdate);
+        restored = true;
+      }
+    }
+    mIgnoreSelectionChange = false;
+    if (restored || (mTreeStates[0].selected.isEmpty() && mTreeStates[1].selected.isEmpty())) {
+      if (updateEditor) loadEditorContent(selectedIndices());
+      return;
+    }
+  }
   auto source = mDiffTreeModel->index(mSelectedFile.filename);
   TreeView *tree = mSelectedFile.stagedModel && mStagedWidget->isVisible() ? stagedFiles : unstagedFiles;
   auto proxy = static_cast<TreeProxy *>(tree->model());
@@ -886,7 +1084,7 @@ void DoubleTreeWidget::loadSelection() {
   for (auto files : {stagedFiles, unstagedFiles}) files->clearSelection();
   tree->selectionModel()->setCurrentIndex(selected, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
   mIgnoreSelectionChange = false;
-  loadEditorContent(selectedIndices());
+  if (updateEditor) loadEditorContent(selectedIndices());
 }
 
 void DoubleTreeWidget::treeModelStateChanged(const QModelIndex &index,
@@ -920,19 +1118,20 @@ void DoubleTreeWidget::collapseCountChanged(int count) {
 
 void DoubleTreeWidget::filesSelected(const QModelIndexList &indexes) {
   if (mIgnoreSelectionChange) return;
-  if (indexes.isEmpty()) { loadEditorContent(selectedIndices()); return; }
-
-  QObject *obj = QObject::sender();
-  mIgnoreSelectionChange = true;
-  if (obj) {
-    TreeView *treeview = static_cast<TreeView *>(obj);
+  // The retained inventory is selectable during refresh. Choosing a new pane
+  // must replace the previous scope before caching it for the incoming model.
+  if (!indexes.isEmpty()) {
+    auto treeview = qobject_cast<TreeView *>(QObject::sender());
+    mIgnoreSelectionChange = true;
     if (treeview == stagedFiles) {
       unstagedFiles->deselectAll();
     } else if (treeview == unstagedFiles) {
       stagedFiles->deselectAll();
     }
+    mIgnoreSelectionChange = false;
   }
-  mIgnoreSelectionChange = false;
+  if (mLoadingDiff) { storeSelection(); return; }
+  if (indexes.isEmpty()) { loadEditorContent(selectedIndices()); return; }
   loadEditorContent(indexes);
 }
 
@@ -1326,7 +1525,7 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
   mDiffContext->setEnabled(actualView == 2);
   mIgnoreWhitespace->setEnabled(actualView == 2);
   mHighlightWords->setEnabled(actualView == 2);
-  mDiffSearch->setEnabled(actualView == 2);
+  if (mDiffSearch) mDiffSearch->setEnabled(actualView != Blame);
   mDiffNotice->setText(notice);
   mDiffNotice->setVisible(!notice.isEmpty());
   mDiffTitle->setText(name.isEmpty() ? tr("Changes") : QFileInfo(name).fileName());
@@ -1337,19 +1536,68 @@ void DoubleTreeWidget::loadEditorContent(const QModelIndexList &indexes) {
 }
 
 void DoubleTreeWidget::navigateChange(bool previous) {
-  if (mFileView->currentWidget() == mSideBySide) {
+  const auto active = mFileView->currentWidget();
+  if (active == mSideBySide) {
     mSideBySide->navigateChange(previous);
-  } else {
+  } else if (active == mLimitedUnified) {
+    QList<int> changes;
+    bool inHunk = false, inChange = false;
+    for (auto block = mLimitedUnified->document()->begin(); block.isValid(); block = block.next()) {
+      const auto text = block.text();
+      if (text.startsWith("@@")) { inHunk = true; inChange = false; continue; }
+      if (!inHunk || text.startsWith('\\')) continue;
+      const bool changed = text.startsWith('+') || text.startsWith('-');
+      if (changed && !inChange) changes << block.position();
+      inChange = changed;
+    }
+    if (changes.isEmpty()) return;
+    const int current = mLimitedUnified->textCursor().selectionStart();
+    int target = previous ? changes.last() : changes.first();
+    if (previous) {
+      for (int index = changes.size() - 1; index >= 0; --index)
+        if (changes[index] < current) { target = changes[index]; break; }
+    } else {
+      for (const auto position : changes)
+        if (position > current) { target = position; break; }
+    }
+    QTextCursor cursor(mLimitedUnified->document());
+    cursor.setPosition(target);
+    cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    mLimitedUnified->setTextCursor(cursor);
+    mLimitedUnified->ensureCursorVisible();
+    mLimitedUnified->setFocus();
+  } else if (active == mDiffView) {
     auto editors = mDiffView->editors();
     if (editors.isEmpty()) return;
+    QList<QPair<TextEditor *, int>> changes;
+    const int mask = (1 << TextEditor::Addition) | (1 << TextEditor::Deletion);
+    for (auto editor : editors) {
+      bool inChange = false;
+      for (int line = 0; line < editor->lineCount(); ++line) {
+        const bool changed = editor->markerGet(line) & mask;
+        if (changed && !inChange) changes << qMakePair(editor, editor->positionFromLine(line));
+        inChange = changed;
+      }
+    }
+    if (changes.isEmpty()) return;
     static const char *key = "currentChange";
-    int next = (mDiffView->property(key).toInt() + (previous ? -1 : 1) + editors.size()) % editors.size();
+    const auto saved = mDiffView->property(key);
+    int current = saved.isValid() ? saved.toInt() : (previous ? 0 : -1);
+    int next = (current + (previous ? -1 : 1) + changes.size()) % changes.size();
     mDiffView->setProperty(key, next);
-    mDiffView->ensureVisible(editors[next], 0);
+    auto editor = changes[next].first;
+    const int position = changes[next].second;
+    editor->setSelection(position, position);
+    mDiffView->ensureVisible(editor, position);
+    editor->QWidget::setFocus(Qt::OtherFocusReason);
   }
 }
 
 void DoubleTreeWidget::stageSelection(bool staged) {
+  if (mLoadingDiff) {
+    QToolTip::showText(mapToGlobal(QPoint()), tr("Refreshing file status. Stage and Unstage will be available shortly."), this);
+    return;
+  }
   if (!mDiff.isValid() || !mDiff.isStatusDiff()) return;
   QStringList files;
   for (const auto &index : selectedIndices()) {
@@ -1429,20 +1677,22 @@ void DoubleTreeWidget::refreshFileFilters(bool rememberSelection) {
   const bool ignored = fileFilterValue(fileFilters[3]);
   const bool assumed = fileFilterValue(fileFilters[4]);
   const bool skipped = fileFilterValue(fileFilters[5]);
+  const bool nameFilter = !static_cast<TreeProxy *>(unstagedFiles->model())
+      ->filterRegularExpression().pattern().isEmpty();
   mIgnoreSelectionChange = true;
   for (auto tree : {stagedFiles, unstagedFiles})
     static_cast<TreeProxy *>(tree->model())->setFileFilters(unchanged, unversioned, ignored, assumed, skipped, recursive);
   mIgnoreSelectionChange = false;
   mInventoryNotice->hide();
-  if (!mDiffTreeModel->isWorkingTree() || !(unchanged || ignored || assumed || skipped)) {
+  if (!mDiffTreeModel->isWorkingTree() || !(unchanged || ignored || assumed || skipped || nameFilter)) {
     mIgnoreSelectionChange = true;
     mDiffTreeModel->setInventory({});
     mIgnoreSelectionChange = false;
     loadSelection();
     return;
   }
-  mInventoryNotice->setText(tr("Loading additional files…"));
-  mInventoryNotice->show();
+  // Loading is transient; a new layout row here moves both file panes on
+  // every background refresh. Keep the notice for actionable errors only.
   const QString workdir = RepoView::parentView(this)->repo().workdir().path();
   auto watcher = new QFutureWatcher<git::WorkingTreeInventory>(this);
   connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, workdir] {
@@ -1459,5 +1709,7 @@ void DoubleTreeWidget::refreshFileFilters(bool rememberSelection) {
     if (mDiffTreeModel->rowCount() < fileCountExpansionThreshold) unstagedFiles->expandAll();
     loadSelection();
   });
-  watcher->setFuture(QtConcurrent::run([workdir, ignored] { return git::WorkingTreeFiles::scan(workdir, ignored); }));
+  watcher->setFuture(QtConcurrent::run([workdir, includeIgnored = ignored || nameFilter] {
+    return git::WorkingTreeFiles::scan(workdir, includeIgnored);
+  }));
 }

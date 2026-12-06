@@ -12,6 +12,7 @@
 #include "HunkTextEditor.h"
 
 #include "ui/RepoView.h"
+#include "ui/MainWindow.h"
 #include "ui/MenuBar.h"
 #include "ui/EditorWindow.h"
 #include "ui/BlameEditor.h"
@@ -21,7 +22,7 @@
 #include <QTextEdit>
 #include <QMessageBox>
 #include <QPushButton>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 #include <QToolButton>
 #include <QAbstractItemView>
 #include <QTableWidget>
@@ -250,12 +251,18 @@ HunkWidget::HunkWidget(DiffView *view, const git::Diff &diff,
       TextEditor editor;
       git::Repository repo = mPatch.repo();
       QString path = repo.workdir().filePath(mPatch.name());
+      const auto report = [this, &path, &repo](const QString &reason) {
+        MainWindow::showOperationError(this, tr("Save Conflict Resolution"),
+            tr("Unable to save '%1': %2").arg(path, reason), repo.workdir().path());
+      };
 
       {
         // Read file.
         QFile file(path);
-        if (file.open(QFile::ReadOnly))
-          editor.load(path, repo.decode(file.readAll()));
+        if (!file.open(QFile::ReadOnly)) { report(file.errorString()); return; }
+        const auto bytes = file.readAll();
+        if (file.error() != QFileDevice::NoError) { report(file.errorString()); return; }
+        editor.load(path, repo.decode(bytes));
       }
 
       if (!editor.length())
@@ -277,14 +284,18 @@ HunkWidget::HunkWidget(DiffView *view, const git::Diff &diff,
       }
 
       // Write file to disk.
-      QSaveFile file(path);
-      if (!file.open(QFile::WriteOnly))
-        return;
+      AtomicSaveFile file(path);
+      if (!file.open(QFile::WriteOnly)) { report(file.errorString()); return; }
 
       QTextStream out(&file);
       out.setEncoding(repo.encoding());
       out << editor.getText(editor.textLength());
-      file.commit();
+      out.flush();
+      if (out.status() != QTextStream::Ok) {
+        const auto reason = file.error() == QFileDevice::NoError ? tr("Writing the complete file failed.") : file.errorString();
+        file.cancelWriting(); report(reason); return;
+      }
+      if (!file.commit()) { report(file.errorString()); return; }
 
       mPatch.setConflictResolution(mIndex, git::Patch::Unresolved);
 
@@ -390,12 +401,18 @@ HunkWidget::HunkWidget(DiffView *view, const git::Diff &diff,
             TextEditor editor;
             git::Repository repo = mPatch.repo();
             QString path = repo.workdir().filePath(mPatch.name());
+            const auto report = [this, &path, &repo](const QString &reason) {
+              MainWindow::showOperationError(this, tr("Fix File"),
+                  tr("Unable to update '%1': %2").arg(path, reason), repo.workdir().path());
+            };
 
             {
               // Read file.
               QFile file(path);
-              if (file.open(QFile::ReadOnly))
-                editor.load(path, repo.decode(file.readAll()));
+              if (!file.open(QFile::ReadOnly)) { report(file.errorString()); return; }
+              const auto bytes = file.readAll();
+              if (file.error() != QFileDevice::NoError) { report(file.errorString()); return; }
+              editor.load(path, repo.decode(bytes));
             }
 
             if (!editor.length())
@@ -407,14 +424,18 @@ HunkWidget::HunkWidget(DiffView *view, const git::Diff &diff,
             editor.replaceSel(diag.replacement.toStdString().c_str());
 
             // Write file to disk.
-            QSaveFile file(path);
-            if (!file.open(QFile::WriteOnly))
-              return;
+            AtomicSaveFile file(path);
+            if (!file.open(QFile::WriteOnly)) { report(file.errorString()); return; }
 
             QTextStream out(&file);
             out.setEncoding(repo.encoding());
             out << editor.getText(editor.textLength());
-            file.commit();
+            out.flush();
+            if (out.status() != QTextStream::Ok) {
+              const auto reason = file.error() == QFileDevice::NoError ? tr("Writing the complete file failed.") : file.errorString();
+              file.cancelWriting(); report(reason); return;
+            }
+            if (!file.commit()) { report(file.errorString()); return; }
 
             table->hide();
             RepoView::parentView(this)->refresh();
@@ -480,6 +501,7 @@ void HunkWidget::paintEvent(QPaintEvent *event) {
 }
 
 void HunkWidget::stageSelected(int startLine, int end, bool emitSignal) {
+  mStagingRequested = true;
   for (int i = startLine; i < end; i++) {
     int mask = mEditor->markerGet(i);
     if (mask & (1 << TextEditor::Marker::Addition |
@@ -497,6 +519,7 @@ void HunkWidget::stageSelected(int startLine, int end, bool emitSignal) {
     emit stageStateChanged(stageState());
 }
 void HunkWidget::unstageSelected(int startLine, int end, bool emitSignal) {
+  mStagingRequested = false;
   for (int i = startLine; i < end; i++) {
     int mask = mEditor->markerGet(i);
     if (mask & (1 << TextEditor::Marker::Addition |
@@ -549,6 +572,7 @@ void HunkWidget::discardSelected(int startLine, int end) {
 }
 
 void HunkWidget::headerCheckStateChanged(int state) {
+  mStagingRequested = state == Qt::Checked;
 
   assert(state != Qt::PartiallyChecked); // makes no sense, that the user can
                                          // select partially selected

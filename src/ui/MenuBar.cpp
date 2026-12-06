@@ -22,6 +22,7 @@
 #include "Icons.h"
 #include "DoubleTreeWidget.h"
 #include "FileContextMenu.h"
+#include "TreeView.h"
 #include "ToolBar.h"
 #include "TabWidget.h"
 #include "StateAction.h"
@@ -60,14 +61,32 @@
 namespace {
 
 QString selectedObjectText(QWidget *widget) {
+  QStringList values;
   if (auto refs = qobject_cast<ReferenceView *>(widget)) {
-    const auto ref = refs->currentReference();
-    if (ref.isValid() && (ref.isLocalBranch() || ref.isRemoteBranch())) return ref.name();
+    for (const auto &index : refs->selectionModel()->selectedRows()) {
+      const auto ref = index.data(Qt::UserRole).value<git::Reference>();
+      const auto stash = index.data(ReferenceView::StashCommitRole).value<git::Commit>();
+      if (stash.isValid()) values << stash.id().toString();
+      else if (ref.isValid()) values << ref.name();
+    }
   } else if (auto commits = qobject_cast<CommitList *>(widget)) {
-    const auto commit = commits->currentIndex().data(CommitList::CommitRole).value<git::Commit>();
-    if (commit.isValid()) return commit.id().toString();
+    for (const auto &index : commits->selectionModel()->selectedRows()) {
+      const auto commit = index.data(CommitList::CommitRole).value<git::Commit>();
+      if (commit.isValid()) values << commit.id().toString();
+    }
+  } else if (auto files = qobject_cast<TreeView *>(widget)) {
+    for (const auto &index : files->selectionModel()->selectedRows()) {
+      const auto path = index.data(Qt::EditRole).toString();
+      if (!path.isEmpty()) values << QDir::toNativeSeparators(path);
+    }
+  } else if (auto list = qobject_cast<QAbstractItemView *>(widget); list && list->property("clipboardPathRole").isValid()) {
+    for (const auto &index : list->selectionModel()->selectedRows()) {
+      const auto path = index.data(list->property("clipboardPathRole").toInt()).toString();
+      if (!path.isEmpty()) values << QDir::toNativeSeparators(path);
+    }
   }
-  return {};
+  values.removeDuplicates();
+  return values.join('\n');
 }
 
 void openCloneDialog(CloneDialog::Kind kind) {
@@ -85,6 +104,11 @@ void openCloneDialog(CloneDialog::Kind kind) {
 } // namespace
 
 bool MenuBar::sDebugMenuVisible = false;
+
+void MenuBar::copyObjectSelection(QWidget *widget) {
+  const auto text = selectedObjectText(widget);
+  if (!text.isEmpty()) QApplication::clipboard()->setText(text);
+}
 
 static Hotkey newFileHotkey = HotkeyManager::registerHotkey(
     QKeySequence::New, "file/new", "File/New File");
@@ -426,8 +450,7 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
     } else if (LogView *logView = qobject_cast<LogView *>(widget)) {
       logView->copy();
     } else {
-      const auto text = selectedObjectText(widget);
-      if (!text.isEmpty()) QApplication::clipboard()->setText(text);
+      copyObjectSelection(widget);
     }
   });
 
@@ -454,6 +477,8 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
       editor->selectAll();
     } else if (QLineEdit *editor = qobject_cast<QLineEdit *>(widget)) {
       editor->selectAll();
+    } else if (auto list = qobject_cast<QAbstractItemView *>(widget)) {
+      list->selectAll();
     }
   });
 
@@ -595,6 +620,18 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   connect(mConfigureRepository, &QAction::triggered,
           [this] { view()->configureSettings(); });
 
+  mWorktrees = repository->addAction(tr("Worktrees…"));
+  mWorktrees->setObjectName("command.worktrees");
+  connect(mWorktrees, &QAction::triggered, this, [this] {
+    if (auto current = view()) current->manageWorktrees();
+  });
+
+  mRecoverCommits = repository->addAction(tr("Reflog / Recover Commits…"));
+  mRecoverCommits->setObjectName("command.recoverCommits");
+  connect(mRecoverCommits, &QAction::triggered, this, [this] {
+    if (auto current = view()) current->recoverCommits();
+  });
+
   repository->addSeparator();
 
   mStageAll = repository->addAction(Icons::get("command-stage"), tr("Stage All"));
@@ -608,6 +645,37 @@ MenuBar::MenuBar(QWidget *parent) : QMenuBar(parent) {
   mIndexEditor = repository->addAction(tr("Index Editor…"));
   mIndexEditor->setObjectName("command.indexEditor");
   connect(mIndexEditor, &QAction::triggered, this, [this] { view()->openIndexEditor(); });
+
+  const QList<QPair<QString, QString>> fileCommands{
+      {"conflictSolver", tr("Conflict Solver")}, {"blame", tr("Blame")}, {"ignore", tr("Ignore")}};
+  for (const auto &command : fileCommands) {
+    auto action = new QAction(command.second, this);
+    action->setObjectName("command." + command.first);
+    action->setEnabled(false);
+    const auto contextName = command.first == "ignore" ? QString("IgnoreAction") : "file." + command.first;
+    action->setData(contextName);
+    mFileCommands.insert(command.first, action);
+    connect(action, &QAction::triggered, this, [this, contextName] {
+      const auto current = view();
+      const auto panel = current ? current->findChild<DoubleTreeWidget *>() : nullptr;
+      const auto files = panel ? panel->selectedFiles() : QStringList();
+      if (files.isEmpty() || panel->isLoadingDiff()) return;
+      FileContextMenu context(current, files, current->repo().index(), current,
+                              panel->isWorkingTreeComparison());
+      const auto source = context.findChild<QAction *>(contextName);
+      if (source && source->isEnabled()) source->trigger();
+    });
+  }
+  mCherryPick = new QAction(tr("Cherry-pick"), this);
+  mCherryPick->setObjectName("command.cherryPick");
+  connect(mCherryPick, &QAction::triggered, this, [this] {
+    if (auto current = view()) current->cherryPick(current->commits());
+  });
+  mRevert = new QAction(tr("Revert"), this);
+  mRevert->setObjectName("command.revert");
+  connect(mRevert, &QAction::triggered, this, [this] {
+    if (auto current = view()) current->revert(current->commits());
+  });
 
   repository->addSeparator();
 
@@ -1311,7 +1379,8 @@ void MenuBar::updateCutCopyPaste() {
     (void)logView; // unused
     mCopy->setEnabled(true);
   } else {
-    mCopy->setEnabled(!selectedObjectText(widget).isEmpty());
+    mCopy->setEnabled(qobject_cast<ReferenceView *>(widget) || qobject_cast<CommitList *>(widget) ||
+        qobject_cast<TreeView *>(widget) || (widget && widget->property("clipboardPathRole").isValid()));
   }
 }
 
@@ -1319,7 +1388,7 @@ void MenuBar::updateSelectAll() {
   QWidget *widget = QApplication::focusWidget();
   mSelectAll->setEnabled(qobject_cast<TextEditor *>(widget) ||
                          qobject_cast<QTextEdit *>(widget) ||
-                         qobject_cast<QLineEdit *>(widget));
+                         qobject_cast<QLineEdit *>(widget) || qobject_cast<QAbstractItemView *>(widget));
 }
 
 void MenuBar::updateFind() {
@@ -1360,6 +1429,8 @@ void MenuBar::updateRepository() {
   RepoView *view = win ? win->currentView() : nullptr;
   if (win) win->toolBar()->updateRepository();
   mConfigureRepository->setEnabled(view);
+  mWorktrees->setEnabled(view);
+  mRecoverCommits->setEnabled(view);
   mCommit->setEnabled(view && view->isCommitEnabled());
   mStageAll->setEnabled(view && view->isStageEnabled());
   mUnstageAll->setEnabled(view && view->isUnstageEnabled());
@@ -1372,6 +1443,20 @@ void MenuBar::updateRepository() {
   bool lfs = view && view->repo().lfsIsInitialized();
   mLfsUnlock->setEnabled(lfs);
   mLfsInitialize->setEnabled(view && !lfs);
+}
+
+void MenuBar::updateFileCommands() {
+  const auto current = view();
+  const auto panel = current ? current->findChild<DoubleTreeWidget *>() : nullptr;
+  const auto files = panel ? panel->selectedFiles() : QStringList();
+  for (auto action : mFileCommands) action->setEnabled(false);
+  if (!current || files.isEmpty() || panel->isLoadingDiff()) return;
+  FileContextMenu context(current, files, current->repo().index(), current,
+                          panel->isWorkingTreeComparison());
+  for (auto action : mFileCommands) {
+    const auto source = context.findChild<QAction *>(action->data().toString());
+    action->setEnabled(source && source->isEnabled());
+  }
 }
 
 void MenuBar::updateRemote() {
@@ -1411,6 +1496,11 @@ void MenuBar::updateBranch() {
   mContinueRebase->setEnabled(view && view->rebaseOngoing());
   mStepRebase->setEnabled(view && view->nativeInteractiveRebaseActive());
   const auto selected = view ? view->commits() : QList<git::Commit>();
+  const bool replayAvailable = view && !view->repo().isBare() && !selected.isEmpty() &&
+      view->repo().state() == GIT_REPOSITORY_STATE_NONE && !view->nativeReplayActive() &&
+      !view->nativeInteractiveRebaseActive() && !view->hasSubtreeIntegrationPending();
+  mCherryPick->setEnabled(replayAvailable);
+  mRevert->setEnabled(replayAvailable);
   const bool editableHistory = view && head.isValid() && head.isLocalBranch() &&
       !view->repo().isBare() && view->repo().state() == GIT_REPOSITORY_STATE_NONE &&
       !view->hasSubtreeIntegrationPending();
@@ -1475,7 +1565,7 @@ void MenuBar::updateStash() {
   RepoView *view = win ? win->currentView() : nullptr;
   bool stash = view && view->repo().stashRef().isValid();
   mShowStashes->setEnabled(stash);
-  mStash->setEnabled(view && view->isWorkingDirectoryDirty());
+  mStash->setEnabled(view && view->canStashChanges());
   mStashPop->setEnabled(stash);
   mStashApply->setEnabled(stash && !view->repo().isBare());
   const auto files = view ? view->findChild<DoubleTreeWidget *>() : nullptr;
@@ -1565,6 +1655,9 @@ QList<QPair<QString, QAction *>> MenuBar::toolbarCommands() const {
           {"subtreeAdd", mSubtreeActions[0]}, {"subtreePull", mSubtreeActions[1]},
           {"subtreeSplit", mSubtreeActions[2]}, {"subtreePush", mSubtreeActions[3]},
           {"stageAll", mStageAll},
+          {"conflictSolver", mFileCommands.value("conflictSolver")},
+          {"blame", mFileCommands.value("blame")}, {"ignore", mFileCommands.value("ignore")},
+          {"cherryPick", mCherryPick}, {"revert", mRevert},
           {"unstageAll", mUnstageAll}, {"amend", mAmendCommit},
           {"indexEditor", mIndexEditor}, {"reset", mReset},
           {"stash", mStash}, {"applyStash", mStashApply}, {"popStash", mStashPop},

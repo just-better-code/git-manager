@@ -33,7 +33,7 @@ public:
   void setFileFilters(bool unchanged, bool unversioned, bool ignored, bool assumed, bool skipped, bool recursive);
 
   int columnCount(const QModelIndex &parent = QModelIndex()) const override {
-    return sourceModel()->columnCount();
+    return sourceModel() ? sourceModel()->columnCount() : 0;
   }
 
 private:

@@ -11,6 +11,8 @@
 #include "DetailView.h"
 #include "Badge.h"
 #include "MenuBar.h"
+#include "MainWindow.h"
+#include "ToolBar.h"
 #include "DoubleTreeWidget.h"
 #include "CommitEditor.h"
 #include "DiffTreeModel.h"
@@ -56,6 +58,14 @@
 #include <functional>
 
 namespace {
+
+class WorkspaceCommitDialog : public QDialog {
+public:
+  using QDialog::QDialog;
+  void done(int result) override {
+    if (!property("commitBusy").toBool()) QDialog::done(result);
+  }
+};
 
 const int kSize = 64;
 const char *kCacheKey = "cache_key";
@@ -462,7 +472,7 @@ DetailView::DetailView(const git::Repository &repo, QWidget *parent)
   // Working-tree messages are composed in a dialog, leaving the workspace
   // available for files, changes, and the journal.
   mDetail->addWidget(new QWidget(this));
-  mCommitDialog = new QDialog(this);
+  mCommitDialog = new WorkspaceCommitDialog(this);
   mCommitDialog->setObjectName("WorkspaceCommitDialog");
   mCommitDialog->setWindowTitle(tr("Commit"));
   mCommitDialog->setWindowModality(Qt::WindowModal);
@@ -548,22 +558,24 @@ bool DetailView::isRebaseAbortVisible() const {
 }
 
 void DetailView::stage() {
+  if (mContent->isLoadingDiff()) { mContent->stageSelection(true); return; }
   Q_ASSERT(isStageEnabled());
   mCommitEditor->stage();
 }
 
 bool DetailView::isStageEnabled() const {
-  return (mDetail->currentIndex() == EditorIndex &&
+  return (!mContent->isLoadingDiff() && mDetail->currentIndex() == EditorIndex &&
           mCommitEditor->isStageEnabled());
 }
 
 void DetailView::unstage() {
+  if (mContent->isLoadingDiff()) { mContent->stageSelection(false); return; }
   Q_ASSERT(isUnstageEnabled());
   mCommitEditor->unstage();
 }
 
 bool DetailView::isUnstageEnabled() const {
-  return (mDetail->currentIndex() == EditorIndex &&
+  return (!mContent->isLoadingDiff() && mDetail->currentIndex() == EditorIndex &&
           mCommitEditor->isUnstageEnabled());
 }
 
@@ -597,6 +609,9 @@ void DetailView::setDiff(const git::Diff &diff, const QString &file,
   }
 
   mContent->setDiff(diff, file, pathspec);
+  mCommitEditor->setIndexLoading(false);
+  mCommitFiles->setWritesEnabled(true);
+  if (auto main = qobject_cast<MainWindow *>(view->window())) main->toolBar()->updateRepository();
 
   // Update menu actions.
   MenuBar::instance(this)->updateRepository();
@@ -615,6 +630,8 @@ void DetailView::updateCommitDialog() {
   }
   mCommitEditor->setDiff(status);
   mCommitFiles->setDiff(status);
+  mCommitEditor->setIndexLoading(mContent->isLoadingDiff());
+  mCommitFiles->setWritesEnabled(!mContent->isLoadingDiff());
   if (auto files = mCommitDialog->findChild<TreeView *>("CommitFiles")) {
     static_cast<CommitFilesProxy *>(files->model())->setPaths(mCommitEditor->commitPaths());
     files->updateView();
@@ -636,6 +653,10 @@ void DetailView::setLoading() {
 
   // Incidate data loading while we wait for data to arrive
   mContent->setLoading();
+  mCommitFiles->setWritesEnabled(false);
+  mCommitEditor->setIndexLoading(true);
+  MenuBar::instance(this)->updateRepository();
+  if (auto main = qobject_cast<MainWindow *>(view->window())) main->toolBar()->updateRepository();
 }
 
 void DetailView::cancelBackgroundTasks() {

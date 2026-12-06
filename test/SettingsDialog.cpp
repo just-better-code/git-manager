@@ -28,6 +28,7 @@ private slots:
   void optionalCredentialHelperDoesNotInterruptSettings_data();
   void optionalCredentialHelperDoesNotInterruptSettings();
   void credentialHelperChangesRequireAnExplicitChoice();
+  void identityWriteFailureRestoresActualValuesAndShowsError();
   void launcherShortcutRequiresApplyAndProtectsExistingFiles();
   void toolsKeepEditorAndShellCommandsWithoutExternalDiffMerge();
   void pageChangesAndReshowPreserveWindowSize();
@@ -245,6 +246,36 @@ void TestSettingsDialog::credentialHelperChangesRequireAnExplicitChoice() {
   enabled->setChecked(true);
   QCOMPARE(git::Config::global().value<QString>("credential.helper"),
            QString("cache"));
+}
+
+void TestSettingsDialog::identityWriteFailureRestoresActualValuesAndShowsError() {
+  QFile file(mConfigDir.filePath(".gitconfig"));
+  QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  const QByteArray original = "[user]\n\tname = Actual Name\n\temail = actual@example.invalid\n";
+  QCOMPARE(file.write(original), qint64(original.size())); file.close();
+  SettingsDialog dialog(SettingsDialog::General);
+  auto name = dialog.findChild<QLineEdit *>("GitUserName");
+  auto email = dialog.findChild<QLineEdit *>("GitUserEmail");
+  QVERIFY(name && email);
+  QFile lock(file.fileName() + ".lock");
+  QVERIFY(lock.open(QIODevice::WriteOnly)); lock.close();
+  const auto cleanup = qScopeGuard([&] { lock.remove(); });
+  QVERIFY(!git::Config::global().setValue("user.name", QString("Blocked Native Write")));
+  name->setText("Unsaved Name");
+  // Typing is a draft: neither writing nor popup validation occurs per key.
+  QCoreApplication::processEvents();
+  QVERIFY(!dialog.findChild<QMessageBox *>("GitOperationErrorDialog"));
+  QCOMPARE(git::Config::global().value<QString>("user.name"), QString("Actual Name"));
+  QVERIFY(QMetaObject::invokeMethod(name, "editingFinished", Qt::DirectConnection));
+  QTRY_VERIFY(dialog.findChild<QMessageBox *>("GitOperationErrorDialog"));
+  QCOMPARE(name->text(), QString("Actual Name"));
+  QCOMPARE(email->text(), QString("actual@example.invalid"));
+  QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), original); file.close();
+  dialog.findChild<QMessageBox *>("GitOperationErrorDialog")->close();
+  QVERIFY(lock.remove());
+  email->setText("saved@example.invalid");
+  QVERIFY(QMetaObject::invokeMethod(email, "editingFinished", Qt::DirectConnection));
+  QCOMPARE(git::Config::global().value<QString>("user.email"), QString("saved@example.invalid"));
 }
 
 void TestSettingsDialog::launcherShortcutRequiresApplyAndProtectsExistingFiles() {

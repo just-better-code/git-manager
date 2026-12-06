@@ -9,6 +9,7 @@
 
 #include "BranchTableModel.h"
 #include "git/Branch.h"
+#include "ui/MainWindow.h"
 #include <QWidget>
 
 BranchTableModel::BranchTableModel(const git::Repository &repo, QObject *parent)
@@ -116,7 +117,13 @@ bool BranchTableModel::setData(const QModelIndex &index, const QVariant &value,
       break;
 
     case Upstream:
-      branch.setUpstream(value.value<git::Reference>());
+      if (!branch.setUpstream(value.value<git::Reference>())) {
+        const auto error = git::Repository::lastError();
+        emit dataChanged(index, index);
+        MainWindow::showOperationError(qobject_cast<QWidget *>(parent()), tr("Set tracked branch"),
+            error, mRepo.workdir().path());
+        return false;
+      }
       break;
 
     case Rebase:

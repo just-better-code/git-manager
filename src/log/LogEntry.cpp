@@ -8,12 +8,14 @@
 //
 
 #include "LogEntry.h"
+#include <QRegularExpression>
 
 LogEntry::LogEntry(QObject *parent) : QObject(parent) {}
 
 LogEntry::LogEntry(Kind kind, const QString &text, const QString &title,
                    LogEntry *parent)
-    : QObject(parent), mKind(kind), mText(text), mTitle(title) {
+    : QObject(parent), mKind(kind), mText(sanitizedText(text)),
+      mTitle(sanitizedText(title)) {
   mTimestamp = QDateTime::currentDateTime();
 
   // Connect progress timer.
@@ -25,9 +27,27 @@ LogEntry::LogEntry(Kind kind, const QString &text, const QString &title,
 }
 
 void LogEntry::setText(const QString &text) {
-  mText = text;
+  mText = sanitizedText(text);
   if (LogEntry *root = rootEntry())
     emit root->dataChanged(this);
+}
+
+QString LogEntry::sanitizedText(const QString &text) {
+  QString result = text;
+  // Redact the complete userinfo: a token can be the username with no password.
+  static const QRegularExpression userInfo(
+      R"(([a-z][a-z0-9+.-]*://)[^/\s<>"']*@)",
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression querySecret(
+      R"(([?&](?:access_token|private_token|oauth_token|token|password|passwd|client_secret|api_key|apikey|signature|x-amz-signature)=)[^&#\s<>"']+)",
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression authorization(
+      R"((\b(?:proxy-)?authorization\s*:\s*(?:basic|bearer)\s+)[^\s<>"']+)",
+      QRegularExpression::CaseInsensitiveOption);
+  result.replace(userInfo, "\\1[redacted]@");
+  result.replace(querySecret, "\\1[redacted]");
+  result.replace(authorization, "\\1[redacted]");
+  return result;
 }
 
 LogEntry *LogEntry::rootEntry() const {

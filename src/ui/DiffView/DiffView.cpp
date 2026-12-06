@@ -505,9 +505,14 @@ void DiffView::fetchMore(int fetchWidgets) {
       connect(file, &FileWidget::diagnosticAdded, this,
               &DiffView::diagnosticAdded);
       connect(file, &FileWidget::stageStateChanged,
-              [this](const QModelIndex index, int state) {
-                /*emit fileStageStateChanged(state);*/
-                mDiffTreeModel->setData(index, state, Qt::CheckStateRole);
+              this, [this](const QModelIndex index, int state) {
+                if (!mDiffTreeModel->setData(index, state, Qt::CheckStateRole)) {
+                  // A clicked checkbox or hunk has already changed visually.
+                  // Restore it after its callback using the actual index.
+                  QTimer::singleShot(0, this, [this] {
+                    if (auto owner = RepoView::parentView(this)) owner->refresh();
+                  });
+                }
               });
       connect(file, &FileWidget::discarded, [this](const QModelIndex &index) {
         RepoView *view = RepoView::parentView(this);

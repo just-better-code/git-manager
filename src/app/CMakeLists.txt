@@ -151,7 +151,7 @@ else()
   endif()
 endif()
 
-add_dependencies(gittyup gittyup-indexer gittyup-relauncher)
+add_dependencies(gittyup gittyup-indexer gittyup-relauncher git-manager-commit-job)
 
 install(
   TARGETS gittyup

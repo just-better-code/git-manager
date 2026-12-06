@@ -13,6 +13,7 @@
 #include <QUrl>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLineEdit>
 
 class TestInteractiveRebase : public QObject {
   Q_OBJECT
@@ -39,6 +40,251 @@ class TestInteractiveRebase : public QObject {
     return commit(root, "base.txt", "base\n", "Root");
   }
 private slots:
+  void genericOntoAndExclusiveBasePreserveWorkspace() {
+    QTemporaryDir dir; const auto base = init(dir.path());
+    git(dir.path(), {"branch", "replay-base", base});
+    git(dir.path(), {"checkout", "-b", "destination", base});
+    const auto target = commit(dir.path(), "target.txt", "target\n", "Target");
+    git(dir.path(), {"checkout", "main"});
+    const auto first = commit(dir.path(), "first", "first\n", "First");
+    commit(dir.path(), "second", "second\n", "Second");
+    write(dir.path(), "unrelated", "private working bytes\r\n");
+    auto review = git::InteractiveRebase::inspect(dir.path(), first, false, "destination", "replay-base");
+    QVERIFY2(review.ok(), qPrintable(review.error)); QCOMPARE(review.plan.onto, target); QCOMPARE(review.plan.base, base);
+    auto result = git::InteractiveRebase::start(review.plan, review.plan.entries, false, false);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD~2"}), target.toLatin1());
+    QCOMPARE(git(dir.path(), {"rev-parse", "destination"}), target.toLatin1());
+    QCOMPARE(read(dir.path(), "target.txt"), QByteArray("target\n"));
+    QCOMPARE(read(dir.path(), "first"), QByteArray("first\n")); QCOMPARE(read(dir.path(), "second"), QByteArray("second\n"));
+    QCOMPARE(read(dir.path(), "unrelated"), QByteArray("private working bytes\r\n"));
+    QVERIFY(git(dir.path(), {"diff", "--cached", "--name-only"}).isEmpty());
+    QVERIFY(git(dir.path(), {"diff", "--name-only"}).isEmpty());
+  }
+  void genericTargetsAndOwnersFailBeforeAnyReplay() {
+    QTemporaryDir dir; const auto base = init(dir.path());
+    const auto first = commit(dir.path(), "first", "first\n", "First");
+    const auto head = commit(dir.path(), "second", "second\n", "Second");
+    git(dir.path(), {"branch", "destination", base}); git(dir.path(), {"branch", "boundary", base});
+    const auto beforeIndex = read(dir.path(), ".git/index");
+    auto review = git::InteractiveRebase::inspect(dir.path(), first, false, "destination", "boundary"); QVERIFY(review.ok());
+    git(dir.path(), {"update-ref", "refs/heads/destination", first});
+    QVERIFY(!git::InteractiveRebase::start(review.plan, review.plan.entries, false, false).ok());
+    git(dir.path(), {"update-ref", "refs/heads/destination", base});
+    git(dir.path(), {"update-ref", "refs/heads/boundary", first});
+    QVERIFY(!git::InteractiveRebase::start(review.plan, review.plan.entries, false, false).ok());
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), head.toLatin1()); QCOMPARE(read(dir.path(), ".git/index"), beforeIndex);
+    for (const auto name : {"git-manager-historical-changes.json", "git-manager-native-replay.json"}) {
+      write(dir.path(), ".git/" + QString(name), "owned operation\n");
+      QVERIFY(!git::InteractiveRebase::inspect(dir.path(), first).ok());
+      QVERIFY(QFile::remove(dir.filePath(".git/" + QString(name))));
+    }
+    QVERIFY(!QFileInfo::exists(dir.filePath(".git/rebase-merge")));
+  }
+  void genericOntoRequiresExplicitUiReview() {
+    QTemporaryDir dir; const auto base = init(dir.path());
+    git(dir.path(), {"checkout", "-b", "destination", base});
+    const auto target = commit(dir.path(), "target", "target\n", "Target");
+    git(dir.path(), {"checkout", "main"}); const auto first = commit(dir.path(), "first", "first\n", "First");
+    QPointer<InteractiveRebaseDialog> dialog = new InteractiveRebaseDialog(git::Repository::open(dir.path()), first);
+    dialog->show();
+    auto start = dialog->findChild<QPushButton *>("StartInteractiveRebase");
+    auto review = dialog->findChild<QPushButton *>("ReviewInteractiveRebaseTargets");
+    auto onto = dialog->findChild<QLineEdit *>("InteractiveRebaseOnto");
+    QVERIFY(start && review && onto);
+    QTRY_VERIFY_WITH_TIMEOUT(start->isEnabled(), 10000);
+    onto->setText("destination"); QVERIFY(!start->isEnabled());
+    QTest::mouseClick(review, Qt::LeftButton);
+    QTRY_VERIFY_WITH_TIMEOUT(start->isEnabled(), 10000);
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QVERIFY(QDir().mkpath(shots));
+      QVERIFY(dialog->grab().save(QDir(shots).filePath("interactive-rebase-onto.png")));
+    }
+    QTest::mouseClick(start, Qt::LeftButton);
+    QTRY_VERIFY_WITH_TIMEOUT(dialog.isNull(), 20000);
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD^"}), target.toLatin1());
+    QCOMPARE(read(dir.path(), "first"), QByteArray("first\n")); QCOMPARE(read(dir.path(), "target"), QByteArray("target\n"));
+  }
+  void nativeMergeEditReopenAndChildSquashKeepTwoParents() {
+    QTemporaryDir dir; const auto root = init(dir.path());
+    git(dir.path(), {"checkout", "-b", "side", root}); const auto side = commit(dir.path(), "side", "side\n", "Side");
+    git(dir.path(), {"checkout", "main"}); const auto main = commit(dir.path(), "main", "main\n", "Main");
+    git(dir.path(), {"merge", "--no-ff", "side", "-m", "Merge"});
+    const auto merge = QString::fromLatin1(git(dir.path(), {"rev-parse", "HEAD"}));
+    const auto child = commit(dir.path(), "child", "child\n", "Child");
+    git(dir.path(), {"config", "notes.rewriteRef", "refs/notes/commits"});
+    git(dir.path(), {"notes", "add", "-m", "Merge note", merge});
+    write(dir.path(), ".git/hooks/post-rewrite", "#!/bin/sh\nif test \"$1\" = rebase; then cat > \"$(git rev-parse --git-path b114-rewrite-map)\"; else cat >/dev/null; fi\n");
+    QVERIFY(QFile::setPermissions(dir.filePath(".git/hooks/post-rewrite"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    auto review = git::InteractiveRebase::inspect(dir.path(), merge); QVERIFY2(review.ok(), qPrintable(review.error));
+    auto entries = review.plan.entries;
+    for (auto &entry : entries) { if (entry.id == merge) { QVERIFY(entry.merge); entry.action = "edit"; } if (entry.id == child) entry.action = "squash"; }
+    auto result = git::InteractiveRebase::start(review.plan, entries, false, false);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(result.state.active); QVERIFY(result.state.editPaused); QVERIFY(result.state.stepPaused);
+    const auto pausedParents = git(dir.path(), {"show", "-s", "--format=%P", "HEAD"}); QCOMPARE(pausedParents.split(' ').size(), 2);
+    QCOMPARE(pausedParents.split(' ')[0], main.toLatin1());
+    write(dir.path(), "amended", "merge amendment\n"); git(dir.path(), {"add", "amended"});
+    auto reopened = git::InteractiveRebase::status(dir.path()); QVERIFY(reopened.ok());
+    result = git::InteractiveRebase::resume(reopened.state, git::InteractiveRebase::Amend, "Modified Merge");
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output));
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%P", "HEAD"}), pausedParents);
+    result = git::InteractiveRebase::resume(git::InteractiveRebase::status(dir.path()).state, git::InteractiveRebase::Continue);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%P", "HEAD"}), pausedParents);
+    QCOMPARE(git(dir.path(), {"rev-parse", "side"}), side.toLatin1());
+    const auto final = git(dir.path(), {"rev-parse", "HEAD"});
+    const auto mappings = read(dir.path(), ".git/b114-rewrite-map");
+    QVERIFY2(mappings.contains(merge.toLatin1() + ' ' + final), mappings.constData());
+    QVERIFY2(mappings.contains(child.toLatin1() + ' ' + final), mappings.constData());
+    QCOMPARE(git(dir.path(), {"notes", "show", "HEAD"}), QByteArray("Merge note"));
+    QCOMPARE(read(dir.path(), "amended"), QByteArray("merge amendment\n")); QCOMPARE(read(dir.path(), "child"), QByteArray("child\n"));
+    QVERIFY(git(dir.path(), {"status", "--porcelain"}).isEmpty());
+  }
+  void nativeMergeRewordAndUnsupportedMergeSquashGuard() {
+    QTemporaryDir dir; const auto root = init(dir.path());
+    git(dir.path(), {"checkout", "-b", "side", root}); commit(dir.path(), "side", "side\n", "Side");
+    git(dir.path(), {"checkout", "main"}); commit(dir.path(), "main", "main\n", "Main");
+    git(dir.path(), {"merge", "--no-ff", "side", "-m", "Merge"});
+    const auto merge = QString::fromLatin1(git(dir.path(), {"rev-parse", "HEAD"}));
+    const auto tree = git(dir.path(), {"rev-parse", "HEAD^{tree}"});
+    auto review = git::InteractiveRebase::inspect(dir.path(), merge); QVERIFY(review.ok());
+    auto entries = review.plan.entries;
+    for (auto &entry : entries) if (entry.merge) entry.action = "squash";
+    QVERIFY(!git::InteractiveRebase::start(review.plan, entries, false, false).ok());
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), merge.toLatin1());
+    entries = review.plan.entries;
+    for (auto &entry : entries) if (entry.merge) { entry.action = "reword"; entry.message = "Reviewed merge message\n"; }
+    const auto result = git::InteractiveRebase::start(review.plan, entries, false, false);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output));
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%P", "HEAD"}).split(' ').size(), 2);
+    QCOMPARE(git(dir.path(), {"rev-parse", "HEAD^{tree}"}), tree);
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%B", "HEAD"}), QByteArray("Reviewed merge message"));
+  }
+  void savedChangesSurviveDroppedStashAndGc_data() {
+    QTest::addColumn<bool>("abort");
+    QTest::newRow("continue after drop and gc") << false;
+    QTest::newRow("abort after drop and gc") << true;
+  }
+  void savedChangesSurviveDroppedStashAndGc() {
+    QFETCH(bool, abort); QTemporaryDir dir; init(dir.path());
+    const auto selected = commit(dir.path(), "selected", "selected\n", "Selected");
+    commit(dir.path(), "tail", "tail\n", "Tail");
+    write(dir.path(), "base.txt", "staged\r\n"); git(dir.path(), {"add", "base.txt"});
+    write(dir.path(), "base.txt", "working\r\nwithout final newline");
+    write(dir.path(), "private", QByteArray("private\0bytes", 13));
+    const auto index = git(dir.path(), {"ls-files", "--stage", "-z"});
+    const auto working = read(dir.path(), "base.txt"), untracked = read(dir.path(), "private");
+    const auto review = git::InteractiveRebase::inspect(dir.path(), selected, true); QVERIFY(review.ok());
+    auto entries = review.plan.entries; entries[0].action = "edit";
+    auto result = git::InteractiveRebase::startWithStash(review.plan, entries, false, false);
+    QVERIFY2(result.ok(), qPrintable(result.error)); QVERIFY(result.state.active);
+    const auto stash = result.state.savedChanges;
+    QCOMPARE(git(dir.path(), {"for-each-ref", "--format=%(objectname)", "refs/git-manager/reword-stash/"}), stash.toLatin1());
+    git(dir.path(), {"stash", "drop", "stash@{0}"});
+    git(dir.path(), {"reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all"});
+    git(dir.path(), {"gc", "--prune=now"});
+    git(dir.path(), {"cat-file", "-e", stash + "^{commit}"});
+    const auto reopened = git::InteractiveRebase::status(dir.path());
+    QVERIFY2(reopened.ok(), qPrintable(reopened.error)); QCOMPARE(reopened.state.savedChanges, stash);
+    result = git::InteractiveRebase::resume(reopened.state,
+        abort ? git::InteractiveRebase::Abort : git::InteractiveRebase::Continue);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output)); QVERIFY(!result.state.active);
+    QCOMPARE(git(dir.path(), {"ls-files", "--stage", "-z"}), index);
+    QCOMPARE(read(dir.path(), "base.txt"), working); QCOMPARE(read(dir.path(), "private"), untracked);
+    QVERIFY(git(dir.path(), {"for-each-ref", "--format=%(refname)", "refs/git-manager/reword-stash/"}).isEmpty());
+    QVERIFY(git(dir.path(), {"stash", "list", "--format=%H"}).contains(stash.toLatin1()));
+    QVERIFY(!QFileInfo::exists(dir.filePath(".git/git-manager/reword-changes.json")));
+  }
+  void dirtyRewordRestoresBytesAndStaging_data() {
+    QTest::addColumn<bool>("abort");
+    QTest::newRow("reword and restore") << false;
+    QTest::newRow("edit reopen abort and restore") << true;
+  }
+  void dirtyRewordRestoresBytesAndStaging() {
+    QFETCH(bool, abort); QTemporaryDir dir; init(dir.path());
+    const auto selected = commit(dir.path(), "selected", "selected\n", "Selected");
+    commit(dir.path(), "tail", "tail\n", "Tail");
+    const auto head = git(dir.path(), {"rev-parse", "HEAD"});
+    write(dir.path(), "base.txt", "staged\r\n"); git(dir.path(), {"add", "base.txt"});
+    write(dir.path(), "base.txt", "working\r\nwithout final newline");
+    write(dir.path(), "private", QByteArray("private\0bytes", 13));
+    const auto index = git(dir.path(), {"ls-files", "--stage", "-z"});
+    const auto working = read(dir.path(), "base.txt"), untracked = read(dir.path(), "private");
+    QVERIFY(!git::InteractiveRebase::inspect(dir.path(), selected).ok());
+    const auto reviewed = git::InteractiveRebase::inspect(dir.path(), selected, true);
+    QVERIFY2(reviewed.ok(), qPrintable(reviewed.error)); QVERIFY(reviewed.plan.dirty);
+    auto entries = reviewed.plan.entries; entries[0].action = abort ? "edit" : "reword";
+    if (!abort) entries[0].message = "Reviewed draft message\n\nKept body.\n";
+    auto result = git::InteractiveRebase::startWithStash(reviewed.plan, entries, false, false);
+    QVERIFY2(result.ok(), qPrintable(result.error + result.output));
+    if (abort) {
+      QVERIFY(result.state.active); QVERIFY(!QFileInfo::exists(dir.filePath("private")));
+      const auto reopened = git::InteractiveRebase::status(dir.path());
+      QVERIFY(reopened.ok()); QVERIFY(!reopened.state.savedChanges.isEmpty());
+      const auto refused = git::InteractiveRebase::restoreChanges(dir.path());
+      QVERIFY(!refused.ok()); QVERIFY(!QFileInfo::exists(dir.filePath("private")));
+      result = git::InteractiveRebase::resume(reopened.state, git::InteractiveRebase::Abort);
+      QVERIFY2(result.ok(), qPrintable(result.error + result.output));
+      QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), head);
+    } else QCOMPARE(git(dir.path(), {"show", "-s", "--format=%B", "HEAD^"}), entries[0].message.trimmed().toUtf8());
+    QVERIFY(!result.state.active); QVERIFY(result.state.savedChanges.isEmpty());
+    QCOMPARE(git(dir.path(), {"ls-files", "--stage", "-z"}), index);
+    QCOMPARE(read(dir.path(), "base.txt"), working); QCOMPARE(read(dir.path(), "private"), untracked);
+    QVERIFY(!git(dir.path(), {"stash", "list"}).isEmpty());
+    QVERIFY(!QFileInfo::exists(dir.filePath(".git/git-manager/reword-changes.json")));
+  }
+  void dirtyRewordButtonRunsReviewedDraft() {
+    QTemporaryDir dir; init(dir.path());
+    const auto selected = commit(dir.path(), "selected", "selected\n", "Selected");
+    commit(dir.path(), "tail", "tail\n", "Tail");
+    write(dir.path(), "base.txt", "staged\n"); git(dir.path(), {"add", "base.txt"});
+    write(dir.path(), "base.txt", "working\n"); write(dir.path(), "private", "untracked\n");
+    const auto index = git(dir.path(), {"ls-files", "--stage", "-z"});
+    QPointer<InteractiveRebaseDialog> dialog = new InteractiveRebaseDialog(git::Repository::open(dir.path()), selected);
+    dialog->prepareAction("reword", {selected}); dialog->show();
+    auto button = dialog->findChild<QPushButton *>("StashStartInteractiveRebase");
+    auto message = dialog->findChild<QPlainTextEdit *>("InteractiveRebaseMessage");
+    auto plan = dialog->findChild<QTreeWidget *>("InteractiveRebasePlan");
+    QTRY_VERIFY_WITH_TIMEOUT(button->isVisible() && button->isEnabled(), 15000);
+    QCOMPARE(plan->currentItem()->data(0, Qt::UserRole).toString(), selected);
+    message->setPlainText("Draft from the actual Reword button");
+    QTest::mouseClick(button, Qt::LeftButton);
+    QTRY_VERIFY_WITH_TIMEOUT(dialog.isNull(), 30000);
+    QCOMPARE(git(dir.path(), {"show", "-s", "--format=%s", "HEAD^"}), QByteArray("Draft from the actual Reword button"));
+    QCOMPARE(git(dir.path(), {"ls-files", "--stage", "-z"}), index);
+    QCOMPARE(read(dir.path(), "base.txt"), QByteArray("working\n"));
+    QCOMPARE(read(dir.path(), "private"), QByteArray("untracked\n"));
+  }
+  void failedRestoreRetainsExactStashAndDoesNotRetryOnReopen() {
+    QTemporaryDir dir; init(dir.path());
+    const auto selected = commit(dir.path(), "selected", "selected\n", "Selected");
+    commit(dir.path(), "tail", "tail\n", "Tail");
+    write(dir.path(), "base.txt", "staged draft\n"); git(dir.path(), {"add", "base.txt"});
+    write(dir.path(), "base.txt", "working draft\n"); write(dir.path(), "private", "untracked bytes\n");
+    const auto reviewed = git::InteractiveRebase::inspect(dir.path(), selected, true); QVERIFY(reviewed.ok());
+    auto entries = reviewed.plan.entries; entries[0].action = "edit";
+    auto result = git::InteractiveRebase::startWithStash(reviewed.plan, entries, false, false);
+    QVERIFY2(result.ok(), qPrintable(result.error)); QVERIFY(result.state.active);
+    const auto savedOid = result.state.savedChanges; QVERIFY(!savedOid.isEmpty());
+    write(dir.path(), "base.txt", "changed during reviewed edit\n"); git(dir.path(), {"add", "base.txt"});
+    git(dir.path(), {"commit", "--amend", "--no-edit"});
+    const auto paused = git::InteractiveRebase::status(dir.path()); QVERIFY(paused.ok());
+    result = git::InteractiveRebase::resume(paused.state, git::InteractiveRebase::Continue);
+    QVERIFY(!result.ok()); QVERIFY(!result.state.active);
+    QCOMPARE(result.state.savedChanges, savedOid);
+    const auto stateBefore = git(dir.path(), {"status", "--porcelain=v1", "-z"});
+    const auto bytesBefore = read(dir.path(), "base.txt");
+    const auto reopened = git::InteractiveRebase::status(dir.path()); QVERIFY(reopened.ok());
+    QCOMPARE(reopened.state.savedChanges, savedOid);
+    const auto refused = git::InteractiveRebase::restoreChanges(dir.path()); QVERIFY(!refused.ok());
+    QCOMPARE(git(dir.path(), {"status", "--porcelain=v1", "-z"}), stateBefore);
+    QCOMPARE(read(dir.path(), "base.txt"), bytesBefore);
+    QVERIFY(git(dir.path(), {"stash", "list", "--format=%H"}).contains(savedOid.toLatin1()));
+    QCOMPARE(git(dir.path(), {"show", savedOid + "^2:base.txt"}), QByteArray("staged draft"));
+    QCOMPARE(git(dir.path(), {"show", savedOid + ":base.txt"}), QByteArray("working draft"));
+    QCOMPARE(git(dir.path(), {"show", savedOid + "^3:private"}), QByteArray("untracked bytes"));
+  }
   void historicalAuthorPreservesOtherIdentitiesAndHandlesEmptyCommits_data() {
     QTest::addColumn<bool>("empty");
     QTest::newRow("normal preserve author date") << false;
@@ -550,8 +796,10 @@ private slots:
     git(dir.path(), {"merge", "--no-ff", "side", "-m", "Merge Side"});
     const auto original = git(dir.path(), {"rev-parse", "HEAD"});
     auto plan = git::InteractiveRebase::inspect(dir.path(), first); QVERIFY2(plan.ok(), qPrintable(plan.error)); QVERIFY(plan.plan.containsMerges);
-    auto denied = git::InteractiveRebase::start(plan.plan, plan.plan.entries, false, false);
-    QVERIFY(!denied.ok()); QCOMPARE(git(dir.path(), {"rev-parse", "HEAD"}), original);
+    const auto preserved = git::InteractiveRebase::start(plan.plan, plan.plan.entries, false, false);
+    QVERIFY2(preserved.ok(), qPrintable(preserved.error + preserved.output));
+    QCOMPARE(git(dir.path(), {"rev-list", "--merges", "--count", base + "..HEAD"}), QByteArray("1"));
+    git(dir.path(), {"reset", "--hard", QString::fromLatin1(original)});
     auto invalid = plan.plan.entries; invalid[0].action = "squash";
     QVERIFY(!git::InteractiveRebase::start(plan.plan, invalid, true, false).ok());
     write(dir.path(), "main-one", "dirty\n"); QVERIFY(!git::InteractiveRebase::inspect(dir.path(), first).ok());

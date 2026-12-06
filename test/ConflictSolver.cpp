@@ -12,6 +12,15 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QPointer>
+#include <QTimer>
+#include <QMessageBox>
+#include <QComboBox>
+#include <QSignalSpy>
+#include <QScopeGuard>
+#ifdef Q_OS_UNIX
+#include <signal.h>
+#include <sys/resource.h>
+#endif
 
 class TestConflictSolver : public QObject {
   Q_OBJECT
@@ -25,6 +34,16 @@ class TestConflictSolver : public QObject {
   }
   static QByteArray read(const QString &path) {
     QFile f(path); if (!f.open(QIODevice::ReadOnly)) qFatal("Fixture read failed"); return f.readAll();
+  }
+  static void answerNextQuestion(QMessageBox::StandardButton answer) {
+    QTimer::singleShot(0, [answer] {
+      auto box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (box && box->button(answer)) box->button(answer)->click();
+    });
+  }
+  static void discard(ConflictSolverDialog &dialog) {
+    answerNextQuestion(QMessageBox::Discard);
+    dialog.reject();
   }
   static void fixture(const QString &root, const QByteArray &base = "base\n", const QByteArray &ours = "ours\n", const QByteArray &theirs = "theirs\n", bool deletion = false, const QString &name = "conflict.txt") {
     if (name.contains('/')) QDir(root).mkpath(QFileInfo(name).path());
@@ -43,6 +62,317 @@ class TestConflictSolver : public QObject {
     if (git(root, {"ls-files", "--unmerged"}).isEmpty()) qFatal("Fixture failed to produce a conflict");
   }
 private slots:
+  void partialWorkingSaveReopensWithoutResolving_data() {
+    QTest::addColumn<bool>("crlf");
+    QTest::newRow("LF") << false; QTest::newRow("CRLF") << true;
+  }
+  void partialWorkingSaveReopensWithoutResolving() {
+    QFETCH(bool, crlf);
+    Test::ScratchRepository repo; const auto root = repo->workdir().path();
+    write(QDir(root).filePath(".gitattributes"), "conflict.txt -text\n");
+    const QByteArray eol = crlf ? "\r\n" : "\n";
+    QByteArray base = QByteArray::fromHex("efbbbf") + "header" + eol + "first base" + eol;
+    for (int i = 0; i < 14; ++i) base += "context " + QByteArray::number(i) + eol;
+    base += "last base";
+    auto ours = base, theirs = base;
+    ours.replace("first base", "first left"); ours.replace("last base", "last left");
+    theirs.replace("first base", "first right"); theirs.replace("last base", "last right");
+    fixture(root, base, ours, theirs);
+    git::ConflictSolverSnapshot original;
+    QVERIFY(git::ConflictSolverState::load(root, "conflict.txt", original).isEmpty());
+    ConflictSolverDialog dialog(repo, "conflict.txt"); dialog.show();
+    QTRY_VERIFY(dialog.isVisible());
+    QCOMPARE(dialog.findChild<QComboBox *>("ConflictBlocks")->count(), 2);
+    dialog.findChild<QPushButton *>("ConflictTakeLeft")->click();
+    QCOMPARE(dialog.findChild<QComboBox *>("ConflictBlocks")->count(), 1);
+    auto editor = dialog.findChild<TextEditor *>("ConflictResult");
+    const auto partial = editor->get_text_range(0, editor->textLength());
+    QVERIFY(partial.contains("first left")); QVERIFY(partial.contains("<<<<<<<"));
+    write(QDir(root).filePath("other.txt"), "unrelated staged\n"); git(root, {"add", "other.txt"});
+    write(QDir(root).filePath("other.txt"), "unrelated working\n");
+    const auto indexBytes = read(original.indexPath), refs = git(root, {"show-ref"});
+    const auto unmerged = git(root, {"ls-files", "--unmerged", "-z"});
+    QSignalSpy saved(&dialog, &ConflictSolverDialog::workingSaved), resolved(&dialog, &ConflictSolverDialog::resolved);
+    editor->QWidget::setFocus(Qt::OtherFocusReason); dialog.activateWindow();
+    QTRY_VERIFY(editor->hasFocus());
+    QTest::keyClick(editor, Qt::Key_S, Qt::ControlModifier);
+    QTRY_COMPARE(saved.count(), 1);
+    QCOMPARE(resolved.count(), 0); QVERIFY(dialog.isVisible());
+    QVERIFY(!dialog.findChild<QPushButton *>("ConflictSaveResolved")->isEnabled());
+    QCOMPARE(read(QDir(root).filePath("conflict.txt")), partial);
+    QCOMPARE(read(original.indexPath), indexBytes);
+    QCOMPARE(git(root, {"ls-files", "--unmerged", "-z"}), unmerged);
+    QCOMPARE(git(root, {"show-ref"}), refs);
+    QProcess continuation; continuation.start("git", {"-C", root, "-c", "core.editor=true", "merge", "--continue"});
+    QVERIFY(continuation.waitForFinished(30000)); QVERIFY(continuation.exitCode() != 0);
+    QCOMPARE(git(root, {"show-ref"}), refs);
+    dialog.reject(); QVERIFY(!dialog.isVisible());
+    git::ConflictSolverSnapshot reopened;
+    QVERIFY(git::ConflictSolverState::load(root, "conflict.txt", reopened).isEmpty());
+    QCOMPARE(reopened.working.bytes, partial);
+    QCOMPARE(reopened.base.bytes, original.base.bytes); QCOMPARE(reopened.ours.bytes, ours); QCOMPARE(reopened.theirs.bytes, theirs);
+    ConflictSolverDialog fresh(repo, "conflict.txt"); fresh.show();
+    QCOMPARE(fresh.findChild<QComboBox *>("ConflictBlocks")->count(), 1);
+    fresh.findChild<QPushButton *>("ConflictTakeRight")->click();
+    QVERIFY(fresh.findChild<QPushButton *>("ConflictSaveResolved")->isEnabled());
+    fresh.findChild<QPushButton *>("ConflictSaveResolved")->click();
+    QCOMPARE(fresh.result(), int(QDialog::Accepted));
+    auto expected = ours; expected.replace("last left", "last right");
+    QCOMPARE(read(QDir(root).filePath("conflict.txt")), expected);
+    QCOMPARE(git(root, {"show", ":conflict.txt"}), expected);
+    QVERIFY(git(root, {"ls-files", "--unmerged"}).isEmpty());
+    QCOMPARE(git(root, {"show", ":other.txt"}), QByteArray("unrelated staged\n"));
+    QCOMPARE(read(QDir(root).filePath("other.txt")), QByteArray("unrelated working\n"));
+    QVERIFY(QFileInfo::exists(QDir(root).filePath(".git/MERGE_HEAD")));
+  }
+  void closeOffersWorkingSaveDiscardAndCancel_data() {
+    QTest::addColumn<int>("answer");
+    QTest::newRow("save") << int(QMessageBox::Save);
+    QTest::newRow("discard") << int(QMessageBox::Discard);
+    QTest::newRow("cancel") << int(QMessageBox::Cancel);
+  }
+  void closeOffersWorkingSaveDiscardAndCancel() {
+    QFETCH(int, answer);
+    Test::ScratchRepository repo; const auto root = repo->workdir().path(); fixture(root);
+    git::ConflictSolverSnapshot snapshot;
+    QVERIFY(git::ConflictSolverState::load(root, "conflict.txt", snapshot).isEmpty());
+    ConflictSolverDialog dialog(repo, "conflict.txt"); dialog.show();
+    auto editor = dialog.findChild<TextEditor *>("ConflictResult");
+    const auto draft = QByteArray::fromHex("efbbbf") + "manual progress\r\n" + snapshot.working.bytes;
+    editor->setTargetRange(0, editor->textLength()); editor->replaceTarget(draft.size(), draft.constData());
+    const auto index = read(snapshot.indexPath);
+    answerNextQuestion(static_cast<QMessageBox::StandardButton>(answer)); dialog.reject();
+    QCOMPARE(dialog.isVisible(), answer == QMessageBox::Cancel);
+    QCOMPARE(read(QDir(root).filePath("conflict.txt")), answer == QMessageBox::Save ? draft : snapshot.working.bytes);
+    QCOMPARE(read(snapshot.indexPath), index);
+    QVERIFY(!git(root, {"ls-files", "--unmerged"}).isEmpty());
+    if (answer == QMessageBox::Cancel) discard(dialog);
+  }
+  void workingSaveGuardsRetainDraftAndUnmergedIndex() {
+    Test::ScratchRepository repo; const auto root = repo->workdir().path(); fixture(root);
+    git::ConflictSolverSnapshot snapshot;
+    QVERIFY(git::ConflictSolverState::load(root, "conflict.txt", snapshot).isEmpty());
+    auto result = snapshot.working; result.bytes = "manual prefix\r\n" + result.bytes;
+    const auto index = read(snapshot.indexPath);
+    write(snapshot.indexPath + ".lock", "foreign lock");
+    QVERIFY(!git::ConflictSolverState::saveWorking(snapshot, result).isEmpty());
+    QCOMPARE(read(snapshot.indexPath), index); QCOMPARE(read(QDir(root).filePath("conflict.txt")), snapshot.working.bytes);
+    QVERIFY(QFile::remove(snapshot.indexPath + ".lock"));
+    git(root, {"branch", "draft-other-head"}); git(root, {"symbolic-ref", "HEAD", "refs/heads/draft-other-head"});
+    QVERIFY(!git::ConflictSolverState::saveWorking(snapshot, result).isEmpty());
+    QCOMPARE(read(snapshot.indexPath), index); QCOMPARE(read(QDir(root).filePath("conflict.txt")), snapshot.working.bytes);
+    git(root, {"symbolic-ref", "HEAD", QString::fromUtf8(snapshot.symbolicHead.trimmed())});
+    write(QDir(root).filePath("conflict.txt"), "outside edit\n");
+    QVERIFY(!git::ConflictSolverState::saveWorking(snapshot, result).isEmpty());
+    QCOMPARE(read(QDir(root).filePath("conflict.txt")), QByteArray("outside edit\n"));
+    QCOMPARE(read(snapshot.indexPath), index);
+    write(QDir(root).filePath("conflict.txt"), snapshot.working.bytes);
+    git(root, {"add", "conflict.txt"}); const auto resolvedIndex = read(snapshot.indexPath);
+    QVERIFY(!git::ConflictSolverState::saveWorking(snapshot, result).isEmpty());
+    QCOMPARE(read(snapshot.indexPath), resolvedIndex); QCOMPARE(read(QDir(root).filePath("conflict.txt")), snapshot.working.bytes);
+  }
+#ifdef Q_OS_UNIX
+  void workingSaveWriteFailureRetainsDraft() {
+    Test::ScratchRepository repo; const auto root = repo->workdir().path();
+    fixture(root, "base\n", "ours\n", "theirs\n", false, "protected/conflict.txt");
+    git::ConflictSolverSnapshot snapshot;
+    QVERIFY(git::ConflictSolverState::load(root, "protected/conflict.txt", snapshot).isEmpty());
+    auto result = snapshot.working; result.bytes = "retained partial draft\n" + result.bytes;
+    const auto index = read(snapshot.indexPath);
+    const auto working = read(QDir(root).filePath("protected/conflict.txt"));
+    struct rlimit originalLimit;
+    QVERIFY(getrlimit(RLIMIT_FSIZE, &originalLimit) == 0);
+    struct sigaction originalSignal, ignoredSignal = {};
+    ignoredSignal.sa_handler = SIG_IGN;
+    sigemptyset(&ignoredSignal.sa_mask);
+    QVERIFY(sigaction(SIGXFSZ, &ignoredSignal, &originalSignal) == 0);
+    bool limited = false;
+    int restoredLimit = -1, restoredSignal = -1;
+    QString error;
+    {
+      const auto restore = qScopeGuard([&] {
+        restoredLimit = setrlimit(RLIMIT_FSIZE, &originalLimit);
+        restoredSignal = sigaction(SIGXFSZ, &originalSignal, nullptr);
+      });
+      auto limit = originalLimit;
+      limit.rlim_cur = 0;
+      limited = setrlimit(RLIMIT_FSIZE, &limit) == 0;
+      // Unlike directory permissions, the file-size limit also constrains
+      // privileged builders. Empty index.lock creation and Git reads succeed;
+      // writing the nonempty Working draft to QSaveFile fails with EFBIG.
+      if (limited) error = git::ConflictSolverState::saveWorking(snapshot, result);
+    }
+    QVERIFY(limited);
+    QCOMPARE(restoredLimit, 0); QCOMPARE(restoredSignal, 0);
+    QVERIFY2(!error.isEmpty(), "The Working draft must fail its actual filesystem write.");
+    QCOMPARE(read(snapshot.indexPath), index);
+    QCOMPARE(read(QDir(root).filePath("protected/conflict.txt")), working);
+    QCOMPARE(snapshot.working.bytes, working);
+    QVERIFY(!git(root, {"ls-files", "--unmerged"}).isEmpty());
+  }
+#endif
+  void workingSaveUiFailureRetainsTextAndCanRetry() {
+    Test::ScratchRepository repo; const auto root = repo->workdir().path(); fixture(root);
+    git::ConflictSolverSnapshot snapshot;
+    QVERIFY(git::ConflictSolverState::load(root, "conflict.txt", snapshot).isEmpty());
+    ConflictSolverDialog dialog(repo, "conflict.txt"); dialog.show();
+    auto editor = dialog.findChild<TextEditor *>("ConflictResult");
+    const auto draft = QByteArray::fromHex("efbbbf") + "partial user edit\r\n" + snapshot.working.bytes;
+    editor->setTargetRange(0, editor->textLength()); editor->replaceTarget(draft.size(), draft.constData());
+    QSignalSpy saved(&dialog, &ConflictSolverDialog::workingSaved), resolved(&dialog, &ConflictSolverDialog::resolved);
+    const auto index = read(snapshot.indexPath);
+    write(snapshot.indexPath + ".lock", "foreign lock");
+    answerNextQuestion(QMessageBox::Save); dialog.reject();
+    QTRY_VERIFY(dialog.findChild<QMessageBox *>("GitOperationErrorDialog"));
+    QVERIFY(dialog.isVisible());
+    QCOMPARE(saved.count(), 0); QCOMPARE(resolved.count(), 0);
+    QCOMPARE(editor->get_text_range(0, editor->textLength()), draft);
+    QCOMPARE(read(QDir(root).filePath("conflict.txt")), snapshot.working.bytes);
+    QCOMPARE(read(snapshot.indexPath), index);
+    dialog.findChild<QMessageBox *>("GitOperationErrorDialog")->accept();
+    QVERIFY(QFile::remove(snapshot.indexPath + ".lock"));
+    dialog.findChild<QPushButton *>("ConflictSaveWorking")->click();
+    QCOMPARE(saved.count(), 1); QCOMPARE(resolved.count(), 0);
+    QCOMPARE(read(QDir(root).filePath("conflict.txt")), draft);
+    QCOMPARE(read(snapshot.indexPath), index);
+    QVERIFY(!dialog.findChild<QPushButton *>("ConflictSaveWorking")->isEnabled());
+    QVERIFY(!dialog.findChild<QPushButton *>("ConflictSaveResolved")->isEnabled());
+    dialog.reject(); QVERIFY(!dialog.isVisible());
+  }
+  void perBlockChoicesPreserveCleanContextAndUndo_data() {
+    QTest::addColumn<bool>("crlf");
+    QTest::newRow("LF") << false;
+    QTest::newRow("CRLF") << true;
+  }
+  void perBlockChoicesPreserveCleanContextAndUndo() {
+    QFETCH(bool, crlf);
+    Test::ScratchRepository repo; const auto root = repo->workdir().path();
+    write(QDir(root).filePath(".gitattributes"), "conflict.txt -text\n");
+    QByteArray base = "header\nleft clean base\n";
+    for (int n = 1; n <= 3; ++n) {
+      base += "base " + QByteArray::number(n) + "\n";
+      for (int context = 0; context < 12; ++context)
+        base += "context " + QByteArray::number(n) + ":" + QByteArray::number(context) + "\n";
+    }
+    base += "right clean base\nlast without newline";
+    auto ours = base, theirs = base;
+    for (int n = 1; n <= 3; ++n) {
+      ours.replace("base " + QByteArray::number(n) + "\n", "left " + QByteArray::number(n) + "\n");
+      theirs.replace("base " + QByteArray::number(n) + "\n", "right " + QByteArray::number(n) + "\n");
+    }
+    ours.replace("left clean base", "left clean merged");
+    theirs.replace("right clean base", "right clean merged");
+    if (crlf) { base.replace("\n", "\r\n"); ours.replace("\n", "\r\n"); theirs.replace("\n", "\r\n"); }
+    fixture(root, base, ours, theirs);
+    const auto path = QDir(root).filePath("conflict.txt");
+    auto working = read(path); working.replace("header", "manual existing draft"); write(path, working);
+    const auto indexBefore = git(root, {"ls-files", "--stage", "-z"});
+    ConflictSolverDialog dialog(repo, "conflict.txt"); dialog.show();
+    QTRY_VERIFY(dialog.isVisible());
+    auto editor = dialog.findChild<TextEditor *>("ConflictResult");
+    auto bytes = [&] { return editor->get_text_range(0, editor->textLength()); };
+    QCOMPARE(bytes(), working);
+    QCOMPARE(dialog.findChild<QComboBox *>("ConflictBlocks")->count(), 3);
+    QVERIFY(dialog.findChild<QLabel *>("ConflictRightLabel")->text().contains("conflict-other"));
+    QVERIFY(!dialog.findChild<QPushButton *>("ConflictSaveResolved")->isEnabled());
+    auto click = [&](const char *name) { QTest::mouseClick(dialog.findChild<QPushButton *>(name), Qt::LeftButton); };
+    click("ConflictNext");
+    QCOMPARE(dialog.findChild<QComboBox *>("ConflictBlocks")->currentIndex(), 1);
+    QVERIFY(editor->selectionEnd() > editor->selectionStart());
+    click("ConflictPrevious");
+    click("ConflictTakeLeft");
+    QCOMPARE(dialog.findChild<QComboBox *>("ConflictBlocks")->count(), 2);
+    click("ConflictUndo");
+    QCOMPARE(bytes(), working);
+    QCOMPARE(dialog.findChild<QComboBox *>("ConflictBlocks")->count(), 3);
+    click("ConflictRedo");
+    QCOMPARE(dialog.findChild<QComboBox *>("ConflictBlocks")->count(), 2);
+    click("ConflictTakeRight");
+    click("ConflictTakeBoth");
+    QCOMPARE(dialog.findChild<QComboBox *>("ConflictBlocks")->count(), 0);
+    QVERIFY(dialog.findChild<QPushButton *>("ConflictSaveResolved")->isEnabled());
+    auto expected = base;
+    expected.replace("header", "manual existing draft");
+    expected.replace("left clean base", "left clean merged"); expected.replace("right clean base", "right clean merged");
+    const QByteArray eol = crlf ? "\r\n" : "\n";
+    expected.replace("base 1" + eol, "left 1" + eol);
+    expected.replace("base 2" + eol, "right 2" + eol);
+    expected.replace("base 3" + eol, "left 3" + eol + "right 3" + eol);
+    QCOMPARE(bytes(), expected);
+    // Native typing and Undo remain available after all block decisions.
+    editor->setTargetRange(0, 0); editor->replaceTarget(7, "manual ");
+    QCOMPARE(bytes(), QByteArray("manual ") + expected);
+    editor->undo(); QCOMPARE(bytes(), expected);
+    answerNextQuestion(QMessageBox::Cancel);
+    dialog.findChild<QPushButton *>("ConflictUseOurs")->click();
+    QCOMPARE(bytes(), expected);
+    answerNextQuestion(QMessageBox::Yes);
+    dialog.findChild<QPushButton *>("ConflictUseOurs")->click();
+    QCOMPARE(bytes(), ours);
+    click("ConflictUndo"); QCOMPARE(bytes(), expected);
+    QCOMPARE(read(path), working); QCOMPARE(git(root, {"ls-files", "--stage", "-z"}), indexBefore);
+    answerNextQuestion(QMessageBox::Cancel); dialog.reject();
+    QVERIFY(dialog.isVisible()); QCOMPARE(bytes(), expected);
+    const auto screenshotDir = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!screenshotDir.isEmpty() && !crlf) {
+      QDir().mkpath(screenshotDir);
+      QVERIFY(dialog.grab().save(QDir(screenshotDir).filePath("conflict-resolved-draft.png")));
+    }
+    click("ConflictSaveResolved"); QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(read(path), expected); QCOMPARE(git(root, {"show", ":conflict.txt"}), expected);
+    QVERIFY(git(root, {"ls-files", "--unmerged"}).isEmpty());
+  }
+  void rebaseExplainsReversedSources() {
+    Test::ScratchRepository repo; const auto root = repo->workdir().path(); fixture(root);
+    git(root, {"merge", "--abort"});
+    git(root, {"-c", "commit.gpgsign=false", "rebase", "conflict-other"}, true);
+    QVERIFY(!git(root, {"ls-files", "--unmerged"}).isEmpty());
+    ConflictSolverDialog dialog(repo, "conflict.txt");
+    QVERIFY(dialog.findChild<QLabel *>("ConflictRebaseExplanation"));
+    QVERIFY(dialog.findChild<QLabel *>("ConflictLeftLabel")->text().contains("conflict-other"));
+    QCOMPARE(dialog.findChild<TextEditor *>("ConflictOurs")->get_text_range(0, dialog.findChild<TextEditor *>("ConflictOurs")->textLength()), QByteArray("theirs\n"));
+    QTest::mouseClick(dialog.findChild<QPushButton *>("ConflictTakeRight"), Qt::LeftButton);
+    dialog.findChild<QPushButton *>("ConflictSaveResolved")->click();
+    QCOMPARE(git(root, {"show", ":conflict.txt"}), QByteArray("ours\n"));
+    // Resolving one file never continues the owning operation implicitly.
+    QVERIFY(QFileInfo::exists(QDir(root).filePath(".git/rebase-merge")));
+  }
+  void finalBlockRetainsSourceEof_data() {
+    QTest::addColumn<bool>("crlf"); QTest::addColumn<int>("choice");
+    for (bool crlf : {false, true})
+      for (int choice = 0; choice < 3; ++choice)
+        QTest::newRow(qPrintable(QString("%1-%2").arg(crlf ? "CRLF" : "LF").arg(choice))) << crlf << choice;
+  }
+  void finalBlockRetainsSourceEof() {
+    QFETCH(bool, crlf); QFETCH(int, choice);
+    Test::ScratchRepository repo; const auto root = repo->workdir().path();
+    write(QDir(root).filePath(".gitattributes"), "conflict.txt -text\n");
+    const QByteArray eol = crlf ? "\r\n" : "\n";
+    QByteArray prefix = "header" + eol + "clean base" + eol;
+    for (int row = 0; row < 14; ++row) prefix += "context " + QByteArray::number(row) + eol;
+    const auto base = prefix + "base final";
+    auto ours = prefix + "left final"; ours.replace("clean base", "clean automatically merged");
+    const auto theirs = prefix + "right final";
+    fixture(root, base, ours, theirs);
+    const auto path = QDir(root).filePath("conflict.txt");
+    auto working = read(path); working.replace("header", "manual existing header"); write(path, working);
+    ConflictSolverDialog dialog(repo, "conflict.txt"); dialog.show(); QTRY_VERIFY(dialog.isVisible());
+    auto editor = dialog.findChild<TextEditor *>("ConflictResult");
+    auto bytes = [&] { return editor->get_text_range(0, editor->textLength()); };
+    QCOMPARE(bytes(), working);
+    QCOMPARE(dialog.findChild<QComboBox *>("ConflictBlocks")->count(), 1);
+    const char *buttons[]{"ConflictTakeLeft", "ConflictTakeRight", "ConflictTakeBoth"};
+    QTest::mouseClick(dialog.findChild<QPushButton *>(buttons[choice]), Qt::LeftButton);
+    auto expected = prefix;
+    expected.replace("header", "manual existing header"); expected.replace("clean base", "clean automatically merged");
+    expected += choice == 0 ? QByteArray("left final") : choice == 1 ? QByteArray("right final") : QByteArray("left final") + eol + "right final";
+    QCOMPARE(bytes(), expected); QVERIFY(!bytes().endsWith('\n'));
+    QTest::mouseClick(dialog.findChild<QPushButton *>("ConflictUndo"), Qt::LeftButton); QCOMPARE(bytes(), working);
+    QTest::mouseClick(dialog.findChild<QPushButton *>("ConflictRedo"), Qt::LeftButton); QCOMPARE(bytes(), expected);
+    QTest::mouseClick(dialog.findChild<QPushButton *>("ConflictSaveResolved"), Qt::LeftButton);
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(read(path), expected); QCOMPARE(git(root, {"show", ":conflict.txt"}), expected);
+  }
   void rejectsRepositoryAndGitMetadataPaths() {
     Test::ScratchRepository repo; const auto root = repo->workdir().path(); fixture(root);
     git::ConflictSolverSnapshot s;
@@ -158,7 +488,14 @@ private slots:
     QVERIFY(!dialog.findChild<QLabel *>("ConflictStatus")->text().isEmpty());
     QCOMPARE(read(QDir(root).filePath("conflict.txt")), QByteArray("external draft\n"));
     QVERIFY(!git(root, {"ls-files", "--unmerged"}).isEmpty());
-    dialog.reject();
+    // The operation error opens via a queued callback. Acknowledge it before
+    // opening the discard confirmation, so it cannot steal that modal timer.
+    QTRY_VERIFY(dialog.findChild<QMessageBox *>("GitOperationErrorDialog"));
+    auto operationError = dialog.findChild<QMessageBox *>("GitOperationErrorDialog");
+    QVERIFY(operationError->button(QMessageBox::Close));
+    QTest::mouseClick(operationError->button(QMessageBox::Close), Qt::LeftButton);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    discard(dialog);
     ConflictSolverDialog fresh(repo, "conflict.txt");
     fresh.findChild<QPushButton *>("ConflictUseOurs")->click();
     editor = fresh.findChild<TextEditor *>("ConflictResult");
@@ -206,15 +543,18 @@ private slots:
     open(); QTRY_VERIFY(window->findChild<ConflictSolverDialog *>());
     auto dialog = window->findChild<ConflictSolverDialog *>();
     QTRY_VERIFY(dialog->isVisible());
-    if (qEnvironmentVariableIsSet("GIT_MANAGER_CAPTURE_CONFLICT_SOLVER"))
-      QVERIFY(dialog->grab().save(history ? "/tmp/git-manager-conflict-history.png" : "/tmp/git-manager-conflict-main.png"));
-    dialog->findChild<QPushButton *>("ConflictUseTheirs")->click(); dialog->reject();
+    const auto screenshotDir = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (!screenshotDir.isEmpty()) {
+      QDir().mkpath(screenshotDir);
+      QVERIFY(dialog->grab().save(QDir(screenshotDir).filePath(history ? "conflict-history.png" : "conflict-main.png")));
+    }
+    QTest::mouseClick(dialog->findChild<QPushButton *>("ConflictTakeRight"), Qt::LeftButton); discard(*dialog);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QCOMPARE(git(root, {"ls-files", "--stage", "-z"}), indexBytes); QCOMPARE(read(QDir(root).filePath("conflict.txt")), workingBytes);
     window->activateWindow(); open(); QTRY_VERIFY(window->findChild<ConflictSolverDialog *>());
     dialog = window->findChild<ConflictSolverDialog *>();
-    dialog->findChild<QPushButton *>("ConflictUseTheirs")->click();
-    dialog->findChild<QPushButton *>("ConflictSaveResolved")->click();
+    QTest::mouseClick(dialog->findChild<QPushButton *>("ConflictTakeRight"), Qt::LeftButton);
+    QTest::mouseClick(dialog->findChild<QPushButton *>("ConflictSaveResolved"), Qt::LeftButton);
     QCOMPARE(git(root, {"show", ":conflict.txt"}), QByteArray("theirs\n"));
     QCOMPARE(read(QDir(root).filePath("conflict.txt")), QByteArray("theirs\n"));
     window->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
