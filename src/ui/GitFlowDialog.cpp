@@ -31,6 +31,7 @@
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
 #include <QStringListModel>
+#include <QGridLayout>
 
 namespace {
 class FlowPages : public QTabWidget {
@@ -185,9 +186,23 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   });
   auto operations = new QGroupBox(this);
   operations->setFlat(true);
-  auto opForm = new QFormLayout(operations);
+  // Qt 6.4 QFormLayout corrupts its geometry array when these operation
+  // rows are repeatedly shown and hidden. A two-column grid retains the
+  // label/field layout without that dynamic form-layout code path.
+  auto opForm = new QGridLayout(operations);
   opForm->setContentsMargins(0, 0, 0, 0);
-  mOperationForm = opForm;
+  opForm->setColumnStretch(1, 1);
+  int opRow = 0;
+  auto addField = [&](const QString &text, QWidget *field) {
+    auto label = new QLabel(text, operations);
+    label->setBuddy(field);
+    mOperationLabels.insert(field, label);
+    opForm->addWidget(label, opRow, 0, Qt::AlignLeft | Qt::AlignVCenter);
+    opForm->addWidget(field, opRow++, 1);
+  };
+  auto addRow = [&](QWidget *field) {
+    opForm->addWidget(field, opRow++, 0, 1, 2);
+  };
   mTopic = new QComboBox(operations);
   mTopic->setObjectName("FlowTopic");
   mOperation = new QComboBox(operations);
@@ -345,31 +360,31 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   scroll->hide();
   mRun = new QPushButton(tr("Run Git Flow"), operations);
   mRun->setObjectName("RunGitFlow");
-  opForm->addRow(tr("Branch type"), mTopic);
-  opForm->addRow(tr("Operation"), mOperation);
-  opForm->addRow(tr("Name"), mName);
+  addField(tr("Branch type"), mTopic);
+  addField(tr("Operation"), mOperation);
+  addField(tr("Name"), mName);
   mStartNameRow = new QWidget(operations);
   mStartNameRow->setObjectName("FlowStartNameRow");
   auto startNameLayout = new QVBoxLayout(mStartNameRow);
   startNameLayout->setContentsMargins(0, 0, 0, 0);
   startNameLayout->addWidget(new QLabel(tr("Name"), mStartNameRow));
   startNameLayout->addWidget(mStartName);
-  opForm->addRow(mStartNameRow);
-  opForm->addRow(mTrackHint);
-  opForm->addRow(tr("Start from"), mStartPoint);
-  opForm->addRow(tr("Before Start"), mStartFetch);
-  opForm->addRow(mKeep);
-  opForm->addRow(mFinishStrategies);
+  addRow(mStartNameRow);
+  addRow(mTrackHint);
+  addField(tr("Start from"), mStartPoint);
+  addField(tr("Before Start"), mStartFetch);
+  addRow(mKeep);
+  addRow(mFinishStrategies);
   mFinishStrategy->hide();
-  opForm->addRow(mRebase);
-  opForm->addRow(mIntegrateStrategy);
-  opForm->addRow(tr("Commit message"), mCommitMessage);
-  opForm->addRow(mDeleteLocal);
-  opForm->addRow(mFetch);
-  opForm->addRow(mDeleteRemote);
-  opForm->addRow(tr("Tag message"), mMessage);
-  opForm->addRow(mAdvancedFinish);
-  opForm->addRow(mFinishOptions);
+  addRow(mRebase);
+  addRow(mIntegrateStrategy);
+  addField(tr("Commit message"), mCommitMessage);
+  addRow(mDeleteLocal);
+  addRow(mFetch);
+  addRow(mDeleteRemote);
+  addField(tr("Tag message"), mMessage);
+  addRow(mAdvancedFinish);
+  addRow(mFinishOptions);
   mPages->addTab(operations, tr("Branch operations"));
   layout->addWidget(mControls);
   connect(mTopic, &QComboBox::currentIndexChanged, this, &GitFlowDialog::updateNames);
@@ -656,10 +671,9 @@ void GitFlowDialog::refreshNames(const QString &requestedName) {
   mRebase->setText(tr("Force rebase"));
   mRebase->setToolTip(tr("When unchecked, use the repository's configured downstream strategy."));
   mFinishStrategy->setEnabled(finish);
-  auto form = mOperationForm;
-  auto visibility = [form](QWidget *field, bool visible) {
+  auto visibility = [this](QWidget *field, bool visible) {
     field->setVisible(visible);
-    if (auto label = form->labelForField(field)) label->setVisible(visible);
+    if (auto label = mOperationLabels.value(field)) label->setVisible(visible);
   };
   mFinishStrategy->hide();
   mFinishStrategies->setVisible(finish);

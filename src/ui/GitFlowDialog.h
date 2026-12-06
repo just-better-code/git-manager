@@ -3,6 +3,7 @@
 #define GIT_MANAGER_GITFLOWDIALOG_H
 #include "git/GitFlow.h"
 #include <QDialog>
+#include <QHash>
 class RepoView;
 class QComboBox;
 class QLineEdit;
@@ -38,7 +39,8 @@ private:
   RepoView *mView;
   git::GitFlow mFlow;
   QWidget *mControls;
-  QFormLayout *mConfigForm, *mOperationForm;
+  QFormLayout *mConfigForm;
+  QHash<QWidget *, QLabel *> mOperationLabels;
   QLabel *mHeading, *mSummary;
   QTabWidget *mPages;
   QComboBox *mPreset;

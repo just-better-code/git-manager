@@ -325,7 +325,7 @@ SideBar::SideBar(TabWidget *tabs, MainWindow *, QWidget *parent) : QWidget(paren
   connect(filter, &QLineEdit::textChanged, this, [proxy, restoreExpansion](const QString &text) {
     proxy->setFilterFixedString(text); restoreExpansion();
   });
-  auto saveExpansion = [view, filter](const QModelIndex &index, bool expanded) {
+  auto saveExpansion = [filter](const QModelIndex &index, bool expanded) {
     if (!filter->text().isEmpty() || index.parent().isValid()) return;
     auto collapsed = QSettings().value(kCollapsed).toStringList();
     const auto key = index.data(KeyRole).toString();
@@ -369,7 +369,7 @@ SideBar::SideBar(TabWidget *tabs, MainWindow *, QWidget *parent) : QWidget(paren
         repos->remove(i); return;
       }
   };
-  const auto contextMenu = [this, tabs, view, activate, newGroup, removeRecent](const QModelIndex &index,
+  const auto contextMenu = [this, tabs, activate, newGroup, removeRecent](const QModelIndex &index,
       const QPoint &globalPos, const QString &requestedAction = QString()) {
     const auto path = index.data(PathRole).toString();
     const auto group = index.data(GroupRole).toString();

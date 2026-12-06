@@ -102,7 +102,7 @@ protected:
     painter->restore();
   }
   void initStyleOption(QStyleOptionViewItem *option,
-                       const QModelIndex &index) const {
+                       const QModelIndex &index) const override {
     QStyledItemDelegate::initStyleOption(option, index);
     option->state |= QStyle::State_Active;
   }
@@ -650,7 +650,7 @@ void ReferenceView::showContextMenu(const QModelIndex &index, const QPoint &glob
     auto remove = menu.addAction(tr("Delete…"), [this, ref] { promptToDeleteBranch(ref); });
     remove->setObjectName("branch.delete"); remove->setEnabled(!ref.isHead());
     menu.addSeparator();
-    auto track = menu.addAction(tr("Set Tracked Branch…"), [this, view, ref] {
+    auto track = menu.addAction(tr("Set Tracked Branch…"), [view, ref] {
       auto dialog = new QDialog(view); dialog->setAttribute(Qt::WA_DeleteOnClose);
       dialog->setObjectName("SetTrackedBranchDialog"); dialog->setWindowTitle(tr("Set Tracked Branch"));
       auto layout = new QFormLayout(dialog);
