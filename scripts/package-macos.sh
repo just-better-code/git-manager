@@ -54,10 +54,6 @@ bin="$contents/MacOS"
 resources="$contents/Resources"
 mkdir -p "$bin/tools" "$resources/licenses"
 install -m 755 "$engine" "$bin/tools/git-flow"
-# Intel Go binaries can be completely unsigned, whereas Apple Silicon
-# executables already require an ad-hoc signature. macdeployqt signs the
-# enclosing app before our final signing pass; sign this nested helper first.
-codesign --force --sign - --timestamp=none "$bin/tools/git-flow"
 install -m 644 build/tools/git-flow-LICENSE "$resources/licenses/git-flow-LICENSE"
 install -m 644 LICENSE.md "$resources/licenses/LICENSE"
 install -m 644 rsrc/lucide/LICENSE "$resources/licenses/lucide-LICENSE"
@@ -76,32 +72,64 @@ for helper in git-manager gittyup-indexer gittyup-relauncher git-manager-commit-
   fi
 done
 # Explicit helper executable inputs tell macdeployqt to deploy the libraries
-# reachable from those executables as well as the main application.
+# reachable from those executables as well as the main application. Qt 6.8.3
+# leaves signing disabled unless -codesign is supplied.
 "$qt_deploy" "$app" -verbose=2 \
   "-executable=$bin/gittyup-indexer" "-executable=$bin/gittyup-relauncher" \
   "-executable=$bin/git-manager-commit-job" \
   "-libpath=$qt/lib" \
   "-libpath=$openssl/lib" "-libpath=$libssh2/lib"
 
-# Sign nested code first and the enclosing bundle last. Ad-hoc signing needs
-# no Apple developer identity, keychain credentials or notarization account.
-# It is not a Developer ID signature and does not confer Gatekeeper trust.
+# Finish every load-command edit before signing anything. Record a NUL-
+# separated list so paths with spaces are preserved and the same Mach-O
+# inventory is used by both passes.
+find "$contents" -type f -print0 > "$stage/bundle-files"
+: > "$stage/macho-files"
 while IFS= read -r -d '' path; do
-  if file -b "$path" | grep -q 'Mach-O'; then
+  description="$(file -b "$path")"
+  if [[ "$description" == *Mach-O* ]]; then
+    printf '%s\0' "$path" >> "$stage/macho-files"
     # No deployed binary should retain absolute build-system library paths.
     # macdeployqt rewrites the used paths; remove any unused developer RPATHs.
+    runtime_paths="$(rpaths "$path" | sort -u)"
     while IFS= read -r rpath; do
       case "$rpath" in
         /System/Library/*|/usr/lib|/usr/lib/*) ;;
         /*) install_name_tool -delete_rpath "$rpath" "$path";;
       esac
-    done < <(rpaths "$path" | sort -u)
-    codesign --force --sign - --timestamp=none "$path"
+    done <<< "$runtime_paths"
   fi
-done < <(find "$contents" -type f -print0)
+done < "$stage/bundle-files"
+test -s "$stage/macho-files"
+
+# codesign treats a bundle's principal binary as the whole bundle. Skip
+# those files in the nested-code loop and sign their containing bundles only
+# after all the nested executables/dylibs have been signed.
+framework_binary() {
+  local path="$1" current="${1%/*}" basename
+  while [[ "$current" == "$contents/"* ]]; do
+    if [[ "$current" == *.framework ]]; then
+      basename="${current##*/}"
+      basename="${basename%.framework}"
+      [[ "$path" == "$current/$basename" || "$path" == "$current/Versions/"*/"$basename" ]]
+      return $?
+    fi
+    current="${current%/*}"
+  done
+  return 1
+}
+
+# Ad-hoc signing needs no Developer ID, keychain credentials or notarization
+# account. It is not a Developer ID signature and does not confer Gatekeeper
+# trust. Sign leaf code first, framework bundles inside-out, and the app last.
+while IFS= read -r -d '' path; do
+  if [[ "$path" == "$bin/git-manager" ]] || framework_binary "$path"; then continue; fi
+  codesign --force --sign - --timestamp=none "$path"
+done < "$stage/macho-files"
+find "$contents/Frameworks" -depth -type d -name '*.framework' -print0 > "$stage/frameworks"
 while IFS= read -r -d '' framework; do
   codesign --force --sign - --timestamp=none "$framework"
-done < <(find "$contents/Frameworks" -type d -name '*.framework' -print0)
+done < "$stage/frameworks"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 

@@ -19,6 +19,7 @@
 - CI 47682452812 підтвердив 47/47 основних CTest suites на обох архітектурах Ubuntu; Workspace впав у двох перспективах через відкриття stale Working diff після вибору історичного коміту. Заборонено double-click редактора під час loading inventory, тест очікує фактичну historical scope і перевіряє відсутність stale editor. Цільові Workspace slots пройшли у Qt 6.4.2. Оскільки змінено поведінку після передачі 0.9.21, наступний пакет має 0.9.22.
 - CI 47684215105 для 0.9.22 підтвердив обидві Ubuntu, Fedora та Apple Silicon. На Intel macOS `macdeployqt` відмовив через непідписаний вкладений Go helper; `9e448207` підписує Git Flow перед deployment. Повторна матриця — 47686046815.
 - CI 47686046815 підтвердив усі Linux-пакунки та Apple Silicon DMG; Intel успішно зібрав застосунок, але DNS відмовив під час завантаження Git Flow до deployment. Додано обмежені повторні спроби мережевого завантаження та перенесено підготовку engine перед компіляцією macOS. Intel DMG ще не підтверджено.
+- CI 47689184052 для 0.9.23 підтвердив усі Linux-пакунки й Apple Silicon DMG. Intel досяг повного deployment, але `codesign` головного Mach-O обробив весь app bundle раніше від непідписаного `gittyup-relauncher`. Qt 6.8.3 не виконує codesign за замовчуванням. Виправлено порядок: усі зміни RPATH → вкладений Mach-O → framework bundles → app bundle → strict deep verify. Синтаксис і порядок перевірено на локальній shell-фікстурі, native Intel DMG потребує CI.
 
 ## B120 — Clean Working Tree та Garbage Collector
 
