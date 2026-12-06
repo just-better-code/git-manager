@@ -238,8 +238,8 @@ QString git::CommitScope::commit(const CommitScopeReview &s, const QString &mess
   if (!error.isEmpty()) return error;
   error = command(refs, "commit", "commit: ok");
   if (!error.isEmpty()) return error;
-  QFile beforePost(hookIndex); beforePost.open(QIODevice::ReadOnly);
-  const auto beforePostBytes = beforePost.readAll(); beforePost.close();
+  QByteArray beforePostBytes;
+  const bool beforeRead = CommitHooks::readIndexSnapshot(hookIndex, beforePostBytes);
   QString warnings;
   const auto post = CommitHooks::run(repository, "post-commit", {}, hookIndex, {}, CommitHooks::identity(author, committer));
   if (!post.error.isEmpty()) warnings = post.error;
@@ -250,8 +250,11 @@ QString git::CommitScope::commit(const CommitScopeReview &s, const QString &mess
     const auto rewritten = CommitHooks::run(repository, "post-rewrite", {"amend"}, hookIndex, mapping, CommitHooks::identity(author, committer));
     if (!rewritten.error.isEmpty()) warnings += (warnings.isEmpty() ? QString() : QString("\n")) + rewritten.error;
   }
-  QFile afterPost(hookIndex); afterPost.open(QIODevice::ReadOnly);
-  if (!warnings.isEmpty() || afterPost.readAll() != beforePostBytes) {
+  QByteArray afterPostBytes;
+  const bool afterRead = CommitHooks::readIndexSnapshot(hookIndex, afterPostBytes);
+  if (!beforeRead || !afterRead)
+    warnings += QObject::tr("\nCould not verify the isolated Index after post-commit hooks.");
+  if (QFileInfo::exists(hookIndex) && (!warnings.isEmpty() || afterPostBytes != beforePostBytes)) {
     retainIndex = true;
     warnings += QObject::tr("\nPost-commit hook staging is saved at '%1'. The original Index is kept.").arg(hookIndex);
   }

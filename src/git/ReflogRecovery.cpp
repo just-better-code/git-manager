@@ -10,6 +10,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSet>
+#include <QTimeZone>
 #include <algorithm>
 
 namespace {
@@ -80,7 +81,7 @@ git::ReflogSnapshot git::ReflogRecovery::inspect(const QString &directory, int p
         const auto oid = match.captured(field); if (zero(oid)) continue;
         ReflogEntry entry; entry.oid = oid; entry.source = log.name; entry.sourcePath = log.path;
         entry.actor = match.captured(3); entry.action = (field == 1 ? QObject::tr("Before: %1") : QString("%1")).arg(match.captured(6));
-        entry.time = QDateTime::fromSecsSinceEpoch(match.captured(4).toLongLong(), Qt::UTC); entry.record = fingerprint(*it);
+        entry.time = QDateTime::fromSecsSinceEpoch(match.captured(4).toLongLong(), QTimeZone::utc()); entry.record = fingerprint(*it);
         result.entries << entry;
       }
     }

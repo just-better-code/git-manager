@@ -22,6 +22,7 @@ public:
       const QString &sourceCommit = {}, bool preCommit = true, const QProcessEnvironment &identity = {});
   static QProcessEnvironment identity(const Signature &author, const Signature &committer);
   static QString standaloneIndex(const Repository &repo, const QString &indexPath);
+  static bool readIndexSnapshot(const QString &indexPath, QByteArray &bytes);
   static QString rewriteNotes(const Repository &repo, const QByteArray &mapping, const QString &indexPath);
 };
 }

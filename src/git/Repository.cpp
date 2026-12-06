@@ -14,6 +14,7 @@
 #include "Command.h"
 #include "Commit.h"
 #include "CommitHooks.h"
+#include <QFileInfo>
 #include <QTemporaryFile>
 #include <QScopeGuard>
 #include <QProcessEnvironment>
@@ -680,8 +681,8 @@ bool Repository::amend(const git::Commit &commitToAmend,
     git_error_set_str(GIT_ERROR_INDEX, "HEAD or staging changed while amend hooks were running. Review again."); return false;
   }
   if (!commitToAmend.amend(author, committer, hooks.message, tree)) return false;
-  QFile beforePost(alternatePath); beforePost.open(QIODevice::ReadOnly);
-  const auto beforePostBytes = beforePost.readAll(); beforePost.close();
+  QByteArray beforePostBytes;
+  const bool beforeRead = CommitHooks::readIndexSnapshot(alternatePath, beforePostBytes);
   QString warnings;
   const auto post = CommitHooks::run(*this, "post-commit", {}, alternatePath, {}, CommitHooks::identity(author, committer));
   if (!post.error.isEmpty()) warnings = post.error;
@@ -690,8 +691,11 @@ bool Repository::amend(const git::Commit &commitToAmend,
   if (!notes.isEmpty()) warnings += (warnings.isEmpty() ? QString() : QString("\n")) + notes;
   const auto rewritten = CommitHooks::run(*this, "post-rewrite", {"amend"}, alternatePath, mapping, CommitHooks::identity(author, committer));
   if (!rewritten.error.isEmpty()) warnings += (warnings.isEmpty() ? QString() : QString("\n")) + rewritten.error;
-  QFile afterPost(alternatePath); afterPost.open(QIODevice::ReadOnly);
-  if (!warnings.isEmpty() || afterPost.readAll() != beforePostBytes) {
+  QByteArray afterPostBytes;
+  const bool afterRead = CommitHooks::readIndexSnapshot(alternatePath, afterPostBytes);
+  if (!beforeRead || !afterRead)
+    warnings += QObject::tr("\nCould not verify the isolated Index after post-commit hooks.");
+  if (QFileInfo::exists(alternatePath) && (!warnings.isEmpty() || afterPostBytes != beforePostBytes)) {
     alternate.setAutoRemove(false);
     warnings += QObject::tr("\nPost-commit hook staging is saved at '%1'. The original Index is kept.").arg(alternatePath);
   }
@@ -814,12 +818,15 @@ Commit Repository::commit(const Signature &author, const Signature &committer,
   git_commit *commit = nullptr;
   git_commit_lookup(&commit, d->repo, &id);
   emit d->notifier->referenceUpdated(head());
-  QFile beforePost(hookIndexPath); beforePost.open(QIODevice::ReadOnly);
-  const auto beforePostBytes = beforePost.readAll(); beforePost.close();
+  QByteArray beforePostBytes;
+  const bool beforeRead = CommitHooks::readIndexSnapshot(hookIndexPath, beforePostBytes);
   const auto post = CommitHooks::run(*this, "post-commit", {}, hookIndexPath, {}, CommitHooks::identity(author, committer));
   auto warnings = post.error;
-  QFile afterPost(hookIndexPath); afterPost.open(QIODevice::ReadOnly);
-  if (!warnings.isEmpty() || afterPost.readAll() != beforePostBytes) {
+  QByteArray afterPostBytes;
+  const bool afterRead = CommitHooks::readIndexSnapshot(hookIndexPath, afterPostBytes);
+  if (!beforeRead || !afterRead)
+    warnings += QObject::tr("\nCould not verify the isolated Index after post-commit hooks.");
+  if (QFileInfo::exists(hookIndexPath) && (!warnings.isEmpty() || afterPostBytes != beforePostBytes)) {
     hookIndex.setAutoRemove(false);
     warnings += QObject::tr("\nPost-commit hook staging is saved at '%1'. The original Index is kept.").arg(hookIndexPath);
   }

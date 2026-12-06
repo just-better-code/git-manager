@@ -88,6 +88,16 @@ jobs:
             --output-junit "$GITHUB_WORKSPACE/build/ci-results.xml" \
             -R '^(GitFlow|GitFlowSequentialRecovery|FlowToolbar|FlowFinishOptions|GitFlowRemoteStart|DiscardSelection|SettingsDialog|DiffChecks|ToolbarMenus|CommandIcons|OperationErrors|LogErrorDialogs|BranchNaming|ClipboardActions|ConflictSolver|ConflictBlocks|SelectiveStash|HistoryActions|SingleInstance|FilePresentation|CommitWorkflow|CommitGraphPicker|MergeTarget|RepositoryGroups|CommitPublication|BranchTracking|InteractiveRebase|NativeHistoryRoutes|SubtreeWorkflow|SplitCheckpointGc|RenameTracking|commitMessageTemplate|PullRebase|PushWorkflow|RemoteActions|IndexStagingFailures|IndexEditorState|CommitAuthorCommitter|HotkeyPersistence|Worktrees|ReflogRecovery|NativeReplay|NativeReplayOwnership|RewordCommit|HistoricalChanges|HistoricalChangesOwnership|AtomicSaveFile)$'
 
+      - name: Capture stack trace for Git Flow UI failure
+        if: failure()
+        run: |
+          if grep -q ':GitFlowRemoteStart$' build/release/Testing/Temporary/LastTestsFailed.log 2>/dev/null; then
+            if ! command -v gdb >/dev/null; then sudo apt-get install --no-install-recommends -y gdb; fi
+            timeout 120s gdb -batch -ex run -ex 'thread apply all bt 20' --args \
+              build/release/test/GitFlowRemoteStart > build/ci-flow-backtrace.txt 2>&1 || true
+            cat build/ci-flow-backtrace.txt
+          fi
+
       - name: Verify Main and History workspaces
         run: |
           mkdir -p "$GIT_MANAGER_SCREENSHOT_DIR"
@@ -151,6 +161,7 @@ jobs:
           path: |
             build/ci-results.xml
             build/ci-workspace.txt
+            build/ci-flow-backtrace.txt
             build/release/Testing/Temporary/
             build/verification/ci/
           if-no-files-found: ignore

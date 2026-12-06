@@ -14,11 +14,13 @@ class QTabWidget;
 class QToolButton;
 class QFormLayout;
 class QRadioButton;
+class QStringListModel;
 
 class GitFlowDialog : public QDialog {
   Q_OBJECT
 public:
   explicit GitFlowDialog(RepoView *view);
+  ~GitFlowDialog() override;
   void selectOperation(const QString &topic, const QString &operation,
                        const QString &name = QString());
   void selectConfiguration();
@@ -27,6 +29,7 @@ public:
 private:
   void reload();
   void updateNames();
+  void refreshNames(const QString &requestedName = QString());
   void execute();
   void launch(const QStringList &args);
   void updatePresentation();
@@ -51,6 +54,7 @@ private:
   QComboBox *mTopic;
   QComboBox *mOperation;
   QComboBox *mName;
+  QStringListModel *mNameModel;
   QLineEdit *mStartName;
   QWidget *mStartNameRow;
   QComboBox *mStartPoint;
@@ -80,6 +84,8 @@ private:
   QPushButton *mAbort;
   QString mPreviousTopic, mPreviousOperation;
   QString mFixedName, mDefaultMessage;
+  QMetaObject::Connection mReferenceUpdates;
+  bool mRefreshingNames = false;
   bool mConfiguration = false;
 };
 #endif

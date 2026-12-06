@@ -118,6 +118,13 @@ QString git::CommitHooks::standaloneIndex(const Repository &repo, const QString 
   return {};
 }
 
+bool git::CommitHooks::readIndexSnapshot(const QString &indexPath, QByteArray &bytes) {
+  QFile file(indexPath);
+  if (!file.open(QIODevice::ReadOnly)) return false;
+  bytes = file.readAll();
+  return file.error() == QFileDevice::NoError;
+}
+
 QString git::CommitHooks::rewriteNotes(const Repository &repo, const QByteArray &mapping, const QString &indexPath) {
   auto env = QProcessEnvironment::systemEnvironment();
   for (const auto key : {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX"}) env.remove(key);

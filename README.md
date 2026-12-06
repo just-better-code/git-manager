@@ -2,7 +2,7 @@
 
 Git Manager — персональний Git-клієнт для Linux на основі [Gittyup](https://github.com/Murmele/Gittyup), який продовжує проєкт GitAhead. Він поєднує навігацію репозиторіями та гілками, зміни файлів, історію комітів, перегляд diff і Git Flow в одному робочому просторі Qt. Інтерфейс враховує сценарії SmartGit, але не заявляє повного паритету з ним.
 
-Застосунок використовує C++17, Qt 6 і libgit2. Проєкт призначений для особистого використання на Ubuntu 26.04 amd64. Вихідний код зберігає ліцензію MIT upstream-проєкту; див. [LICENSE.md](LICENSE.md). Реалізацію версії 0.9.0 схвалено; решту роботи перенесено до наступних цілей у [беклозі](docs/BACKLOG.md).
+Застосунок використовує C++17, Qt 6 і libgit2. Проєкт призначений для особистого використання; основне середовище розробки — Ubuntu 26.04 amd64, а пакування передбачено для Linux та macOS. Вихідний код зберігає ліцензію MIT upstream-проєкту; див. [LICENSE.md](LICENSE.md). Реалізацію версії 0.9.0 схвалено; решту роботи перенесено до наступних цілей у [беклозі](docs/BACKLOG.md).
 
 Реалізація Git Manager на основі Gittyup повністю згенерована Codex.
 
@@ -31,20 +31,20 @@ GitHub Actions налаштовано на створення пакетів д�
 Ubuntu/Debian/Mint:
 
 ```sh
-sudo apt install ./git-manager_0.9.20_amd64.deb
+sudo apt install ./git-manager_0.9.21_amd64.deb
 ```
 
 Fedora:
 
 ```sh
-sudo dnf install ./git-manager-0.9.20-1.x86_64.rpm
+sudo dnf install ./git-manager-0.9.21-1.x86_64.rpm
 ```
 
 AppImage (потрібен установлений Git 2.43+):
 
 ```sh
-chmod +x git-manager_0.9.20_x86_64.AppImage
-./git-manager_0.9.20_x86_64.AppImage
+chmod +x git-manager_0.9.21_x86_64.AppImage
+./git-manager_0.9.21_x86_64.AppImage
 ```
 
 Якщо FUSE недоступний, можна запустити з `APPIMAGE_EXTRACT_AND_RUN=1`. AppImage містить Qt, але використовує системну ABI та графічні драйвери; сумісність зі старішими дистрибутивами не гарантується.
