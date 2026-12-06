@@ -9,6 +9,7 @@ add_library(
   CommitGraphPicker.cpp
   CommitToolBar.cpp
   CommitEditor.cpp
+  ConflictComparison.cpp
   ConflictSolverDialog.cpp
   ContextMenuButton.cpp
   DetailView.cpp

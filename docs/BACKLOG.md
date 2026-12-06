@@ -1,5 +1,12 @@
 # Вхідні репорти
 
+## B122 — Повноцінний Conflict Solver
+
+- **Реалізовано в 0.9.23, передано для особистої перевірки.** Новий референс користувача `.reference/cr.png` передбачає повний контекст файлів Left / Working Result / Right замість показу лише активного блока в альтернативних панелях. Використано наявний Git Manager стиль, TextEditor, DiffConnections та безпечний ConflictSolverState без копіювання оформлення стороннього інтерфейсу.
+- Зв'язки source↔result та синхронна прокрутка за correspondence без штучних порожніх рядків; окремі переходи між конфліктами та звичайними відмінностями, вибір окремого блока Left/Right/Both у двох порядках, editable Result, Undo/Redo, повний Base та альтернативні компонування. Зберегти точні bytes, Save Working без staging, Save and Mark Resolved із перевірками stale HEAD/Index/Working, відсутні/binary версії.
+- Реалізацію розділено між моделлю порівняння, Qt UI та regression fixtures; центральна збірка після freeze. Не змінювати перевірений CI commit 0.9.22 до завершення його матриці.
+- Ubuntu 24.04 / Qt 6.4: ConflictSolver 37 cases, Workspace 5 cases, X11 3 cases — без відмов і пропусків; додатково перевірено кліки обох напрямних кнопок, LF/CRLF та Undo. Переглянуто чотири компонування й X11 screenshot. DEB amd64 і AppImage x86_64 0.9.23 перевірено на чистій Ubuntu 24.04; фактичне встановлення DEB, запуск обох форматів та Git Flow 2.1.0 пройшли. Артефакти в `build/packages/`, докази в `build/verification/b122/`.
+
 ## B121 — Багатоплатформне пакування
 
 - **Реалізовано у 0.9.21–0.9.22; очікує підтвердження повної нативної матриці CI.** За прямою вказівкою користувача додано DEB, RPM, AppImage для Linux x86-64/ARM64 та DMG для macOS Intel/Apple Silicon. Окремого DNF-репозиторію й платного Developer ID не налаштовано.
@@ -10,6 +17,7 @@
 - Другий нативний CI (5c3e687e) підтвердив збірку й DNF install/X11 startup Fedora 43 на обох архітектурах. Виявлені Clang-only warnings у ReferenceView/SideBar виправлено без вимкнення -Werror. Причину падіння GitFlowRemoteStart відтворено на Qt 6.4.2 x64: GDB та Valgrind вказали на пошкодження пам'яті у QFormLayout::setGeometry при повторних змінах видимості рядків. Збережено двоколонкові label/field rows з QGridLayout; 5 повторів GitFlowRemoteStart по 7 cases та 13 cases FlowFinishOptions пройшли у чистому Ubuntu 24.04. Потрібне підтвердження остаточного коміту на всіх нативних CI jobs.
 - `ecf854cc`: локально передано 0.9.21 DEB amd64 і AppImage x86_64, обидва перевірено на Ubuntu 24.04 (AppImage без системного Qt); DEB upgrade simulation 0.9.20 → 0.9.21 на Ubuntu 26.04 пройшла. CI 47682452812 підтвердив Fedora RPM обох native архітектур; файли завантажено та звірено за SHA-256. macOS ARM64 дійшов до успішного link застосунку й зупинився на порядку аргументів Apple `lipo`; виклик виправлено в package/verifier. Не оголошувати DMG перевіреним до mount/copy/startup.
 - CI 47682452812 підтвердив 47/47 основних CTest suites на обох архітектурах Ubuntu; Workspace впав у двох перспективах через відкриття stale Working diff після вибору історичного коміту. Заборонено double-click редактора під час loading inventory, тест очікує фактичну historical scope і перевіряє відсутність stale editor. Цільові Workspace slots пройшли у Qt 6.4.2. Оскільки змінено поведінку після передачі 0.9.21, наступний пакет має 0.9.22.
+- CI 47684215105 для 0.9.22 підтвердив обидві Ubuntu, Fedora та Apple Silicon. На Intel macOS `macdeployqt` відмовив через непідписаний вкладений Go helper; `9e448207` підписує Git Flow перед deployment. Повторна матриця — 47686046815.
 
 ## B120 — Clean Working Tree та Garbage Collector
 

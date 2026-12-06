@@ -7,7 +7,7 @@ class QPainter;
 
 class DiffConnections : public QWidget {
 public:
-  enum Kind { Replacement, Addition, Deletion };
+  enum Kind { Replacement, Addition, Deletion, Conflict };
   DiffConnections(QWidget *parent, std::function<void(QPainter &, const QRect &)> paint);
   static QColor fillColor(const QPalette &palette, Kind kind);
   static void paintSpan(QPainter &painter, const QPalette &palette, const QRect &rect,

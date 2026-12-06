@@ -31,20 +31,20 @@ GitHub Actions налаштовано на створення пакетів д�
 Ubuntu/Debian/Mint:
 
 ```sh
-sudo apt install ./git-manager_0.9.22_amd64.deb
+sudo apt install ./git-manager_0.9.23_amd64.deb
 ```
 
 Fedora:
 
 ```sh
-sudo dnf install ./git-manager-0.9.22-1.x86_64.rpm
+sudo dnf install ./git-manager-0.9.23-1.x86_64.rpm
 ```
 
 AppImage (потрібен установлений Git 2.43+):
 
 ```sh
-chmod +x git-manager_0.9.22_x86_64.AppImage
-./git-manager_0.9.22_x86_64.AppImage
+chmod +x git-manager_0.9.23_x86_64.AppImage
+./git-manager_0.9.23_x86_64.AppImage
 ```
 
 Якщо FUSE недоступний, можна запустити з `APPIMAGE_EXTRACT_AND_RUN=1`. AppImage містить Qt, але використовує системну ABI та графічні драйвери; сумісність зі старішими дистрибутивами не гарантується.

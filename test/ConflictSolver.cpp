@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
 #include "git/ConflictSolverState.h"
+#include "ui/ConflictComparison.h"
 #include "ui/ConflictSolverDialog.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
@@ -15,6 +16,8 @@
 #include <QTimer>
 #include <QMessageBox>
 #include <QComboBox>
+#include <QCheckBox>
+#include <QAbstractButton>
 #include <QSignalSpy>
 #include <QScopeGuard>
 #ifdef Q_OS_UNIX
@@ -62,6 +65,73 @@ class TestConflictSolver : public QObject {
     if (git(root, {"ls-files", "--unmerged"}).isEmpty()) qFatal("Fixture failed to produce a conflict");
   }
 private slots:
+  void comparisonAnchorsConflictsAndIndependentChanges_data() {
+    QTest::addColumn<QByteArray>("eol");
+    QTest::newRow("LF") << QByteArray("\n");
+    QTest::newRow("CRLF") << QByteArray("\r\n");
+  }
+  void comparisonAnchorsConflictsAndIndependentChanges() {
+    QFETCH(QByteArray, eol);
+    QByteArray source = "header\nours\ncontext\nours\nlocal\nend";
+    QByteArray result = "header\nours\ncontext\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> incoming\nmerged\nend";
+    source.replace("\n", eol); result.replace("\n", eol);
+    const auto markers = git::ConflictSolverState::conflictBlocks(result);
+    QCOMPARE(markers.size(), 1);
+    const auto comparison = conflict::compare(source, result, markers, 0);
+    QCOMPARE(comparison.spans.size(), 2);
+    QCOMPARE(comparison.blocks.size(), 1);
+    const auto &conflictSpan = comparison.spans.first();
+    QCOMPARE(conflictSpan.kind, DiffConnections::Conflict);
+    QCOMPARE(conflictSpan.conflictIndex, 0);
+    QCOMPARE(conflictSpan.sourceStart, 3); // second-identical source line
+    QCOMPARE(conflictSpan.sourceCount, 1);
+    QCOMPARE(conflictSpan.resultStart, 3);
+    QCOMPARE(conflictSpan.resultCount, 5);
+    const auto &ordinary = comparison.blocks.first();
+    QCOMPARE(ordinary.indexStart, 4);
+    QCOMPARE(ordinary.indexCount, 1);
+    QCOMPARE(ordinary.sourceStart, 8);
+    QCOMPARE(ordinary.sourceCount, 1);
+    QCOMPARE(conflict::mapLine(comparison, false, 5), 9);
+    QCOMPARE(conflict::mapLine(comparison, true, 9), 5);
+  }
+  void ordinaryChangeCanBeTakenAndUndoneWithoutConsumingConflict() {
+    Test::ScratchRepository repo;
+    const auto root = repo->workdir().path();
+    QByteArray base = "header\n";
+    for (int row = 0; row < 12; ++row) base += "context " + QByteArray::number(row) + '\n';
+    base += "base block\nend\n";
+    auto ours = base, theirs = base;
+    ours.replace("base block", "left block");
+    theirs.replace("base block", "right block");
+    fixture(root, base, ours, theirs);
+    const auto path = QDir(root).filePath("conflict.txt");
+    auto working = read(path);
+    working.replace("header", "manual header");
+    write(path, working);
+    const auto index = read(repo->dir().filePath("index"));
+    ConflictSolverDialog dialog(repo, "conflict.txt"); dialog.show();
+    auto result = dialog.findChild<TextEditor *>("ConflictResult");
+    auto blocks = dialog.findChild<QComboBox *>("ConflictBlocks");
+    auto previous = dialog.findChild<QPushButton *>("ConflictPreviousChange");
+    auto take = dialog.findChild<QPushButton *>("ConflictTakeLeft");
+    auto both = dialog.findChild<QPushButton *>("ConflictTakeBoth");
+    QVERIFY(result && blocks && previous && take && both);
+    QCOMPARE(blocks->count(), 1);
+    previous->click();
+    QTRY_COMPARE(blocks->currentIndex(), -1);
+    QVERIFY(take->isEnabled() && !both->isEnabled());
+    take->click();
+    auto expected = working; expected.replace("manual header", "header");
+    QCOMPARE(result->get_text_range(0, result->textLength()), expected);
+    QCOMPARE(blocks->count(), 1);
+    QVERIFY(!dialog.findChild<QPushButton *>("ConflictSaveResolved")->isEnabled());
+    result->undo();
+    QCOMPARE(result->get_text_range(0, result->textLength()), working);
+    QCOMPARE(read(path), working);
+    QCOMPARE(read(repo->dir().filePath("index")), index);
+    dialog.reject();
+  }
   void partialWorkingSaveReopensWithoutResolving_data() {
     QTest::addColumn<bool>("crlf");
     QTest::newRow("LF") << false; QTest::newRow("CRLF") << true;
@@ -322,6 +392,201 @@ private slots:
     QCOMPARE(read(path), expected); QCOMPARE(git(root, {"show", ":conflict.txt"}), expected);
     QVERIFY(git(root, {"ls-files", "--unmerged"}).isEmpty());
   }
+  void fullContextLayoutAndReverseBothKeepDraft_data() {
+    QTest::addColumn<bool>("crlf");
+    QTest::newRow("LF") << false;
+    QTest::newRow("CRLF") << true;
+  }
+  void fullContextLayoutAndReverseBothKeepDraft() {
+    QFETCH(bool, crlf);
+    Test::ScratchRepository repo;
+    const auto root = repo->workdir().path();
+    write(QDir(root).filePath(".gitattributes"), "conflict.txt -text\n");
+    git(root, {"config", "merge.conflictStyle", "merge"});
+    const QByteArray eol = crlf ? "\r\n" : "\n";
+    QByteArray base = "header" + eol + eol + "first base" + eol;
+    for (int row = 0; row < 120; ++row)
+      base += "middle " + QByteArray::number(row) + eol;
+    base += "second base" + eol;
+    for (int row = 0; row < 120; ++row)
+      base += "tail " + QByteArray::number(row) + eol;
+    base += "clean base" + eol + eol + "last without newline";
+    auto ours = base, theirs = base;
+    ours.replace("first base" + eol, "first left" + eol + "extra left" + eol);
+    theirs.replace("first base" + eol, "first right" + eol);
+    ours.replace("second base", "second left");
+    theirs.replace("second base", "second right");
+    theirs.replace("clean base", "clean automatically merged");
+    fixture(root, base, ours, theirs);
+    const auto path = QDir(root).filePath("conflict.txt");
+    git::ConflictSolverSnapshot snapshot;
+    QVERIFY(git::ConflictSolverState::load(root, "conflict.txt", snapshot).isEmpty());
+    const auto indexBefore = read(snapshot.indexPath);
+    const auto unmergedBefore = git(root, {"ls-files", "--unmerged", "-z"});
+    const auto refsBefore = git(root, {"show-ref"});
+    const auto working = snapshot.working.bytes;
+    const auto originalBlocks = git::ConflictSolverState::conflictBlocks(working, snapshot);
+    QCOMPARE(originalBlocks.size(), 2);
+    ConflictSolverDialog dialog(repo, "conflict.txt");
+    dialog.resize(1200, 750);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    auto left = dialog.findChild<TextEditor *>("ConflictOurs");
+    auto right = dialog.findChild<TextEditor *>("ConflictTheirs");
+    auto common = dialog.findChild<TextEditor *>("ConflictBase");
+    auto result = dialog.findChild<TextEditor *>("ConflictResult");
+    auto mode = dialog.findChild<QComboBox *>("ConflictLayout");
+    auto blocks = dialog.findChild<QComboBox *>("ConflictBlocks");
+    auto showBase = dialog.findChild<QCheckBox *>("ConflictShowBase");
+    auto leftGutter = dialog.findChild<QWidget *>("ConflictLeftConnections");
+    auto rightGutter = dialog.findChild<QWidget *>("ConflictRightConnections");
+    QVERIFY(left && right && common && result && mode && blocks && showBase && leftGutter && rightGutter);
+    auto bytes = [](TextEditor *editor) { return editor->get_text_range(0, editor->textLength()); };
+    auto top = [](TextEditor *editor) { return int(editor->docLineFromVisible(editor->firstVisibleLine())); };
+    auto rowOf = [&](TextEditor *editor, const QByteArray &needle) {
+      return int(editor->lineFromPosition(bytes(editor).indexOf(needle)));
+    };
+    QCOMPARE(mode->count(), 4);
+    QCOMPARE(mode->currentIndex(), 0);
+    QCOMPARE(blocks->count(), 2);
+    QVERIFY(left->readOnly() && right->readOnly() && common->readOnly() && !result->readOnly());
+    QTRY_VERIFY(left->isVisible() && result->isVisible() && right->isVisible());
+    QTRY_VERIFY(leftGutter->isVisible() && rightGutter->isVisible());
+    QVERIFY(!common->isVisible());
+    // No synthetic blank lines or selected-block-only views are permissible.
+    QCOMPARE(bytes(left), ours);
+    QCOMPARE(bytes(right), theirs);
+    QCOMPARE(bytes(common), base);
+    QCOMPARE(bytes(result), working);
+    for (auto editor : {left, right, result, common})
+      QVERIFY(editor->marginWidthN(TextEditor::LineNumber) > 0);
+    QTRY_VERIFY(left->mapTo(&dialog, QPoint()).x() < result->mapTo(&dialog, QPoint()).x());
+    QTRY_VERIFY(result->mapTo(&dialog, QPoint()).x() < right->mapTo(&dialog, QPoint()).x());
+    blocks->setCurrentIndex(1);
+    QCOMPARE(blocks->currentIndex(), 1);
+    QVERIFY(result->selectionEnd() > result->selectionStart());
+    QCOMPARE(bytes(left), ours);
+    QCOMPARE(bytes(right), theirs);
+    QCOMPARE(bytes(result), working);
+    // Beyond the first unequal-length conflict, matching context has
+    // different source and result line numbers. Link by content, not offset.
+    const auto leftRow = rowOf(left, "middle 45" + eol);
+    const auto rightRow = rowOf(right, "middle 45" + eol);
+    const auto resultRow = rowOf(result, "middle 45" + eol);
+    QVERIFY(leftRow != rightRow && leftRow != resultRow && rightRow != resultRow);
+    left->setFirstVisibleLine(left->visibleFromDocLine(leftRow));
+    QTRY_COMPARE(top(left), leftRow);
+    QTRY_COMPARE(top(result), resultRow);
+    QTRY_COMPARE(top(right), rightRow);
+    result->setFirstVisibleLine(result->visibleFromDocLine(rowOf(result, "middle 60" + eol)));
+    QTRY_COMPARE(top(left), rowOf(left, "middle 60" + eol));
+    QTRY_COMPARE(top(right), rowOf(right, "middle 60" + eol));
+    // A manual draft plus a nonfirst block decision must survive layout changes.
+    blocks->setCurrentIndex(1);
+    const auto second = originalBlocks[1];
+    auto reversed = working;
+    reversed.replace(second.start, second.length, "second right" + eol + "second left" + eol);
+    auto reverse = dialog.findChild<QPushButton *>("ConflictTakeBothReverse");
+    QVERIFY(reverse && reverse->isEnabled());
+    reverse->click();
+    QTRY_COMPARE(bytes(result), reversed);
+    QCOMPARE(blocks->count(), 1);
+    const QByteArray manual = "manual unsaved" + eol;
+    result->setTargetRange(0, 0);
+    result->replaceTarget(manual.size(), manual.constData());
+    QCOMPARE(bytes(result), manual + reversed);
+    QCOMPARE(read(path), working);
+    QCOMPARE(read(snapshot.indexPath), indexBefore);
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    for (int layout : {1, 2, 3, 0}) {
+      mode->setCurrentIndex(layout);
+      QTRY_VERIFY(result->isVisible());
+      QTRY_COMPARE(left->isVisible(), layout != 2);
+      QTRY_COMPARE(right->isVisible(), layout != 1);
+      QCOMPARE(bytes(result), manual + reversed);
+      QCOMPARE(bytes(left), ours);
+      QCOMPARE(bytes(right), theirs);
+      QCOMPARE(blocks->count(), 1);
+      if (layout == 3) {
+        QTRY_VERIFY(left->mapTo(&dialog, QPoint()).y() < result->mapTo(&dialog, QPoint()).y());
+        QTRY_VERIFY(right->mapTo(&dialog, QPoint()).y() < result->mapTo(&dialog, QPoint()).y());
+      }
+      if (!shots.isEmpty() && !crlf) {
+        // Capture the final comparison, not the intermediate debounced draft.
+        QTRY_VERIFY(dialog.findChild<QLabel *>("ConflictChangePosition")->text().contains(" / "));
+        if (layout == 0)
+          QTRY_VERIFY(dialog.findChild<QAbstractButton *>("ConflictAcceptLeft_0") &&
+              dialog.findChild<QAbstractButton *>("ConflictAcceptLeft_0")->isVisible());
+        QVERIFY(QDir().mkpath(shots));
+        QVERIFY(dialog.grab().save(QDir(shots).filePath(QString("conflict-layout-%1.png").arg(layout))));
+      }
+    }
+    showBase->setChecked(true);
+    QTRY_VERIFY(common->isVisible());
+    QCOMPARE(bytes(common), base);
+    QCOMPARE(bytes(result), manual + reversed);
+    showBase->setChecked(false);
+    QTRY_VERIFY(!common->isVisible());
+    // Undo/Redo still hold both independent edits after the pane rebuilds.
+    result->undo();
+    QCOMPARE(bytes(result), reversed);
+    result->undo();
+    QCOMPARE(bytes(result), working);
+    QCOMPARE(blocks->count(), 2);
+    result->redo();
+    QCOMPARE(bytes(result), reversed);
+    result->redo();
+    QCOMPARE(bytes(result), manual + reversed);
+    QCOMPARE(blocks->count(), 1);
+    QCOMPARE(read(path), working);
+    QCOMPARE(read(snapshot.indexPath), indexBefore);
+    QSignalSpy saved(&dialog, &ConflictSolverDialog::workingSaved), resolved(&dialog, &ConflictSolverDialog::resolved);
+    dialog.findChild<QPushButton *>("ConflictSaveWorking")->click();
+    QCOMPARE(saved.count(), 1);
+    QCOMPARE(resolved.count(), 0);
+    QCOMPARE(read(path), manual + reversed);
+    QCOMPARE(read(snapshot.indexPath), indexBefore);
+    QCOMPARE(git(root, {"ls-files", "--unmerged", "-z"}), unmergedBefore);
+    QVERIFY(!dialog.findChild<QPushButton *>("ConflictSaveResolved")->isEnabled());
+    // Accept from the still-unresolved first block, independently of the
+    // previous selection. The other decision and manual draft remain intact.
+    blocks->setCurrentIndex(0);
+    left->setFirstVisibleLine(0);
+    right->setFirstVisibleLine(0);
+    result->setFirstVisibleLine(0);
+    QTRY_VERIFY(dialog.findChild<QAbstractButton *>("ConflictAcceptRight_0") &&
+                dialog.findChild<QAbstractButton *>("ConflictAcceptRight_0")->isVisible());
+    auto rightAccept = dialog.findChild<QAbstractButton *>("ConflictAcceptRight_0");
+    QVERIFY(rightGutter->rect().contains(rightAccept->geometry()));
+    rightAccept->click();
+    const auto first = originalBlocks[0];
+    auto rightExpected = manual + reversed;
+    rightExpected.replace(manual.size() + first.start, first.length, "first right" + eol);
+    QCOMPARE(bytes(result), rightExpected);
+    QCOMPARE(blocks->count(), 0);
+    result->undo();
+    QCOMPARE(bytes(result), manual + reversed);
+    QCOMPARE(blocks->count(), 1);
+    blocks->setCurrentIndex(0);
+    QTRY_VERIFY(dialog.findChild<QAbstractButton *>("ConflictAcceptLeft_0") &&
+                dialog.findChild<QAbstractButton *>("ConflictAcceptLeft_0")->isVisible());
+    dialog.findChild<QAbstractButton *>("ConflictAcceptLeft_0")->click();
+    auto expected = manual + reversed;
+    expected.replace(manual.size() + first.start, first.length, "first left" + eol + "extra left" + eol);
+    QTRY_COMPARE(bytes(result), expected);
+    QCOMPARE(blocks->count(), 0);
+    QVERIFY(dialog.findChild<QPushButton *>("ConflictSaveResolved")->isEnabled());
+    QCOMPARE(read(path), manual + reversed);
+    QCOMPARE(read(snapshot.indexPath), indexBefore);
+    dialog.findChild<QPushButton *>("ConflictSaveResolved")->click();
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(resolved.count(), 1);
+    QCOMPARE(read(path), expected);
+    QCOMPARE(git(root, {"show", ":conflict.txt"}), expected);
+    QVERIFY(git(root, {"ls-files", "--unmerged"}).isEmpty());
+    QCOMPARE(git(root, {"show-ref"}), refsBefore);
+    QVERIFY(QFileInfo::exists(QDir(root).filePath(".git/MERGE_HEAD")));
+  }
   void rebaseExplainsReversedSources() {
     Test::ScratchRepository repo; const auto root = repo->workdir().path(); fixture(root);
     git(root, {"merge", "--abort"});
@@ -340,7 +605,7 @@ private slots:
   void finalBlockRetainsSourceEof_data() {
     QTest::addColumn<bool>("crlf"); QTest::addColumn<int>("choice");
     for (bool crlf : {false, true})
-      for (int choice = 0; choice < 3; ++choice)
+      for (int choice = 0; choice < 4; ++choice)
         QTest::newRow(qPrintable(QString("%1-%2").arg(crlf ? "CRLF" : "LF").arg(choice))) << crlf << choice;
   }
   void finalBlockRetainsSourceEof() {
@@ -361,11 +626,12 @@ private slots:
     auto bytes = [&] { return editor->get_text_range(0, editor->textLength()); };
     QCOMPARE(bytes(), working);
     QCOMPARE(dialog.findChild<QComboBox *>("ConflictBlocks")->count(), 1);
-    const char *buttons[]{"ConflictTakeLeft", "ConflictTakeRight", "ConflictTakeBoth"};
+    const char *buttons[]{"ConflictTakeLeft", "ConflictTakeRight", "ConflictTakeBoth", "ConflictTakeBothReverse"};
     QTest::mouseClick(dialog.findChild<QPushButton *>(buttons[choice]), Qt::LeftButton);
     auto expected = prefix;
     expected.replace("header", "manual existing header"); expected.replace("clean base", "clean automatically merged");
-    expected += choice == 0 ? QByteArray("left final") : choice == 1 ? QByteArray("right final") : QByteArray("left final") + eol + "right final";
+    expected += choice == 0 ? QByteArray("left final") : choice == 1 ? QByteArray("right final")
+        : choice == 2 ? QByteArray("left final") + eol + "right final" : QByteArray("right final") + eol + "left final";
     QCOMPARE(bytes(), expected); QVERIFY(!bytes().endsWith('\n'));
     QTest::mouseClick(dialog.findChild<QPushButton *>("ConflictUndo"), Qt::LeftButton); QCOMPARE(bytes(), working);
     QTest::mouseClick(dialog.findChild<QPushButton *>("ConflictRedo"), Qt::LeftButton); QCOMPARE(bytes(), expected);
