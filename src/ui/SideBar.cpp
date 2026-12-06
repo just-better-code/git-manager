@@ -8,7 +8,9 @@
 //
 
 #include "SideBar.h"
+#include "MenuBar.h"
 #include "Icons.h"
+#include "ContextMenuAction.h"
 #include "Footer.h"
 #include "MainWindow.h"
 #include "RepoView.h"
@@ -38,6 +40,8 @@
 #include <QTreeView>
 #include <QVBoxLayout>
 #include <QRegularExpression>
+#include <QKeyEvent>
+#include <functional>
 
 void SideBar::recordFetch(const QString &path, const QString &remote,
                                      const QString &expectedUrl, const QString &currentUrl,
@@ -92,6 +96,17 @@ enum Role { PathRole = Qt::UserRole, KindRole, GroupRole, KeyRole, SearchRole };
 enum Kind { Section, Open, Recent, Group, Member };
 const QString kMime = "application/x-git-manager-repository-paths";
 const QString kCollapsed = "repositories/collapsed";
+
+class RepositoryTree : public QTreeView {
+public:
+  using QTreeView::QTreeView;
+  std::function<bool(QKeyEvent *)> handleKey;
+protected:
+  void keyPressEvent(QKeyEvent *event) override {
+    if (handleKey && handleKey(event)) { event->accept(); return; }
+    QTreeView::keyPressEvent(event);
+  }
+};
 
 int tabForPath(TabWidget *tabs, const QString &path) {
   const auto normalized = RepositoryGroups::normalizedPath(path);
@@ -227,8 +242,9 @@ SideBar::SideBar(TabWidget *tabs, MainWindow *, QWidget *parent) : QWidget(paren
   filter->setObjectName("RepositoriesFilter");
   filter->setPlaceholderText(tr("Filter repositories by name, path or group"));
   filter->setClearButtonEnabled(true);
-  auto view = new QTreeView(this);
+  auto view = new RepositoryTree(this);
   view->setObjectName("RepositoriesTree");
+  view->setProperty("clipboardPathRole", PathRole);
   view->setHeaderHidden(true);
   view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   view->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -309,7 +325,7 @@ SideBar::SideBar(TabWidget *tabs, MainWindow *, QWidget *parent) : QWidget(paren
   connect(filter, &QLineEdit::textChanged, this, [proxy, restoreExpansion](const QString &text) {
     proxy->setFilterFixedString(text); restoreExpansion();
   });
-  auto saveExpansion = [view, filter](const QModelIndex &index, bool expanded) {
+  auto saveExpansion = [filter](const QModelIndex &index, bool expanded) {
     if (!filter->text().isEmpty() || index.parent().isValid()) return;
     auto collapsed = QSettings().value(kCollapsed).toStringList();
     const auto key = index.data(KeyRole).toString();
@@ -353,20 +369,19 @@ SideBar::SideBar(TabWidget *tabs, MainWindow *, QWidget *parent) : QWidget(paren
         repos->remove(i); return;
       }
   };
-  connect(view, &QTreeView::customContextMenuRequested, this,
-          [this, tabs, view, activate, newGroup, removeRecent](const QPoint &point) {
-    const auto index = view->indexAt(point);
+  const auto contextMenu = [this, tabs, activate, newGroup, removeRecent](const QModelIndex &index,
+      const QPoint &globalPos, const QString &requestedAction = QString()) {
     const auto path = index.data(PathRole).toString();
     const auto group = index.data(GroupRole).toString();
     const auto kind = index.data(KindRole).toInt();
     QMenu menu(this);
     if (!path.isEmpty()) {
-      menu.addAction(tr("Open"), this, [activate, path] { activate(path); });
+      menu.addAction(tr("Open"), this, [activate, path] { activate(path); })->setObjectName("repository.open");
       const int tab = tabForPath(tabs, path);
       if (tab >= 0) menu.addAction(tr("Close"), this, [tabs, path] {
         const int current = tabForPath(tabs, path);
         if (current >= 0) tabs->widget(current)->close();
-      });
+      })->setObjectName("repository.close");
       auto add = menu.addMenu(tr("Add to Group"));
       for (const auto &entry : RepositoryGroups::instance()->groups()) {
         auto action = add->addAction(entry.name, this, [id = entry.id, path] {
@@ -378,8 +393,8 @@ SideBar::SideBar(TabWidget *tabs, MainWindow *, QWidget *parent) : QWidget(paren
       add->addAction(tr("New Group…"), this, [newGroup, path] { newGroup(path); });
       if (kind == Member) menu.addAction(tr("Remove from Group"), this, [group, path] {
         RepositoryGroups::instance()->removeRepository(group, path);
-      });
-      if (kind == Recent) menu.addAction(tr("Remove from Recent"), this, [removeRecent, path] { removeRecent(path); });
+      })->setObjectName("repository.removeMember");
+      if (kind == Recent) menu.addAction(tr("Remove from Recent"), this, [removeRecent, path] { removeRecent(path); })->setObjectName("repository.removeRecent");
       menu.addSeparator();
     }
     if (kind == Group) {
@@ -390,18 +405,42 @@ SideBar::SideBar(TabWidget *tabs, MainWindow *, QWidget *parent) : QWidget(paren
                                                QLineEdit::Normal, name, &ok);
         if (ok && !RepositoryGroups::instance()->rename(group, text))
           QMessageBox::information(this, tr("Repository Group"), tr("Enter a non-empty, unique group name."));
-      });
+      })->setObjectName("repository.renameGroup");
       menu.addAction(tr("Delete Group…"), this, [this, group, name] {
         if (QMessageBox::question(this, tr("Delete Repository Group"),
               tr("Delete group “%1”? The repositories and their files will remain on disk.").arg(name),
               QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes)
           RepositoryGroups::instance()->remove(group);
-      });
+      })->setObjectName("repository.deleteGroup");
       menu.addSeparator();
     }
     menu.addAction(tr("New Group…"), this, [newGroup] { newGroup(); });
-    menu.exec(view->viewport()->mapToGlobal(point));
+    presentContextMenu(menu, globalPos, requestedAction);
+  };
+  connect(view, &QTreeView::customContextMenuRequested, this, [view, contextMenu](const QPoint &point) {
+    contextMenu(view->indexAt(point), view->viewport()->mapToGlobal(point), {});
   });
+  view->handleKey = [view, contextMenu](QKeyEvent *event) {
+    if (event->matches(QKeySequence::Copy)) {
+      MenuBar::copyObjectSelection(view);
+      return true;
+    }
+    if (event->modifiers() != Qt::NoModifier || event->isAutoRepeat()) return false;
+    const auto selected = view->selectionModel()->selectedRows();
+    const auto index = selected.size() == 1 ? selected.first() : QModelIndex();
+    if (!index.isValid()) return false;
+    const auto kind = index.data(KindRole).toInt();
+    QString action;
+    if (event->key() == Qt::Key_F2 && kind == Group) action = "repository.renameGroup";
+    if (event->key() == Qt::Key_Delete)
+      action = kind == Group ? "repository.deleteGroup" : kind == Member ? "repository.removeMember"
+          : kind == Recent ? "repository.removeRecent" : kind == Open ? "repository.close" : QString();
+    if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) &&
+        !index.data(PathRole).toString().isEmpty()) action = "repository.open";
+    if (action.isEmpty()) return false;
+    contextMenu(index, {}, action);
+    return true;
+  };
 
   auto plus = new QMenu(this);
   footer->setPlusMenu(plus);

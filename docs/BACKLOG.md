@@ -1,5 +1,136 @@
 # Вхідні репорти
 
+## B122 — Повноцінний Conflict Solver
+
+- **Реалізовано в 0.9.23, передано для особистої перевірки.** Новий референс користувача `.reference/cr.png` передбачає повний контекст файлів Left / Working Result / Right замість показу лише активного блока в альтернативних панелях. Використано наявний Git Manager стиль, TextEditor, DiffConnections та безпечний ConflictSolverState без копіювання оформлення стороннього інтерфейсу.
+- Зв'язки source↔result та синхронна прокрутка за correspondence без штучних порожніх рядків; окремі переходи між конфліктами та звичайними відмінностями, вибір окремого блока Left/Right/Both у двох порядках, editable Result, Undo/Redo, повний Base та альтернативні компонування. Зберегти точні bytes, Save Working без staging, Save and Mark Resolved із перевірками stale HEAD/Index/Working, відсутні/binary версії.
+- Реалізацію розділено між моделлю порівняння, Qt UI та regression fixtures; центральна збірка після freeze. Не змінювати перевірений CI commit 0.9.22 до завершення його матриці.
+- Ubuntu 24.04 / Qt 6.4: ConflictSolver 37 cases, Workspace 5 cases, X11 3 cases — без відмов і пропусків; додатково перевірено кліки обох напрямних кнопок, LF/CRLF та Undo. Переглянуто чотири компонування й X11 screenshot. DEB amd64 і AppImage x86_64 0.9.23 перевірено на чистій Ubuntu 24.04; фактичне встановлення DEB, запуск обох форматів та Git Flow 2.1.0 пройшли. Артефакти в `build/packages/`, докази в `build/verification/b122/`.
+
+## B121 — Багатоплатформне пакування
+
+- **Реалізовано у 0.9.21–0.9.22; очікує підтвердження повної нативної матриці CI.** За прямою вказівкою користувача додано DEB, RPM, AppImage для Linux x86-64/ARM64 та DMG для macOS Intel/Apple Silicon. Окремого DNF-репозиторію й платного Developer ID не налаштовано.
+- Усі вісім пакунків мають одну версію застосунку та вбудований Git Flow. Release contract вимагає повний набір артефактів, архітектури й SHA-256; на кожній платформі CI перевіряє фактичний запуск перед upload.
+- Попередні CI-відмови BranchNaming, MergeTarget, GitFlowRemoteStart та RemoteActions виправлено цільово; перевірки Git-стану не вилучено. Нативне збирання і startup на нових платформах не вважати доведеними до результатів CI.
+- Перший CI-run виявив несумісність Qt 6.8/6.10: deprecated UTC overload у ReflogRecovery та неперевірені QFile::open у post-hook snapshot. Виправлено без вимкнення -Werror; після створеного коміту помилка читання повідомляється як warning, а наявний ізольований Index зберігається.
+- Локальний build із Qt 6.10.2 та всі сім цільових CTest suites пройшли (два повторено з дозволом loopback TCP). Контракти релізів — 10/10. На контрольному бінарному наборі 0.9.20 перевірено новий AppImage у контейнері без Qt та фактичне Fedora DNF install/X11 startup; це перевірка механізмів пакування, не доказ готовності 0.9.21. ARM Ubuntu CI пройшов 46/47 suites, але GitFlowRemoteStart впав; оновлено транзакційне переключення topic/operation та стабільну модель branch combo, додано CI backtrace на випадок повторення. Потрібен повторний нативний запуск.
+- Другий нативний CI (5c3e687e) підтвердив збірку й DNF install/X11 startup Fedora 43 на обох архітектурах. Виявлені Clang-only warnings у ReferenceView/SideBar виправлено без вимкнення -Werror. Причину падіння GitFlowRemoteStart відтворено на Qt 6.4.2 x64: GDB та Valgrind вказали на пошкодження пам'яті у QFormLayout::setGeometry при повторних змінах видимості рядків. Збережено двоколонкові label/field rows з QGridLayout; 5 повторів GitFlowRemoteStart по 7 cases та 13 cases FlowFinishOptions пройшли у чистому Ubuntu 24.04. Потрібне підтвердження остаточного коміту на всіх нативних CI jobs.
+- `ecf854cc`: локально передано 0.9.21 DEB amd64 і AppImage x86_64, обидва перевірено на Ubuntu 24.04 (AppImage без системного Qt); DEB upgrade simulation 0.9.20 → 0.9.21 на Ubuntu 26.04 пройшла. CI 47682452812 підтвердив Fedora RPM обох native архітектур; файли завантажено та звірено за SHA-256. macOS ARM64 дійшов до успішного link застосунку й зупинився на порядку аргументів Apple `lipo`; виклик виправлено в package/verifier. Не оголошувати DMG перевіреним до mount/copy/startup.
+- CI 47682452812 підтвердив 47/47 основних CTest suites на обох архітектурах Ubuntu; Workspace впав у двох перспективах через відкриття stale Working diff після вибору історичного коміту. Заборонено double-click редактора під час loading inventory, тест очікує фактичну historical scope і перевіряє відсутність stale editor. Цільові Workspace slots пройшли у Qt 6.4.2. Оскільки змінено поведінку після передачі 0.9.21, наступний пакет має 0.9.22.
+- CI 47684215105 для 0.9.22 підтвердив обидві Ubuntu, Fedora та Apple Silicon. На Intel macOS `macdeployqt` відмовив через непідписаний вкладений Go helper; `9e448207` підписує Git Flow перед deployment. Повторна матриця — 47686046815.
+- CI 47686046815 підтвердив усі Linux-пакунки та Apple Silicon DMG; Intel успішно зібрав застосунок, але DNS відмовив під час завантаження Git Flow до deployment. Додано обмежені повторні спроби мережевого завантаження та перенесено підготовку engine перед компіляцією macOS. Intel DMG ще не підтверджено.
+- CI 47689184052 для 0.9.23 підтвердив усі Linux-пакунки й Apple Silicon DMG. Intel досяг повного deployment, але `codesign` головного Mach-O обробив весь app bundle раніше від непідписаного `gittyup-relauncher`. Qt 6.8.3 не виконує codesign за замовчуванням. Виправлено порядок: усі зміни RPATH → вкладений Mach-O → framework bundles → app bundle → strict deep verify. Синтаксис і порядок перевірено на локальній shell-фікстурі, native Intel DMG потребує CI.
+- CI 47693615278 підтвердив Intel DMG (native mount/copy/signature/linkage/Cocoa startup) та всі інші jobs, окрім Ubuntu ARM64. Вісім форматів/архітектур 0.9.23 вже підтверджено окремими нативними jobs; SHA-256 завантажених пакунків звірено. ARM64 цього разу виявив гонку у `SelectiveStash`: refs/stash стає видимим до завершення native cleanup, а fixture виконував fatal read всередині QTRY. Тест тепер очікує завершення worker і строго звіряє Working, Index, HEAD, stash blobs та відсутність lock; аналогічне очікування Apply/Pop виправлено. Production не змінено. Ubuntu 24.04 / Qt 6.4 x64 — 35 cases пройшли, 15 повторів по 5 cases без помилок чи пропусків. Потрібне фінальне підтвердження єдиної CI матриці.
+
+## B120 — Clean Working Tree та Garbage Collector
+
+- **Відкрито.** Референс Local `Screenshot_20261022_111226.png` містить Clean Working Tree та Run Garbage Collector. У `RepoView::clean()` є видалення явно вибраних untracked-файлів, але немає окремої операції очищення всього дерева з попереднім переглядом; у `MenuBar.cpp` немає GC-команди.
+- Додати окремі дії з явним переліком кандидатів і підтвердженням перед очищенням; не видаляти tracked-файли, сторонні репозиторії чи реальні локальні зміни. GC запускати як штатну Git-операцію без агресивного примусового prune за замовчуванням.
+
+## B119 — Розширені операції Local і Git Flow
+
+- **Відкрито.** Reset Advanced у `ReferenceView.cpp` викликає той самий handler і `ResetDialog`, що й Reset; окремих розширених параметрів немає. Не дублювати вже підтримані Soft/Mixed/Hard — додати змістовний розширений режим.
+- У `GitFlow::Options` та `GitFlowDialog.cpp` є configured/merge/rebase/squash і FF-параметри. Вбудований git-flow-next 2.1.0 також підтримує `--force` і `--force-delete` для Finish, які UI не надає. Додати явні розширені опції з попередженням і збереженням recovery; не додавати автоматичний force або примусове видалення dirty worktree. Вибір конкретних низькорівневих Git merge strategies не підтримується CLI цього engine, тому окремою задачею його не вважати.
+
+## B118 — Спеціальні файлові стани в Local
+
+- **Відкрито.** `git::SelectiveStash` відхиляє gitlink та index entries з Assume Unchanged/Skip Worktree; `WorkingFileOperations.cpp` відхиляє symlink/submodule та ці index flags у файлових операціях.
+- Розширити підтримку там, де це безпечно: зберегти типи entries, staged/working state та index flags; для підмодулів не змішувати стан вкладеного репозиторію зі станом батьківського. Перенесення симлінка має працювати з самим link, не його target; EOL застосовувати лише до звичайного текстового файла.
+
+## B117 — Перенесення історичних змін у складні локальні стани
+
+- **Відкрито.** `HistoricalChanges.cpp` до початку операції явно відхиляє staged/working changes вибраних tracked targets, directory/file replacements, gitlinks і вкладені репозиторії. Чисті selected targets та unrelated dirty state вже підтримані в B114.
+- Додати безпечне перенесення поверх локальних правок із можливістю розв'язання конфліктів та точним відновленням власного Index/Working на Abort. Окремо підтримати D/F transitions і gitlink deltas без перезапису стороннього вмісту; не обходити collision guards.
+
+## B116 — Розширений Interactive Rebase зі збереженням merge-топології
+
+- **Відкрито.** `InteractiveRebaseDialog::updateControls()` вимикає reorder/drag для всього preserve mode; у merge-row доступні Pick/Reword/Edit, але немає Split або merge→parent Squash. Звичайний Squash/Fixup, Modify/Reword merge, ordinary child→merge Squash та generic base/onto вже реалізовані.
+- Підтримати допустимі перестановки в межах topology boundaries, розширені дії над merge-комітами без неявного flatten і з явним відображенням зміни батьків. Додати відсутні autosquash/coalesce shortcuts для чинного native rebase плану. Неможливі перетворення відхиляти до зміни Git-стану.
+
+## B115 — Вкладені групи репозиторіїв та їх порядок
+
+- **Відкрито.** `RepositoryGroups::Group` містить лише id/name/paths; модель і API не мають parent group чи переміщення самих груп. Drag membership і плоскі групи вже працюють.
+- Додати вкладені групи, їх перевпорядкування та переміщення з міграцією поточних settings; зберегти наскрізний пошук, normalized-path selection і settings-only семантику без переміщення фізичних репозиторіїв.
+
+Функціональні залишки актуалізовані 2026-12-06 за вихідним кодом і локальними референсами. B114 та попередні доставлені сценарії не відкривати повторно заради непроведених перевірок. Discover і локалізація виключені, Subtree Reset відкладено. Ручні огляди, продуктивність без конкретного репорту, реальні credentials та CI не є окремими задачами цього беклогу.
+
+**Історія виконаних репортів:** записи нижче описують стан на момент виконання, а не поточні відкриті задачі.
+
+## B114 — Довести відкриті сценарії після 0.9.19
+
+- Уточнення користувача: чи вже досягнуто стану не гірше SmartGit. Відповідь — ні; доставка 0.9.19 не закриває початковий запит.
+- Одразу відновлено виконавців для generic Rebase --onto / збереження merge topology, перенесення змін окремих історичних файлів і mixed ordinary/mainline batch. Паралельно проводиться перевірка щоденних сценаріїв та відповідності офіційним описам SmartGit.
+- Області змін розділені; головний агент інтегрує та централізовано збирає після freeze. Git-мутації — лише у temporary fixtures. Наступна передана збірка має нову patch-версію.
+- Додатковий аудит знайшов щоденні прогалини: partial conflict result неможливо Save/reopen; standalone Apply/Pop синхронно блокує GUI й не пропонує безпечний Working-only retry; клік іншої файлової pane під час loading може зберегти старий selection у двох panes; name filter не знаходить known files, приховані state filters. Виконавців цих виправлень запущено одразу.
+- Доставлено **0.9.20**, `build/packages/git-manager_0.9.20_amd64.deb`, SHA-256 `0c291d788417962cef7f1999fc2844a3f650f6be61224f7a22a17f1c525057ae`. Пакет передано до фінального оновлення документації.
+- Усі перелічені daily gaps виправлено: Save Working/Ctrl+S без resolved staging; async exact-OID Apply/Pop із unchanged-proof Working-only fallback і збереженим stash; взаємовиключний loading selection; name filter поверх state visibility зі збереженням реальної stageability. Історія: generic base/onto, native preserved merge Modify/Reword, ordinary child→merge Squash без topology barriers, reviewed selected-file delta з durable Complete/Abort, mixed parent2 replay segments та empty-Revert Skip.
+- Під час перевірок знайдено й виправлено спільний UI teardown crash і buffered-write failure у Qt 6.4. Усі src QSaveFile flows переведені на checked AtomicSaveFile; Working/Index/recovery не підміняються partial bytes при failed flush. Legacy editor/hunk saves також зберігають draft і показують помилки замість success.
+- Фінальний прогін **28/28 CTest suites**, 0 failures/skips усередині Qt cases; Workspace **29 pass**, X11 Workspace **6 pass** і partial Conflict Solver **4 pass**. Фактичний APT install із залежностями та X11 startup на чистому Ubuntu 24.04 і host Ubuntu 26.04 package verifier із upgrade simulation **18 → 20** пройшли. Докази — `build/verification/b114/`. Source/screenshot review проведено; повний upstream набір не повторювався.
+- Доставлений функціональний обсяг B114 завершено; актуальні обмеження розширених операцій перенесені до B116–B117. Збереження merge-топології понад можливості еталона є окремим розширенням, а не невиконаною обіцянкою B114.
+
+## B113 — Системна перевірка повноти та якості проти SmartGit
+
+- Пряме уточнення користувача 2026-12-02: завершення має охоплювати функціональність еталона й самостійно знайдені прогалини, а не тільки сьогоднішні приклади.
+- Одразу запущено окремі аудити щоденних Git-команд, історії/rebase, файлів/stash/diff і навігації/налаштувань. Джерела — актуальний код, тести, inventory референсів і за потреби офіційна документація SmartGit; наявність команди на screenshot не доводить її поведінку.
+- Підтверджені прогалини: Stash недоступний для untracked-only; full stash блокується changed symlink; помилки Index write/Remove/config/upstream не перевіряються; Commit обходить hooks; історично видалена картинка підміняється сьогоднішнім Working; пошук не керує активним Unified renderer; relative CLI path і disabled hotkeys не зберігають очікувану поведінку. Окремих Worktrees manager, batch Cherry-pick/Revert та Reword merge-коміту бракує.
+- Після доставки 0.9.18 одразу запущено виконавців усіх цих областей. Наступна збірка 0.9.19; збірка та перевірки централізовані після source freeze.
+- Повторний перегляд History (`104710`) також виявив відсутність доступного GUI відновлення комітів із reflog (референс має Recyclable Commits). Окремому виконавцю одразу передано read-only browser із відновленням через нову гілку, без reset/checkout і зміни Index/Working.
+- Доставлено **0.9.19**: свіжі транзакції повного/partial Index, checked writes, symlink/untracked stash, асинхронний Commit/Amend із hooks та recovery, active-renderer search/navigation, історичні картинки, hotkeys/CLI paths; Worktrees manager, Reflog/Recover Commits, native batch Cherry-pick/Revert та merge Reword. Hook notes/selected-tree identity, orphan recovery ownership, no-commit repeated conflicts і поточний Skip scope також виправлені до доставки.
+- Пакет `build/packages/git-manager_0.9.19_amd64.deb`, SHA-256 `c252ebc360f7f0e0efd4c37c73bb00082c4dc00c23054bb4fb18af6f420bf5e4`. Фактичне встановлення із залежностями й X11 startup у чистому Ubuntu 24.04 та isolated host verifier із upgrade simulation 18 → 19 пройшли.
+- 35 вибраних CTest suites пройшли у своїх останніх запусках: початкові 34/35 та виправлений пов'язаний NativeReplay run 4/4. Workspace 25 pass; додатковий X11 пошук/large diff 4 pass; без skips. Докази — `build/verification/b113/`. Нових commit/push не було через недоступність Git metadata; старий успішний GitHub run не є перевіркою цих змін.
+- Залишок: generic Rebase --onto, selected historical-file Cherry-pick, mixed ordinary/mainline > 1 batch, merge-preserving Modify/Squash, реальні SSH/HTTPS та особиста перевірка. Загальна відповідність SmartGit ще не оголошена завершеною.
+
+## Доставка B103–B112 — 0.9.18
+
+- Користувачеві передано `build/packages/git-manager_0.9.18_amd64.deb`, SHA-256 `0c975655d6f687519c3fc9cf866dd3ff315c6f619135e245e8861daab9e9d133`.
+- Перевірено встановлення з залежностями й запуск X11 у чистому Ubuntu 24.04; окремий package verifier пройшов runtime/launcher/engine/startup та APT simulation на Ubuntu 26.04. Збірка використовує сумісну базу Qt 6.4, а не бібліотеки хоста Qt 6.10.
+- У фінальному стані пройшли 16 цільових suites після виправлення знайдених відмов; Workspace — 23 Qt cases без skips. Докази: `build/verification/b103/final-actions.xml`, `clipboard-final.xml`, `workspace-final.txt`, `mint-install.log`, `package-verification.log`. Повний upstream набір не повторювався. Особисте схвалення очікується; аудит B113 триває.
+
+## B112 — Стандартні клавіші та команди за контекстом
+
+- Вимога користувача 2026-12-02: базові Ctrl+C, Delete, F2 та інші очевидні команди мають працювати без окремого запиту для кожної кнопки.
+- Виконавець перевіряє списки файлів, гілок/stash, репозиторіїв та історію; клавіші викликають відповідні чинні дії меню за активною панеллю, текстові редактори зберігають штатне редагування. Видалення має чинне підтвердження та захист даних.
+
+## B111 — Один екземпляр і активація наявного вікна
+
+- Вимога користувача 2026-12-02: повторний запуск не повинен відкривати другий процес/вікно; треба активувати вже відкрите вікно.
+- Виконавця запущено одразу. Повторний запуск із шляхом до репозиторію передає запит чинному екземпляру; незалежні тестові профілі й штатні CLI-сценарії не змішуються.
+
+## B110 — Застосунок не запускається на Linux Mint
+
+- Репорт користувача 2026-12-02: на Linux Mint запуск зупиняється через відсутні бібліотеки. Версія дистрибутива, точні SONAME/версії символів і спосіб встановлення уточнюються.
+- Виконавець одразу перевіряє вимоги чинного `.deb`, мінімальну підтримувану систему та реальний спосіб побудови сумісного пакета. Успішний запуск на машині розробки не доводить сумісність із Mint.
+
+## B109 — Стабільні панелі й staging під час Commit та refresh
+
+- Репорт користувача 2026-12-02: після вибору файлів і натискання Commit стрибають панелі; нові зовнішні зміни під час підготовки коміту спричиняють нестабільне відображення staged state.
+- Виконавець перевіряє реальний Commit і фонові оновлення: геометрія, selection, staged/unstaged membership, exact Index bytes, чернетка й склад майбутнього коміту мають зберігатися; нові Working edits показуються окремо без зміни вже підготовленого вмісту.
+- Цільові fixtures Main/History, централізована збірка після freeze.
+
+## B108 — Різні іконки типів файлових змін
+
+- Репорт користувача 2026-12-02: однакові жовті документи не допомагають розрізняти змінені, додані, видалені та конфліктні файли.
+- Виконавець додає різні форми/позначки за типом зміни, включно з конфліктом і перейменуванням; staging лишається окремим станом. Командні іконки та іконка застосунку не змінюються.
+- Перевірка у списках Main, History й Commit, на поточній палітрі та при selection; збірка централізована після freeze.
+
+## B104–B105 — Зрозуміле вирішення конфліктів і надійний іменований stash
+
+- Уточнення користувача 2026-12-02: Conflict Solver не пояснює, що конфліктує з чим, і не дає легко обрати потрібний варіант. Потрібні зрозумілі джерела, вибір сторін окремих блоків, видимий результат і зрозуміле завершення операції.
+- Повторний репорт: stash спрацьовує нестабільно, немає очевидного способу задати опис. Окремий виконавець перевіряє справжню кнопку, створення з описом, склад збережених змін, Apply/Pop і повідомлення про відмову.
+- Виконавців запущено одразу; реальні зміни Git перевіряються лише на тимчасових репозиторіях. Збірка й доставка централізовані після freeze.
+
+## B106–B107 — Stash → Pull / Reword → відновлення правок
+
+- Уточнення користувача 2026-12-02: під час Pull із власними змінами потрібна явна дія Stash → Pull → Apply; stash має бути надійним.
+- Для зміни повідомлення локального коміту за наявності правок потрібен аналогічний зрозумілий сценарій замість великого тексту відмови.
+- Виконавці реалізують збереження точного stash, відновлення Index/Working після успіху, збереження recovery після відмови чи конфлікту та зрозумілі кнопки. Автоматичний Push не виконується.
+
+## B103 — Завершити щоденні сценарії та прибрати глухі кути
+
+- Вимога користувача 2026-12-02: довести продукт до зручності SmartGit; усунути незрозумілі помилки без швидкого рішення, непрацюючі кнопки й незавершені переходи між операціями.
+- Розпочато аудит і виправлення окремими виконавцями: пояснення та дії у помилках; робочі Git-команди й recovery; доступність кнопок та оновлення стану. Головний агент перевіряє результати й централізовано збирає/перевіряє пакет після freeze.
+- Конкретні приклади останніх збоїв уточнюються паралельно з незалежним аудитом. Приймання — встановлюваний `.deb`, перевірені щоденні сценарії та особиста перевірка користувачем.
+
 ## B097–B102 — Worktree Delete, viewport diff, tracking/Push, закриття помилок і Pull після rebase
 
 - Нові репорти користувача 2026-11-17; реалізацію розпочато окремими виконавцями, збірка централізована після freeze.
@@ -281,7 +412,7 @@
 - Робочі файли й untracked bytes залишаються незмінними; HEAD переходить до попереднього коміту, index відповідає новому HEAD, staging очищується. Правки, наявні лише в index і вже відсутні у Working, зберігаються в окремому standalone index backup; не обіцяти, що вони буквально стануть unstaged без зміни Working. Це має бути явно описано в підтвердженні.
 - Зберегти захист від stale HEAD/branch/index, блокувань і незавершених Git-операцій. Remote не змінювати. Поведінка першого/merge-коміту, detached HEAD і відомого опублікованого коміту має бути явною.
 - Готовність: реальні temp-repo перевірки HEAD/index та byte-exact working/untracked content, наявні staged/dirty changes, stale/lock/cancel/error; доступна команда Local з актуальними enabled states й оновленням панелей.
-- Результат: UndoLastCommit 17 pass, включно зі standalone recovery для staging, split index, initial/merge/linked worktree, Cancel/Accept та shallow boundary. `/tmp/git-manager-revision3-undo-final.log`; деталі в HANDOFF/DEVELOPMENT.
+- Результат: UndoLastCommit 17 pass, включно зі standalone recovery для staging, split index, initial/merge/linked worktree, Cancel/Accept та shallow boundary. `/tmp/git-manager-revision3-undo-final.log`; деталі в DEVELOPMENT.
 
 ## B009 — Контекстний Git Flow у toolbar
 

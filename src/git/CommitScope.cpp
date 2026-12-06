@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "CommitScope.h"
 #include "Index.h"
+#include "CommitHooks.h"
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -160,7 +161,8 @@ git::CommitScopeReview git::CommitScope::review(const Repository &repo, const QS
 }
 
 QString git::CommitScope::commit(const CommitScopeReview &s, const QString &message,
-                                const Signature &author, const Signature &committer, bool amend) {
+                                const Signature &author, const Signature &committer, bool amend, QString *hookWarning) {
+  if (hookWarning) hookWarning->clear();
   if (!s.error.isEmpty()) return s.error;
   if (s.paths.isEmpty() || message.trimmed().isEmpty() || !author || !committer || amend != s.amend)
     return QObject::tr("Review the selected files and a valid commit message before committing.");
@@ -179,9 +181,29 @@ QString git::CommitScope::commit(const CommitScopeReview &s, const QString &mess
   if (key != s.headKey) return QObject::tr("HEAD changed after review. Reopen Commit before submitting.");
   const auto parts = key.split('\0');
   const auto branch = parts.value(0), head = parts.value(1);
-  if (!branch.startsWith("refs/heads/")) return QObject::tr("Checkout a local branch before committing selected files.");
-  QStringList args{"commit-tree", QString::fromLatin1(s.tree)};
+  if (!branch.isEmpty() && !branch.startsWith("refs/heads/")) return QObject::tr("Checkout a local branch before committing selected files.");
+  QTemporaryFile alternate(QDir(s.gitdir).filePath("undo-index-backup-hook-XXXXXX"));
+  if (!alternate.open()) return alternate.errorString();
+  const auto hookIndex = alternate.fileName(); alternate.remove();
+  bool retainIndex = false;
+  auto cleanupIndex = qScopeGuard([&] {
+    if (!retainIndex) { QFile::remove(hookIndex); QFile::remove(hookIndex + ".lock"); }
+  });
   QByteArray out;
+  error = run(s.workdir, {"-c", "core.splitIndex=false", "read-tree", QString::fromLatin1(s.tree)}, out, {}, hookIndex);
+  if (!error.isEmpty()) return error;
+  auto repository = Repository::open(s.workdir);
+  const auto hooks = CommitHooks::prepare(repository, message, hookIndex,
+      amend ? QString("commit") : QString("message"), amend ? QString::fromLatin1(head) : QString(), true, CommitHooks::identity(author, committer));
+  QByteArray hookTree;
+  auto treeError = run(s.workdir, {"write-tree"}, hookTree, {}, hookIndex);
+  if (!hooks.error.isEmpty() || !treeError.isEmpty() || hookTree.trimmed() != s.tree) {
+    retainIndex = true;
+    const auto reason = !hooks.error.isEmpty() ? hooks.error : !treeError.isEmpty() ? treeError
+        : QObject::tr("A Git hook changed the reviewed staging. No commit was created. Review the hook's changes and stage the intended files before retrying.");
+    return reason + QObject::tr("\nThe hook's isolated staging is saved at '%1'. The original Index is kept.").arg(hookIndex);
+  }
+  QStringList args{"commit-tree", QString::fromLatin1(s.tree)};
   if (amend) {
     error = run(s.workdir, {"cat-file", "-p", QString::fromLatin1(head)}, out);
     if (!error.isEmpty()) return error;
@@ -196,7 +218,7 @@ QString git::CommitScope::commit(const CommitScopeReview &s, const QString &mess
     env.insert("GIT_" + pair.first + "_EMAIL", pair.second.email());
     env.insert("GIT_" + pair.first + "_DATE", pair.second.date().toString(Qt::ISODate));
   }
-  error = run(s.workdir, args, out, message.toUtf8(), {}, false, env);
+  error = run(s.workdir, args, out, hooks.message.toUtf8(), {}, false, env);
   if (!error.isEmpty()) return error;
   const auto oid = out.trimmed();
   QProcess refs;
@@ -206,7 +228,7 @@ QString git::CommitScope::commit(const CommitScopeReview &s, const QString &mess
   auto stop = qScopeGuard([&] { if (refs.state() != QProcess::NotRunning) { refs.kill(); refs.waitForFinished(); } });
   error = command(refs, "start", "start: ok");
   if (!error.isEmpty()) return error;
-  refs.write("update " + branch + ' ' + oid + ' ' + (head.isEmpty() ? QByteArray(40, '0') : head) + '\n');
+  refs.write("update " + (branch.isEmpty() ? QByteArray("HEAD") : branch) + ' ' + oid + ' ' + (head.isEmpty() ? QByteArray(40, '0') : head) + '\n');
   error = command(refs, "prepare", "prepare: ok");
   if (!error.isEmpty()) return error;
   error = headKey(s.workdir, key);
@@ -214,5 +236,29 @@ QString git::CommitScope::commit(const CommitScopeReview &s, const QString &mess
   if (key != s.headKey) return QObject::tr("HEAD changed before committing the selection. Review again.");
   error = pending(s.gitdir);
   if (!error.isEmpty()) return error;
-  return command(refs, "commit", "commit: ok");
+  error = command(refs, "commit", "commit: ok");
+  if (!error.isEmpty()) return error;
+  QByteArray beforePostBytes;
+  const bool beforeRead = CommitHooks::readIndexSnapshot(hookIndex, beforePostBytes);
+  QString warnings;
+  const auto post = CommitHooks::run(repository, "post-commit", {}, hookIndex, {}, CommitHooks::identity(author, committer));
+  if (!post.error.isEmpty()) warnings = post.error;
+  if (amend) {
+    const auto mapping = head + ' ' + oid + '\n';
+    const auto notes = CommitHooks::rewriteNotes(repository, mapping, hookIndex);
+    if (!notes.isEmpty()) warnings += (warnings.isEmpty() ? QString() : QString("\n")) + notes;
+    const auto rewritten = CommitHooks::run(repository, "post-rewrite", {"amend"}, hookIndex, mapping, CommitHooks::identity(author, committer));
+    if (!rewritten.error.isEmpty()) warnings += (warnings.isEmpty() ? QString() : QString("\n")) + rewritten.error;
+  }
+  QByteArray afterPostBytes;
+  const bool afterRead = CommitHooks::readIndexSnapshot(hookIndex, afterPostBytes);
+  if (!beforeRead || !afterRead)
+    warnings += QObject::tr("\nCould not verify the isolated Index after post-commit hooks.");
+  if (QFileInfo::exists(hookIndex) && (!warnings.isEmpty() || afterPostBytes != beforePostBytes)) {
+    retainIndex = true;
+    warnings += QObject::tr("\nPost-commit hook staging is saved at '%1'. The original Index is kept.").arg(hookIndex);
+  }
+  if (!warnings.isEmpty() && hookWarning)
+    *hookWarning = QObject::tr("The commit was created; review the post-commit hook result:\n%1").arg(warnings);
+  return {};
 }

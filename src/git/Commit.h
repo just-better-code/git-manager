@@ -37,6 +37,7 @@ public:
   Commit();
 
   bool isMerge() const;
+  QByteArray rawHeader() const;
 
   QString summary(MessageOptions options = NoMessageOption) const;
   QString body(MessageOptions options = NoMessageOption) const;

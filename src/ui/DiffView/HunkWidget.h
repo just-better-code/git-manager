@@ -112,6 +112,7 @@ public:
   void setStageState(git::Index::StagedState state);
   void stageSelected(int startLine, int end, bool emitSignal = true);
   void unstageSelected(int startLine, int end, bool emitSignal = true);
+  bool stagingRequested() const { return mStagingRequested; }
   void discardSelected(int startLine, int end);
   /*!
    * Called by the hunk header
@@ -192,6 +193,7 @@ private:
   bool mLoaded{false};
   bool mLoading{false}; // during execution of the load() method
   bool mStagedStateLoaded{false};
+  bool mStagingRequested = true;
   git::Index::StagedState mStagedStage;
 };
 

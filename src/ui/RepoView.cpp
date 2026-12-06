@@ -8,6 +8,12 @@
 //
 
 #include "RepoView.h"
+#include "DialogParent.h"
+#include "git/CommitJob.h"
+#include <QTemporaryDir>
+#include <QKeyEvent>
+#include <QToolTip>
+#include <memory>
 #include "BlameEditor.h"
 #include "CommitList.h"
 #include "CommitEditor.h"
@@ -24,6 +30,8 @@
 #include "RemoteHistoryDialog.h"
 #include "UndoIndexRecoveryDialog.h"
 #include "InteractiveRebaseDialog.h"
+#include "NativeReplayDialog.h"
+#include "HistoricalChangesDialog.h"
 #include "GitFlowDialog.h"
 #include "git/GitFlow.h"
 #include "BisectDialog.h"
@@ -37,7 +45,11 @@
 #include "git/SelectiveStash.h"
 #include "git/CommitScope.h"
 #include "git/PullRebase.h"
+#include "git/Patch.h"
 #include "ToolBar.h"
+#include "OperationErrorDialog.h"
+#include "WorktreesDialog.h"
+#include "ReflogDialog.h"
 #include "Debug.h"
 #include "app/Application.h"
 #include "conf/Settings.h"
@@ -102,6 +114,9 @@
 #include <QComboBox>
 #include <QSpinBox>
 #include <QRadioButton>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include "util/AtomicSaveFile.h"
 #include <QLabel>
 #include <climits>
 
@@ -154,6 +169,58 @@ git::SelectiveStashResult checkoutStashSnapshot(const QString &root) {
   }
   paths.removeDuplicates();
   return git::SelectiveStash::inspect(root, paths);
+}
+
+QString pullStashPath(const git::Repository &repo) {
+  return repo.dir().filePath("git-manager/pull-stash.json");
+}
+
+bool writePullStash(const QString &path, const QJsonObject &state) {
+  if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+  AtomicSaveFile file(path);
+  const auto bytes = QJsonDocument(state).toJson();
+  return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
+}
+
+bool pullStashWorkingSnapshot(const QString &root, const QString &oid,
+                             QList<git::StashWorkingFile> &working) {
+  QStringList paths;
+  auto appendPaths = [&](const QStringList &args) {
+    bool ok = false;
+    const auto bytes = checkoutGit(root, args, &ok);
+    if (!ok) return false;
+    for (const auto &path : bytes.split('\0')) {
+      if (path.isEmpty()) continue;
+      const auto decoded = QString::fromUtf8(path);
+      if (decoded.toUtf8() != path || QDir::isAbsolutePath(decoded) ||
+          QDir::cleanPath(decoded) != decoded || decoded.startsWith("../")) return false;
+      paths << decoded;
+    }
+    return true;
+  };
+  for (const auto &tree : {oid, oid + "^2"})
+    if (!appendPaths({"diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z", oid + "^1", tree, "--"})) return false;
+  bool untracked = false;
+  checkoutGit(root, {"rev-parse", "--verify", "--quiet", oid + "^3^{tree}"}, &untracked);
+  if (untracked && !appendPaths({"ls-tree", "-r", "--name-only", "-z", oid + "^3"})) return false;
+  paths.removeDuplicates(); paths.sort();
+  for (const auto &path : paths) {
+    git::StashWorkingFile snapshot;
+    snapshot.path = path;
+    const auto absolute = QDir(root).filePath(path);
+    const QFileInfo info(absolute);
+    if (info.isSymLink() || (info.exists() && !info.isFile())) return false;
+    snapshot.exists = info.exists();
+    if (snapshot.exists) {
+      QFile file(absolute);
+      if (!file.open(QIODevice::ReadOnly)) return false;
+      snapshot.bytes = file.readAll();
+      if (file.error() != QFile::NoError) return false;
+      snapshot.permissions = info.permissions();
+    }
+    working << snapshot;
+  }
+  return true;
 }
 
 QString workspaceHeadRef(const git::Repository &repo) {
@@ -421,6 +488,10 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
   mRecoveryAbort = new QPushButton(tr("Abort"), mRecoveryBar);
   mRecoveryAbort->setObjectName("WorkspaceAbort");
   recoveryLayout->addWidget(mRecoveryContinue); recoveryLayout->addWidget(mRecoveryAbort);
+  mRecoveryPullStash = new QPushButton(tr("Restore Pull Stash…"), mRecoveryBar);
+  mRecoveryPullStash->setObjectName("WorkspaceRestorePullStash");
+  recoveryLayout->addWidget(mRecoveryPullStash);
+  connect(mRecoveryPullStash, &QPushButton::clicked, this, &RepoView::restorePullStash);
   qobject_cast<QVBoxLayout *>(mDetails->layout())->insertWidget(0, mRecoveryBar);
   connect(mRecoveryContinue, &QPushButton::clicked, this, [this] { recoverOperation(false); });
   connect(mRecoveryAbort, &QPushButton::clicked, this, [this] { recoverOperation(true); });
@@ -684,15 +755,8 @@ QWidget *RepoView::panelWidget(WorkspacePanel panel) const {
 
 void RepoView::focusPanel(WorkspacePanel panel) {
   auto main = qobject_cast<MainWindow *>(window());
-  if (main) {
-    main->setPanelMaximized(false);
-    if (panel == BranchesPanel) main->setSideBarVisible(true);
-  }
-  if (panel == OutputPanel) {
-    setLogVisible(true);
-    mLogTimer.stop();
-  }
   if (panel == CommitPanel) {
+    if (routeNativeReplayOwner(tr("Commit"))) return;
     if (nativeInteractiveRebaseActive()) {
       openInteractiveRebase();
       return;
@@ -701,10 +765,16 @@ void RepoView::focusPanel(WorkspacePanel panel) {
     if (commits().isEmpty() && mRepo.state() == GIT_REPOSITORY_STATE_NONE)
       if (auto files = mDetails->findChild<DoubleTreeWidget *>()) selected = files->selectedFiles();
     if (!mDetails->beginSelectedCommit(selected)) return;
-    mFocusCommitRequested = !commits().isEmpty();
-    if (!mCommits->selectRange("status", QString(), true)) mFocusCommitRequested = false;
     mDetails->focusCommitEditor();
     return;
+  }
+  if (main) {
+    main->setPanelMaximized(false);
+    if (panel == BranchesPanel) main->setSideBarVisible(true);
+  }
+  if (panel == OutputPanel) {
+    setLogVisible(true);
+    mLogTimer.stop();
   }
   auto root = panelWidget(panel);
   if (!root) return;
@@ -783,7 +853,7 @@ void RepoView::promptToDiscardFiles(const QStringList &inputPaths) {
   paths.removeDuplicates();
   const auto root = mRepo.workdir().path();
   auto report = [this](const QString &text) {
-    auto dialog = new QMessageBox(QMessageBox::Warning, tr("Unable to discard changes"), text, QMessageBox::Ok, this);
+    auto dialog = new QMessageBox(QMessageBox::Warning, tr("Unable to discard changes"), text, QMessageBox::Ok, operationDialogParent(this));
     dialog->setObjectName("DiscardErrorDialog"); dialog->setTextFormat(Qt::PlainText);
     dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->open();
   };
@@ -797,7 +867,7 @@ void RepoView::promptToDiscardFiles(const QStringList &inputPaths) {
     }
     // Keep the existing explicit submodule recovery path. Ordinary files use
     // the snapshot-checked native restore below.
-    auto menu = new FileContextMenu(this, paths, mRepo.index(), this);
+    auto menu = new FileContextMenu(this, paths, mRepo.index(), this, true);
     for (auto action : menu->actions())
       if (action->objectName() == "file.discard" && action->isEnabled()) { action->trigger(); break; }
     menu->deleteLater();
@@ -809,7 +879,7 @@ void RepoView::promptToDiscardFiles(const QStringList &inputPaths) {
     const auto snapshot = worker->result(); worker->deleteLater(); mDiscardBusy = false;
     if (!snapshot.error.isEmpty()) { report(snapshot.error); return; }
     auto dialog = new QMessageBox(QMessageBox::Warning, tr("Discard Changes?"),
-        tr("Discard changes in %n selected file(s)?", nullptr, snapshot.paths.size()), QMessageBox::Cancel, this);
+        tr("Discard changes in %n selected file(s)?", nullptr, snapshot.paths.size()), QMessageBox::Cancel, operationDialogParent(this));
     dialog->setObjectName("DiscardSelectionConfirmation");
     dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setTextFormat(Qt::PlainText);
     dialog->setInformativeText(tr("Discard staged and working changes in the listed files, restoring their HEAD version. "
@@ -864,6 +934,7 @@ void RepoView::openIndexEditor(const QString &selectedPath) {
 }
 
 void RepoView::undoLastCommit() {
+  if (routeNativeReplayOwner(tr("Undo Last Commit"))) return;
   if (mUndoLastCommitBusy || mRepo.isBare() || (mWatcher && mWatcher->isRunning()))
     return;
   mUndoLastCommitBusy = true;
@@ -907,6 +978,7 @@ void RepoView::undoLastCommit() {
         mUndoLastCommitBusy = false;
         return;
       }
+      if (routeNativeReplayOwner(tr("Undo Last Commit"))) { mUndoLastCommitBusy = false; return; }
       auto applied = new QFutureWatcher<git::UndoLastCommitResult>(this);
       connect(applied, &QFutureWatcher<git::UndoLastCommitResult>::finished,
               this, [this, applied] {
@@ -948,7 +1020,7 @@ void RepoView::clean(const QStringList &untracked) {
   QMessageBox *mb = new QMessageBox(
       QMessageBox::Warning, tr("Remove Untracked Files"),
       tr("Remove %1 %2?").arg(QString::number(untracked.count()), phrase),
-      QMessageBox::Cancel, this);
+      QMessageBox::Cancel, operationDialogParent(this));
   mb->setAttribute(Qt::WA_DeleteOnClose);
   mb->setInformativeText(tr("This action cannot be undone."));
   mb->setDetailedText(untracked.join('\n'));
@@ -957,9 +1029,18 @@ void RepoView::clean(const QStringList &untracked) {
   remove->setObjectName("RemoveButton");
   mb->setDefaultButton(remove);
 
-  connect(remove, &QPushButton::clicked, [this, untracked] {
-    for (const QString &name : untracked)
-      repo().clean(name);
+  connect(remove, &QPushButton::clicked, this, [this, untracked] {
+    QStringList failures;
+    for (const QString &name : untracked) {
+      QString reason;
+      if (!mRepo.clean(name, &reason)) failures << name + ": " + reason;
+    }
+    refresh(true);
+    if (!failures.isEmpty()) {
+      auto entry = addLogEntry(tr("Untracked files"), tr("Remove"));
+      operationError(entry, tr("remove untracked files"),
+          tr("Some selected paths could not be removed:\n%1\n\nOther selected paths may already have been removed. Review the remaining files before retrying.").arg(failures.join('\n')));
+    }
   });
 
   mb->show();
@@ -969,7 +1050,11 @@ void RepoView::selectHead() { mRefs->select(mRepo.head()); }
 
 void RepoView::selectFirstCommit() { mCommits->selectFirstCommit(); }
 
-void RepoView::commit(bool force) { Q_UNUSED(force) focusPanel(CommitPanel); }
+void RepoView::commit(bool force) {
+  Q_UNUSED(force)
+  if (routeNativeReplayOwner(tr("Commit"))) return;
+  focusPanel(CommitPanel);
+}
 
 bool RepoView::isCommitEnabled() const { return mDetails->isCommitEnabled(); }
 
@@ -995,6 +1080,17 @@ bool RepoView::isWorkingDirectoryDirty() const {
       return true;
   }
 
+  return false;
+}
+
+bool RepoView::canStashChanges() const {
+  if (nativeReplayActive() || historicalChangesActive()) return false;
+  if (mRepo.isBare() || mSelectiveStashBusy || mWatcher || mDiscardBusy ||
+      mRepo.state() != GIT_REPOSITORY_STATE_NONE || !mRepo.head().isValid()) return false;
+  const auto status = mCommits->status();
+  if (!status.isValid()) return false;
+  for (int i = 0; i < status.count(); ++i)
+    if (status.status(i) != GIT_DELTA_UNMODIFIED && status.status(i) != GIT_DELTA_IGNORED) return true;
   return false;
 }
 
@@ -1384,9 +1480,11 @@ LogEntry *RepoView::error(LogEntry *parent, const QString &action,
 }
 
 LogEntry *RepoView::operationError(LogEntry *parent, const QString &action,
-                                   const QString &detail, const QString &name,
+                                   const QString &rawDetail, const QString &rawName,
                                    bool showDialog,
                                    const std::function<void(QMessageBox *)> &configure) {
+  const auto detail = LogEntry::sanitizedText(rawDetail);
+  const auto name = LogEntry::sanitizedText(rawName);
   QString text = name.isEmpty()
                      ? tr("Unable to %1 - %2").arg(action, detail)
                      : tr("Unable to %1 '%2' - %3").arg(action, name, detail);
@@ -1395,7 +1493,7 @@ LogEntry *RepoView::operationError(LogEntry *parent, const QString &action,
   if (items.last() == "\n")
     items.removeLast();
 
-  LogEntry *root = parent->addEntry(LogEntry::Error, items.takeFirst());
+  LogEntry *root = (parent ? parent : mLogRoot)->addEntry(LogEntry::Error, items.takeFirst());
   if (showDialog) root->setErrorDialogHandled();
   for (const QString &item : items)
     root->addEntry(LogEntry::File, item);
@@ -1424,7 +1522,7 @@ LogEntry *RepoView::operationError(LogEntry *parent, const QString &action,
       if (auto modal = QApplication::activeModalWidget())
         for (auto ancestor = static_cast<QObject *>(modal); ancestor; ancestor = ancestor->parent())
           if (ancestor == this || ancestor == window()) { dialogParent = modal; break; }
-      auto dialog = new QMessageBox(QMessageBox::Warning, tr("Git operation failed"), summary,
+      auto dialog = new OperationErrorDialog(QMessageBox::Warning, tr("Git operation failed"), summary,
                                    QMessageBox::Close, dialogParent);
       dialog->setObjectName("GitOperationErrorDialog");
       dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -1432,7 +1530,7 @@ LogEntry *RepoView::operationError(LogEntry *parent, const QString &action,
       dialog->setWindowModality(Qt::WindowModal);
       dialog->setEscapeButton(dialog->button(QMessageBox::Close));
       dialog->setTextFormat(Qt::PlainText);
-      QString information = detail;
+      QString information = MainWindow::summarizeOperationError(detail);
       if (!conflicts.isEmpty()) {
         information += "\n\n" + tr("Conflicting files:\n%1").arg(conflicts.mid(0, 8).join('\n'));
         if (conflicts.size() > 8) information += '\n' + tr("and %n more file(s)", nullptr, conflicts.size() - 8);
@@ -1440,7 +1538,7 @@ LogEntry *RepoView::operationError(LogEntry *parent, const QString &action,
       }
       dialog->setInformativeText(information);
       dialog->setDetailedText(details.join('\n'));
-      auto copy = dialog->addButton(tr("Copy Error"), QMessageBox::ActionRole);
+      auto copy = OperationErrorDialog::addCopyButton(dialog, tr("Copy Error"));
       copy->setObjectName("CopyOperationError");
       connect(copy, &QPushButton::clicked, this, [dialog] {
         QApplication::clipboard()->setText(dialog->text() + "\n\n" +
@@ -1502,7 +1600,7 @@ void RepoView::fetchAll() {
 
 namespace {
 void addRemoteErrorActions(RepoView *view, QMessageBox *dialog) {
-  auto copy = dialog->addButton(RepoView::tr("Copy Error"), QMessageBox::ActionRole);
+  auto copy = OperationErrorDialog::addCopyButton(dialog, RepoView::tr("Copy Error"));
   copy->setObjectName("CopyOperationError");
   QObject::connect(copy, &QPushButton::clicked, view, [dialog] {
     QApplication::clipboard()->setText(dialog->text() + "\n\n" +
@@ -1543,7 +1641,7 @@ void showFetchError(RepoView *view, const QString &reason, const QString &detail
   if (auto modal = QApplication::activeModalWidget())
     for (auto ancestor = static_cast<QObject *>(modal); ancestor; ancestor = ancestor->parent())
       if (ancestor == view->window()) { parent = modal; break; }
-  auto dialog = new QMessageBox(QMessageBox::Warning, RepoView::tr("Fetch failed"),
+  auto dialog = new OperationErrorDialog(QMessageBox::Warning, RepoView::tr("Fetch failed"),
       summary, QMessageBox::Close, parent);
   dialog->setObjectName("FetchErrorDialog");
   dialog->setProperty("fetchErrorOwner", QVariant::fromValue<QObject *>(view));
@@ -1572,8 +1670,9 @@ void RepoView::promptToSetDepth() {
 }
 
 void RepoView::promptToRecoverStaging() {
+  if (routeNativeReplayOwner(tr("Recover Saved Staging"))) return;
   if (mRepo.isBare() || mWatcher || mUndoLastCommitBusy || mSelectiveStashBusy) return;
-  auto dialog = new UndoIndexRecoveryDialog(mRepo, this);
+  auto dialog = new UndoIndexRecoveryDialog(mRepo, operationDialogParent(this));
   connect(dialog, &UndoIndexRecoveryDialog::stagingRestored, this, [this] { refresh(true); });
   dialog->show();
 }
@@ -1611,6 +1710,7 @@ void RepoView::queryRemoteHeads(const git::Remote &remote,
 }
 
 void RepoView::synchronize(bool pushFirst) {
+  if (routeNativeReplayOwner(tr("Synchronize"))) return;
   auto entry = addLogEntry(pushFirst ? tr("Push, then Pull") : tr("Pull, then Push"), tr("Synchronize"));
   const git::Branch head = mRepo.head();
   const auto upstream = head.isValid() && head.isLocalBranch() ? head.upstream() : git::Branch();
@@ -1822,6 +1922,7 @@ QFuture<git::Result> RepoView::fetch(const git::Remote &rmt, bool tags,
 
 void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
                     bool prune, const std::function<void()> &completed) {
+  if (routeNativeReplayOwner(tr("Pull"))) return;
   if (mWatcher) {
     // Queue pull.
     connect(mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
@@ -1888,6 +1989,37 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
     return;
   }
 
+  if (hasPendingPullStash() && !mStartingStashedPull) {
+    operationError(entry, tr("pull"), tr("A stash from an earlier Pull is still retained. Finish or abort the current operation, then use Restore Pull Stash before starting another Pull."), headName,
+        true, [this](QMessageBox *dialog) {
+      auto restore = dialog->addButton(tr("Restore Pull Stash…"), QMessageBox::ActionRole);
+      restore->setObjectName("RestorePendingPullStash");
+      connect(restore, &QPushButton::clicked, this, &RepoView::restorePullStash);
+    });
+    return;
+  }
+
+  bool statusOk = false;
+  const auto localStatus = checkoutGit(mRepo.workdir().path(),
+      {"status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"}, &statusOk);
+  git::SelectiveStashResult dirty;
+  if (!statusOk) dirty.error = QString::fromUtf8(localStatus);
+  else if (!localStatus.isEmpty()) dirty = git::SelectiveStash::inspectAll(mRepo.workdir().path());
+  if (!dirty.ok() || !dirty.snapshot.paths.isEmpty()) {
+    operationError(entry, tr("pull"), !dirty.ok() ? dirty.error :
+        tr("Local changes must be saved before Pull. Stash, Pull and Apply preserves staged and working versions, includes untracked files, and never pushes."), headName,
+        true, [this, dirty, flags, remote, tags, prune, completed, upstream](QMessageBox *dialog) {
+      if (!dirty.ok() || dirty.snapshot.paths.isEmpty()) return;
+      auto button = dialog->addButton(tr("Stash, Pull and Apply"), QMessageBox::ActionRole);
+      button->setObjectName("StashPullApply");
+      connect(button, &QPushButton::clicked, this, [this, dialog, dirty, flags, remote, tags, prune, completed, upstream] {
+        dialog->accept();
+        stashPullApply(flags, remote, tags, prune, completed, dirty.snapshot, upstream.qualifiedName());
+      });
+    });
+    return;
+  }
+
   // Read submodule setting.
   QStringList *submodules = nullptr;
   Settings *settings = Settings::instance();
@@ -1896,9 +2028,10 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
   if (mRepo.appConfig().value<bool>("autoupdate.enable", enable))
     submodules = new QStringList;
 
+  const auto localCompletion = mStartingStashedPull ? completed : std::function<void()>();
   QFutureWatcher<git::Result> *watcher = new QFutureWatcher<git::Result>(this);
   connect(watcher, &QFutureWatcher<git::Result>::finished, watcher,
-          [this, flags, entry, watcher, submodules, completed, head, upstream] {
+          [this, flags, entry, watcher, submodules, completed, localCompletion, head, upstream] {
             // Copy submodule names.
             QStringList names;
             if (submodules) {
@@ -1960,11 +2093,15 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
             const auto expectedHead = current.target().id().toString();
             const auto expectedUpstream = upstream.qualifiedName();
             const auto expectedTarget = fetched.target().id().toString();
-            const std::function<void()> submoduleOnly = [this, names, log] {
-              if (names.isEmpty()) return;
+            // Only a stashed Pull has a local completion here. Ordinary
+            // Synchronize must stop before its remaining Push continuation.
+            const std::function<void()> submoduleOnly = [this, names, log, localCompletion] {
+              if (names.isEmpty()) { if (localCompletion) localCompletion(); return; }
               QList<git::Submodule> modules;
               for (const auto &name : names) modules.append(mRepo.lookupSubmodule(name));
-              updateSubmodules(modules, true, false, false, log, true);
+              updateSubmodules(modules, true, false, false, log, true, [localCompletion](bool success) {
+                if (success && localCompletion) localCompletion();
+              });
             };
             auto inspection = new QFutureWatcher<git::PullRebasePlan>(this);
             connect(inspection, &QFutureWatcher<git::PullRebasePlan>::finished, this,
@@ -2023,10 +2160,17 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
                     auto recovery = openInteractiveRebase();
                     if (recovery) {
                       const auto original = plan.rebase.head;
-                      connect(recovery, &InteractiveRebaseDialog::repositoryChanged, this, [this, original, submoduleOnly] {
+                      const auto completed = QSharedPointer<bool>::create(false);
+                      connect(recovery, &InteractiveRebaseDialog::repositoryChanged, this, [this, original, submoduleOnly, completed, plan] {
+                        if (*completed) return;
                         if (git::InteractiveRebase::isActive(mRepo.workdir().path())) return;
                         const auto head = mRepo.head();
-                        if (head.isValid() && head.target().id().toString() != original) submoduleOnly();
+                        if (!head.isValid() || head.qualifiedName() != plan.rebase.branch ||
+                            head.target().id().toString() == original) return;
+                        bool integrated = false;
+                        checkoutGit(mRepo.workdir().path(), {"merge-base", "--is-ancestor", plan.rebase.onto,
+                            head.target().id().toString()}, &integrated);
+                        if (integrated) { *completed = true; submoduleOnly(); }
                       });
                     }
                   }
@@ -2045,6 +2189,202 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
     delete watcher;
     delete submodules;
   }
+}
+
+bool RepoView::hasPendingPullStash() const {
+  return QFileInfo::exists(pullStashPath(mRepo));
+}
+
+void RepoView::stashPullApply(MergeFlags flags, const git::Remote &remote, bool tags,
+    bool prune, const std::function<void()> &, const git::SelectiveStashSnapshot &snapshot,
+    const QString &upstream) {
+  auto log = addLogEntry(tr("Save local changes before Pull"), tr("Stash, Pull and Apply"));
+  const auto head = mRepo.head();
+  const auto up = head.isValid() && head.isLocalBranch() ? git::Branch(head).upstream() : git::Branch();
+  if (mWatcher || mSelectiveStashBusy || mDiscardBusy || hasPendingPullStash() ||
+      mRepo.state() != GIT_REPOSITORY_STATE_NONE || !head.isValid() || !head.isLocalBranch() ||
+      !up.isValid() || up.qualifiedName() != upstream || checkoutHeadKey(snapshot.workdir) != snapshot.headKey) {
+    operationError(log, tr("stash before pull"), tr("HEAD, upstream or the operation state changed. Retry Pull to review the current state."));
+    return;
+  }
+  const auto branch = head.qualifiedName();
+  const auto url = remote.url();
+  mSelectiveStashBusy = true;
+  auto worker = new QFutureWatcher<git::SelectiveStashResult>(this);
+  connect(worker, &QFutureWatcherBase::finished, this,
+      [this, worker, flags, remote, tags, prune, upstream, branch, url, log = QPointer<LogEntry>(log), snapshot] {
+    const auto result = worker->result(); worker->deleteLater(); mSelectiveStashBusy = false;
+    mRepo.index().reload();
+    if (!result.ok() || result.stashId.isEmpty()) {
+      operationError(log, tr("stash before pull"), result.error + (result.stashId.isEmpty() ? QString() :
+          tr("\nSaved stash retained: %1").arg(QString::fromLatin1(result.stashId))));
+      refresh(true); return;
+    }
+    const auto anchor = "refs/git-manager/pull-stash/" + QUuid::createUuid().toString(QUuid::Id128);
+    bool anchored = false;
+    checkoutGit(snapshot.workdir, {"update-ref", anchor, QString::fromLatin1(result.stashId), QString(40, '0')}, &anchored);
+    const QJsonObject pending{{"version", 1}, {"gitdir", QDir(mRepo.dir().path()).canonicalPath()},
+        {"branch", branch}, {"upstream", upstream}, {"stash", QString::fromLatin1(result.stashId)},
+        {"anchor", anchor}, {"phase", "saved"}};
+    if (!anchored || hasPendingPullStash() || !writePullStash(pullStashPath(mRepo), pending)) {
+      operationError(log, tr("record pull stash"), tr("Your stash was saved as %1, but its recovery record could not be written. Pull was stopped; restore that stash with its index.")
+          .arg(QString::fromLatin1(result.stashId)));
+      refresh(true); return;
+    }
+    refresh(true);
+    const auto head = mRepo.head();
+    const auto up = head.isValid() && head.isLocalBranch() ? git::Branch(head).upstream() : git::Branch();
+    const auto currentRemote = mRepo.lookupRemote(remote.name());
+    if (!head.isValid() || head.qualifiedName() != branch || checkoutHeadKey(snapshot.workdir) != snapshot.headKey ||
+        !up.isValid() || up.qualifiedName() != upstream || !currentRemote.isValid() || currentRemote.url() != url ||
+        mRepo.state() != GIT_REPOSITORY_STATE_NONE) {
+      operationError(log, tr("pull"), tr("HEAD, upstream or the remote changed after saving. Pull stopped. Use Restore Pull Stash to restore your saved changes."));
+      return;
+    }
+    // Deliberately stop Synchronize's remaining Push continuation.
+    QScopedValueRollback<bool> starting(mStartingStashedPull, true);
+    pull(flags | NoAutoPush, currentRemote, tags, prune, [this] { applyPullStash(false); });
+  });
+  worker->setFuture(QtConcurrent::run([snapshot] { return git::SelectiveStash::save(snapshot, "Before Pull (restore with index)"); }));
+}
+
+void RepoView::restorePullStash() { applyPullStash(true); }
+
+void RepoView::applyPullStash(bool confirm, bool restoreIndex) {
+  auto log = addLogEntry(tr("Retained local changes"), tr("Restore Pull Stash"));
+  QFile file(pullStashPath(mRepo));
+  if (!file.open(QIODevice::ReadOnly)) {
+    operationError(log, tr("restore pull stash"), tr("The saved Pull stash recovery record is unavailable.")); return;
+  }
+  const auto pending = QJsonDocument::fromJson(file.readAll()).object(); file.close();
+  const auto branch = pending.value("branch").toString(), oid = pending.value("stash").toString();
+  const auto anchor = pending.value("anchor").toString(), phase = pending.value("phase").toString();
+  bool anchorOk = false;
+  const auto anchoredOid = checkoutGit(mRepo.workdir().path(), {"rev-parse", "--verify", anchor}, &anchorOk).trimmed();
+  const auto head = mRepo.head();
+  const bool valid = pending.value("version").toInt() == 1 &&
+      pending.value("gitdir").toString() == QDir(mRepo.dir().path()).canonicalPath() &&
+      QRegularExpression("^[0-9a-f]{40}$").match(oid).hasMatch() &&
+      anchor.startsWith("refs/git-manager/pull-stash/") && anchorOk && anchoredOid == oid.toLatin1();
+  auto index = mRepo.index();
+  if (!valid || !head.isValid() || !head.isLocalBranch() || head.qualifiedName() != branch ||
+      mWatcher || mSelectiveStashBusy || mDiscardBusy || mRepo.state() != GIT_REPOSITORY_STATE_NONE ||
+      !index.reload() || index.hasConflicts()) {
+    operationError(log, tr("restore pull stash"), tr("The saved stash cannot be restored safely yet. Finish or abort the current operation, resolve and stage conflicts, and check out the original branch %1. Saved stash: %2").arg(branch, oid));
+    focusPanel(FilesPanel); return;
+  }
+  if (phase == "applying" || phase == "conflicts") {
+    if (!confirm) return;
+    auto dialog = new QMessageBox(QMessageBox::Question, tr("Finish restoring Pull stash?"),
+        tr("The stash was already applied or an Apply was interrupted. It will not be applied again. After checking your files and resolving all conflicts, mark restoration complete. The stash remains available: %1").arg(oid),
+        QMessageBox::Cancel, this);
+    dialog->setObjectName("FinishPullStashRecovery"); dialog->setAttribute(Qt::WA_DeleteOnClose);
+    auto done = dialog->addButton(tr("Mark Restored"), QMessageBox::AcceptRole);
+    const auto reviewedHead = checkoutHeadKey(mRepo.workdir().path());
+    connect(done, &QPushButton::clicked, this, [this, pending, oid, anchor, reviewedHead] {
+      auto index = mRepo.index();
+      QFile record(pullStashPath(mRepo));
+      if (mWatcher || mSelectiveStashBusy || mDiscardBusy ||
+          checkoutHeadKey(mRepo.workdir().path()) != reviewedHead ||
+          mRepo.state() != GIT_REPOSITORY_STATE_NONE || !index.reload() || index.hasConflicts() ||
+          !record.open(QIODevice::ReadOnly) || QJsonDocument::fromJson(record.readAll()).object() != pending) {
+        auto log = addLogEntry(tr("Saved Pull stash"), tr("Restore"));
+        operationError(log, tr("finish pull stash restoration"), tr("The repository changed after review. Review the saved Pull stash again.")); return;
+      }
+      record.close();
+      if (QFile::remove(pullStashPath(mRepo)))
+        checkoutGit(mRepo.workdir().path(), {"update-ref", "-d", anchor, oid});
+      refresh(true);
+    });
+    dialog->open(); return;
+  }
+  if (phase != "saved") {
+    operationError(log, tr("restore pull stash"), tr("The Pull stash recovery record is invalid. The stash has been retained: %1").arg(oid)); return;
+  }
+  bool clean = false;
+  const auto status = checkoutGit(mRepo.workdir().path(), {"status", "--porcelain", "--untracked-files=all"}, &clean);
+  if (!clean || !status.isEmpty()) {
+    operationError(log, tr("restore pull stash"), tr("New local changes are present. Commit or stash them before restoring Pull stash %1; it has not been applied.").arg(oid)); return;
+  }
+  if (confirm) {
+    auto dialog = new QMessageBox(QMessageBox::Question, tr("Restore Pull stash?"),
+        tr("Restore staged and working changes from stash %1 onto %2? The stash will remain available.").arg(oid, branch), QMessageBox::Cancel, this);
+    dialog->setObjectName("RestorePullStashReview"); dialog->setAttribute(Qt::WA_DeleteOnClose);
+    auto apply = dialog->addButton(tr("Apply with Index"), QMessageBox::AcceptRole);
+    connect(apply, &QPushButton::clicked, this, [this] { applyPullStash(false); });
+    dialog->open(); return;
+  }
+  auto applying = pending; applying.insert("phase", "applying");
+  applying.insert("restoreIndex", restoreIndex);
+  if (!writePullStash(pullStashPath(mRepo), applying)) {
+    operationError(log, tr("restore pull stash"), tr("Cannot record the Apply attempt. The stash has not been applied.")); return;
+  }
+  const auto root = mRepo.workdir().path();
+  const auto expectedHead = checkoutHeadKey(root);
+  mSelectiveStashBusy = true; updateRecoveryBar();
+  auto worker = new QFutureWatcher<git::SelectiveStashResult>(this);
+  connect(worker, &QFutureWatcherBase::finished, this, [this, worker, applying, oid, anchor, restoreIndex, log = QPointer<LogEntry>(log)] {
+    const auto result = worker->result(); worker->deleteLater(); mSelectiveStashBusy = false;
+    mRepo.index().reload();
+    if (result.ok()) {
+      if (QFile::remove(pullStashPath(mRepo)))
+        checkoutGit(mRepo.workdir().path(), {"update-ref", "-d", anchor, oid});
+      if (log) log->addEntry(restoreIndex
+          ? tr("Local changes and staging restored. Stash retained: %1").arg(oid)
+          : tr("Working files restored without staging. The original staged version remains in stash %1.").arg(oid));
+    } else {
+      auto failed = applying; failed.insert("phase", result.changed ? "conflicts" : "saved");
+      writePullStash(pullStashPath(mRepo), failed);
+      operationError(log, tr("restore pull stash"), result.error + (result.changed
+          ? tr("\n\nStash retained: %1. Resolve and stage conflicts, then use Restore Pull Stash to mark restoration complete. Apply is never repeated over an unfinished restoration.").arg(oid)
+          : tr("\n\nNothing was applied. Your original staging and working files remain in stash %1. You can retry restoration, or explicitly restore working files without staging.").arg(oid)),
+          {}, true, [this, unchanged = !result.changed, restoreIndex, oid](QMessageBox *dialog) {
+        if (!unchanged) {
+          dialog->setInformativeText(dialog->informativeText() + "\n\n" +
+              tr("Stash retained: %1. Resolve and stage the conflicts, then use Restore Pull Stash to mark restoration complete. The stash will not be applied twice.").arg(oid));
+          return;
+        }
+        dialog->setInformativeText(dialog->informativeText() + "\n\n" +
+            (restoreIndex ? tr("Nothing was applied. Apply Working Files Only restores file contents without the original staging; the staged version remains in your retained stash.")
+                          : tr("Nothing was applied. Your stash remains available: %1. Retry restoration after resolving the reported problem.").arg(oid)));
+        if (!restoreIndex) return;
+        auto working = dialog->addButton(tr("Apply Working Files Only"), QMessageBox::ActionRole);
+        working->setObjectName("ApplyPullStashWithoutIndex");
+        working->setToolTip(tr("Restore working files without the original staging. The staged version remains in the retained stash."));
+        connect(working, &QPushButton::clicked, this, [this, dialog] { dialog->accept(); applyPullStash(false, false); });
+      });
+    }
+    refresh(true); focusPanel(FilesPanel);
+  });
+  worker->setFuture(QtConcurrent::run([root, expectedHead, oid, restoreIndex] {
+    if (checkoutHeadKey(root) != expectedHead) {
+      git::SelectiveStashResult result; result.error = RepoView::tr("HEAD changed before Apply. No changes were restored."); return result;
+    }
+    bool indexOk = false, statusOk = false;
+    const auto beforeIndex = checkoutGit(root, {"ls-files", "--stage", "-v", "-z"}, &indexOk);
+    const auto beforeStatus = checkoutGit(root, {"status", "--porcelain=v1", "-z", "--untracked-files=all"}, &statusOk);
+    QList<git::StashWorkingFile> beforeWorking;
+    if (!indexOk || !statusOk || !beforeStatus.isEmpty() ||
+        !pullStashWorkingSnapshot(root, oid, beforeWorking)) {
+      git::SelectiveStashResult result;
+      result.error = RepoView::tr("Cannot review the current index and saved paths safely before Apply. No changes were restored.");
+      return result;
+    }
+    auto result = git::SelectiveStash::apply(root, oid.toLatin1(), false, restoreIndex);
+    if (!result.ok()) {
+      const auto afterIndex = checkoutGit(root, {"ls-files", "--stage", "-v", "-z"}, &indexOk);
+      const auto status = checkoutGit(root, {"status", "--porcelain=v1", "-z", "--untracked-files=all"}, &statusOk);
+      QList<git::StashWorkingFile> afterWorking;
+      // Git may refresh index stat-cache bytes during a failed --index Apply.
+      // Compare entries/flags and actual saved paths, including paths that the
+      // fetched .gitignore may now hide from ordinary status output.
+      if (indexOk && statusOk && status == beforeStatus && afterIndex == beforeIndex &&
+          checkoutHeadKey(root) == expectedHead && pullStashWorkingSnapshot(root, oid, afterWorking) &&
+          afterWorking == beforeWorking)
+        result.changed = false;
+    }
+    return result;
+  }));
 }
 
 void RepoView::recognizeSubtreeIntegration(git::SubtreeWorkflow::Action action,
@@ -2092,6 +2432,7 @@ void RepoView::recognizeSubtreeIntegration(git::SubtreeWorkflow::Action action,
 void RepoView::merge(MergeFlags flags, const git::Reference &ref,
                      const git::AnnotatedCommit &commit, LogEntry *parent,
                      const std::function<void()> &callback) {
+  if (routeNativeReplayOwner(tr("Merge / Rebase"))) return;
   DebugRefresh("");
   git::Reference head = mRepo.head();
 
@@ -2193,13 +2534,16 @@ void RepoView::fastForward(const git::Reference &ref,
                            const git::AnnotatedCommit &upstream,
                            LogEntry *parent,
                            const std::function<void()> &callback) {
+  if (routeNativeReplayOwner(tr("Fast-forward"))) return;
   git::Reference head = mRepo.head();
   Q_ASSERT(head.isValid());
 
   git::Commit commit = upstream.commit();
   CheckoutCallbacks callbacks(parent, GIT_CHECKOUT_NOTIFY_UPDATED);
   if (!mRepo.checkout(commit, &callbacks)) {
-    LogEntry *err = error(parent, tr("fast-forward"), head.name());
+    const auto detail = git::Repository::lastError();
+    LogEntry *err = integrationErrorWithStash(parent, tr("fast-forward"), detail,
+        head.name(), "StashBeforeFastForward");
     for (const QString &path : callbacks.conflicts())
       err->addEntry(LogEntry::File, path)->setStatus('!');
 
@@ -2233,12 +2577,62 @@ void RepoView::fastForward(const git::Reference &ref,
   }
 
   // Point head branch at the new commit.
-  if (head.setTarget(commit, "pull: fast-forward").isValid() && callback)
-    callback();
+  if (!head.setTarget(commit, "pull: fast-forward").isValid()) {
+    error(parent, tr("update branch after fast-forward"), head.name());
+    refresh(true);
+    return;
+  }
+  if (callback) callback();
+}
+
+LogEntry *RepoView::integrationErrorWithStash(LogEntry *parent, const QString &action,
+    const QString &detail, const QString &name, const QString &buttonName) {
+  const auto root = mRepo.workdir().path();
+  const auto head = checkoutHeadKey(root);
+  const auto prepared = checkoutStashSnapshot(root);
+  return operationError(parent, action, detail, name, true,
+      [this, root, head, prepared, action, buttonName](QMessageBox *dialog) {
+    if (!prepared.ok() || prepared.snapshot.paths.isEmpty()) return;
+    dialog->setInformativeText(dialog->informativeText() + "\n\n" +
+        tr("Stash Changes saves the reviewed working-tree and staged changes, including untracked files. "
+           "Then retry %1. The stash remains available; apply it with its index to restore the original staging.").arg(action));
+    auto button = dialog->addButton(tr("Stash Changes"), QMessageBox::ActionRole);
+    button->setObjectName(buttonName);
+    connect(button, &QPushButton::clicked, this, [this, dialog, root, head, prepared, action] {
+      dialog->accept();
+      auto entry = addLogEntry(tr("Working directory"), tr("Stash"));
+      if (head.isEmpty() || checkoutHeadKey(root) != head ||
+          mRepo.state() != GIT_REPOSITORY_STATE_NONE || mWatcher ||
+          mSelectiveStashBusy || mDiscardBusy) {
+        operationError(entry, tr("stash"), tr("HEAD or the operation state changed. Retry %1 to review the current changes.").arg(action));
+        return;
+      }
+      mSelectiveStashBusy = true;
+      auto worker = new QFutureWatcher<git::SelectiveStashResult>(this);
+      worker->setObjectName("IntegrationStashWorker");
+      connect(worker, &QFutureWatcherBase::finished, this,
+          [this, worker, entry = QPointer<LogEntry>(entry), action] {
+        const auto result = worker->result(); worker->deleteLater();
+        mSelectiveStashBusy = false; mRepo.index().reload(); refresh(true);
+        if (!entry) return;
+        if (!result.ok()) {
+          operationError(entry, tr("stash"), result.error + (result.stashId.isEmpty() ? QString() :
+              tr("\nSaved stash retained: %1").arg(QString::fromLatin1(result.stashId))));
+          return;
+        }
+        entry->addEntry(tr("Saved stash %1. Retry %2 when ready.")
+            .arg(QString::fromLatin1(result.stashId), action));
+      });
+      worker->setFuture(QtConcurrent::run([snapshot = prepared.snapshot] {
+        return git::SelectiveStash::save(snapshot, "Before integration");
+      }));
+    });
+  });
 }
 
 void RepoView::merge(MergeFlags flags, const git::AnnotatedCommit &upstream,
                      LogEntry *parent, const std::function<void()> &callback) {
+  if (routeNativeReplayOwner(tr("Merge"))) return;
   git::Reference head = mRepo.head();
   Q_ASSERT(head.isValid());
 
@@ -2247,29 +2641,8 @@ void RepoView::merge(MergeFlags flags, const git::AnnotatedCommit &upstream,
     const QString detail = git::Repository::lastError();
     const int kind = git::Repository::lastErrorKind();
     if (kind == GIT_ERROR_MERGE && detail.contains("overwritten by merge")) {
-      auto err = operationError(parent, tr("merge"), detail, head.name(), true,
-          [this, branch = head.qualifiedName(), oid = head.target().id().toString()](QMessageBox *dialog) {
-        dialog->setInformativeText(dialog->informativeText() + "\n\n" +
-            tr("Stash Changes saves all tracked working-tree and staged changes. "
-               "Then retry Merge and apply the stash when you want to restore your changes."));
-        auto button = dialog->addButton(tr("Stash Changes"), QMessageBox::ActionRole);
-        button->setObjectName("StashBeforeMerge");
-        connect(button, &QPushButton::clicked, this, [this, dialog, branch, oid] {
-          dialog->accept();
-          const auto current = mRepo.head();
-          if (mWatcher || mSelectiveStashBusy || mRepo.state() != GIT_REPOSITORY_STATE_NONE) {
-            auto entry = addLogEntry(tr("Working directory"), tr("Stash"));
-            operationError(entry, tr("stash"), tr("A repository operation is active. Wait for it to finish, then try again."));
-            return;
-          }
-          if (!current.isValid() || current.qualifiedName() != branch || current.target().id().toString() != oid) {
-            auto entry = addLogEntry(tr("Working directory"), tr("Stash"));
-            operationError(entry, tr("stash"), tr("HEAD changed. Retry Merge before stashing your changes."));
-            return;
-          }
-          stash();
-        });
-      });
+      auto err = integrationErrorWithStash(parent, tr("merge"), detail,
+          head.name(), "StashBeforeMerge");
       err->addEntry(LogEntry::Hint,
           tr("<a href='action:stash'>Stash your changes</a>, then retry "
              "<a href='action:merge'>Merge</a>. Apply the stash afterwards to restore your changes."));
@@ -2303,8 +2676,7 @@ void RepoView::merge(MergeFlags flags, const git::AnnotatedCommit &upstream,
             [this, dialog, upstream, parent, suspended, callback, flags] {
               resumeLogTimer(suspended);
               QScopedValueRollback<bool> suppress(mSuppressAutomaticPush, flags.testFlag(NoAutoPush));
-              if (commit(dialog->message(), upstream, parent) && callback)
-                callback();
+              commit(dialog->message(), upstream, parent, false, false, callback);
             });
 
     dialog->open();
@@ -2313,11 +2685,14 @@ void RepoView::merge(MergeFlags flags, const git::AnnotatedCommit &upstream,
 
   // Automatically commit with the default message.
   QScopedValueRollback<bool> suppress(mSuppressAutomaticPush, flags.testFlag(NoAutoPush));
-  if (commit(msg, upstream, parent) && callback)
-    callback();
+  commit(msg, upstream, parent, false, false, callback);
 }
 
 void RepoView::mergeAbort(LogEntry *parent) {
+  if (nativeReplayActive()) {
+    openNativeReplay()->requestAction(git::NativeReplay::Abort);
+    return;
+  }
   if (hasSubtreeIntegrationPending()) {
     if (mSubtreeAbortWatcher) return;
     const auto snapshot = git::SubtreeWorkflow::pending(mRepo.workdir().path());
@@ -2343,6 +2718,8 @@ void RepoView::mergeAbort(LogEntry *parent) {
   if (mRepo.state() == GIT_REPOSITORY_STATE_NONE)
     return;
 
+  const int reviewedState = mRepo.state();
+  const auto reviewedHead = checkoutHeadKey(mRepo.workdir().path());
   git::Reference head = mRepo.head();
   if (!head.isValid())
     return;
@@ -2351,7 +2728,8 @@ void RepoView::mergeAbort(LogEntry *parent) {
   if (!commit.isValid())
     return;
 
-  bool ignoreWhitespace = Settings::instance()->isWhitespaceIgnored();
+  // Display whitespace settings must never hide working changes from Abort.
+  const bool ignoreWhitespace = false;
 
   QSet<QString> paths;
   git::Diff index =
@@ -2378,8 +2756,60 @@ void RepoView::mergeAbort(LogEntry *parent) {
   }
 
   int state = mRepo.state();
-  if (!commit.reset(GIT_RESET_HARD, paths.values()))
+  if (reviewedHead.isEmpty() || checkoutHeadKey(mRepo.workdir().path()) != reviewedHead || state != reviewedState) {
+    auto entry = addLogEntry(tr("merge"), tr("Abort"), parent);
+    operationError(entry, tr("abort merge"), tr("HEAD changed while reviewing Abort. Review the operation again before aborting."));
     return;
+  }
+  // Native reset locks the index before touching working files. libgit2's
+  // hard reset can overwrite Working and only then fail on index.lock.
+  QStringList abortArguments{"reset", "--merge", "HEAD"};
+  QString expectedTarget = commit.id().toString();
+  const auto sequencerPath = mRepo.dir().filePath("sequencer");
+  if (QFileInfo::exists(sequencerPath)) {
+    const bool picking = state == GIT_REPOSITORY_STATE_CHERRYPICK || state == GIT_REPOSITORY_STATE_CHERRYPICK_SEQUENCE;
+    const bool reverting = state == GIT_REPOSITORY_STATE_REVERT || state == GIT_REPOSITORY_STATE_REVERT_SEQUENCE;
+    QFile original(QDir(sequencerPath).filePath("head")), todo(QDir(sequencerPath).filePath("todo"));
+    bool valid = (picking || reverting) && original.open(QIODevice::ReadOnly) && todo.open(QIODevice::ReadOnly);
+    const auto originalBytes = valid ? original.readAll().trimmed() : QByteArray();
+    const auto todoBytes = valid ? todo.readAll() : QByteArray();
+    original.close(); todo.close();
+    valid = valid && QRegularExpression("^[0-9a-f]{40}$").match(QString::fromLatin1(originalBytes)).hasMatch() &&
+        mRepo.lookupCommit(QString::fromLatin1(originalBytes)).isValid();
+    bool hasCommand = false;
+    for (const auto &line : todoBytes.split('\n')) {
+      const auto command = line.trimmed();
+      if (command.isEmpty() || command.startsWith('#')) continue;
+      hasCommand = true;
+      if (!command.startsWith(picking ? "pick " : "revert ")) valid = false;
+    }
+    if (!valid || !hasCommand || checkoutHeadKey(mRepo.workdir().path()) != reviewedHead || mRepo.state() != state) {
+      auto entry = addLogEntry(tr("sequencer"), tr("Abort"), parent);
+      operationError(entry, tr("abort operation"), tr("The sequencer owner or original HEAD cannot be verified. No files were changed; inspect the native Git operation before aborting."));
+      return;
+    }
+    expectedTarget = QString::fromLatin1(originalBytes);
+    abortArguments = {picking ? "cherry-pick" : "revert", "--abort"};
+  }
+  bool resetOk = false;
+  const auto resetOutput = checkoutGit(mRepo.workdir().path(), abortArguments, &resetOk);
+  if (!resetOk) {
+    auto entry = addLogEntry(tr("merge"), tr("Abort"), parent);
+    operationError(entry, tr("abort merge"), QString::fromUtf8(resetOutput));
+    refresh(true);
+    return;
+  }
+  const bool indexReloaded = mRepo.index().reload();
+  git::Patch::clearConflictResolutions(mRepo);
+  emit mRepo.notifier()->stateChanged();
+  const auto restored = mRepo.head();
+  if (!indexReloaded || !restored.isValid() || restored.qualifiedName() != head.qualifiedName() ||
+      restored.target().id().toString() != expectedTarget ||
+      mRepo.state() != GIT_REPOSITORY_STATE_NONE || QFileInfo::exists(sequencerPath)) {
+    auto entry = addLogEntry(tr("operation"), tr("Abort"), parent);
+    operationError(entry, tr("finish abort"), tr("Git returned after Abort, but its original HEAD or operation cleanup could not be verified. Review the repository before continuing."));
+    refresh(true); return;
+  }
 
   QString text = tr("merge");
   switch (state) {
@@ -2444,6 +2874,7 @@ bool RepoView::rebaseOngoing() const {
 
 void RepoView::rebase(const git::AnnotatedCommit &upstream, LogEntry *parent,
                        const std::function<void()> &completed) {
+  if (routeNativeReplayOwner(tr("Rebase"))) return;
   git::Branch head = mRepo.head();
   if (!head.isValid()) {
     addLogEntry(tr("Invalid head."), tr("Abort"), parent);
@@ -2459,11 +2890,12 @@ void RepoView::rebase(const git::AnnotatedCommit &upstream, LogEntry *parent,
 void RepoView::rebaseInitError() {
   mRebaseCompleted = {};
   const git::Branch head = mRepo.head();
-  Q_ASSERT(head.isValid());
-  LogEntry *err = error(mRebase, tr("rebase"), head.name());
+  const auto msg = git::Repository::lastError();
+  const int kind = git::Repository::lastErrorKind();
+  auto parent = mRebase ? mRebase : addLogEntry(tr("Current branch"), tr("Rebase"));
+  LogEntry *err = integrationErrorWithStash(parent, tr("rebase"), msg,
+      head.isValid() ? head.name() : QString(), "StashBeforeRebase");
   // Add stash hint if the failure was because of uncommitted changes.
-  QString msg = git::Repository::lastError();
-  int kind = git::Repository::lastErrorKind();
   if (kind == GIT_ERROR_REBASE && msg.contains("changes exist")) {
     QString text =
         tr("You may be able to rebase by <a href='action:stash'>stashing</a> "
@@ -2532,6 +2964,7 @@ void RepoView::rebaseFinished(const git::Rebase rebase) {
 }
 
 void RepoView::squash(const git::AnnotatedCommit &upstream, LogEntry *parent) {
+  if (routeNativeReplayOwner(tr("Squash Merge"))) return;
   git::Branch head = mRepo.head();
   Q_ASSERT(head.isValid());
 
@@ -2561,50 +2994,7 @@ void RepoView::squash(const git::AnnotatedCommit &upstream, LogEntry *parent) {
 }
 
 void RepoView::revert(const git::Commit &commit) {
-  if (!commit.isValid())
-    return;
-
-  QString link = commit.link();
-  LogEntry *parent = addLogEntry(link, tr("Revert"));
-
-  // FIXME: Report which files conflicted?
-  if (!commit.revert()) {
-    error(parent, tr("revert"), link);
-    return;
-  }
-
-  // Check for conflicts.
-  if (checkForConflicts(parent, tr("revert")))
-    return;
-
-  git::Signature committer = mRepo.defaultSignature(
-      nullptr, mDetails->overrideUser(), mDetails->overrideEmail());
-
-  QString id = commit.id().toString();
-  QString summary = commit.summary();
-  QString msg = tr("Revert \"%1\"\n\nThis reverts commit %2.").arg(summary, id);
-  if (Settings::instance()->prompt(Prompt::Kind::Revert)) {
-    // Prompt to edit message.
-    bool suspended = suspendLogTimer();
-    CommitDialog *dialog = new CommitDialog(msg, Prompt::Kind::Revert, this);
-    connect(dialog, &QDialog::rejected, this, [this, parent, suspended] {
-      resumeLogTimer(suspended);
-      mergeAbort(parent);
-    });
-    connect(dialog, &QDialog::accepted, this,
-            [this, dialog, parent, suspended, commit, committer] {
-              resumeLogTimer(suspended);
-              // TODO: or doing it differently
-              this->commit(commit.author(), committer, dialog->message(),
-                           git::AnnotatedCommit(), parent);
-            });
-
-    dialog->open();
-    return;
-  }
-
-  // Automatically commit with the default message.
-  this->commit(commit.author(), committer, msg, git::AnnotatedCommit(), parent);
+  if (commit.isValid()) revert(QList<git::Commit>{commit});
 }
 
 void RepoView::cherryPick(const git::Commit &commit) {
@@ -2617,48 +3007,104 @@ void RepoView::cherryPick(const git::Commit &commit) {
     return;
   }
 
-  QString link = commit.link();
-  git::Branch head = mRepo.head();
-  QString name = head.isValid() ? head.name() : tr("<i>detached HEAD</i>");
-  QString text = tr("%1 on %2").arg(link, name);
-  LogEntry *parent = addLogEntry(text, tr("Cherry-pick"));
+  cherryPick(QList<git::Commit>{commit});
+}
 
-  // FIXME: Report which files conflicted?
-  if (!mRepo.cherryPick(commit)) {
-    error(parent, tr("cherry-pick"), link);
-    return;
+void RepoView::revert(const QList<git::Commit> &selected) {
+  if (routeNativeReplayOwner(tr("Revert"))) return;
+  QStringList ids; for (const auto &commit : selected) if (commit.isValid()) ids << commit.id().toString();
+  if (!ids.isEmpty() || nativeReplayActive()) openNativeReplay(true, ids);
+}
+void RepoView::cherryPick(const QList<git::Commit> &selected) {
+  if (routeNativeReplayOwner(tr("Cherry-pick"))) return;
+  QStringList ids; for (const auto &commit : selected) if (commit.isValid()) ids << commit.id().toString();
+  if (!ids.isEmpty() || nativeReplayActive()) openNativeReplay(false, ids);
+}
+bool RepoView::nativeReplayActive() const { return QFileInfo::exists(mRepo.dir().filePath("git-manager-native-replay.json")); }
+bool RepoView::historicalChangesActive() const {
+  if (property("closing").toBool()) return false;
+  const QFileInfo marker(mRepo.dir().filePath("git-manager-historical-changes.json"));
+  if (marker.exists() || marker.isSymLink()) return true;
+  const auto dialog = qobject_cast<HistoricalChangesDialog *>(mHistoricalChangesWindow.data());
+  return dialog && dialog->isBusy();
+}
+bool RepoView::isRepositoryOperationRunning() const {
+  if (property("closing").toBool()) return false;
+  if (mCommitJob || mSelectiveStashBusy || mUndoLastCommitBusy || mDiscardBusy || mSubtreeAbortWatcher) return true;
+  if (auto dialog = qobject_cast<HistoricalChangesDialog *>(mHistoricalChangesWindow.data()); dialog && dialog->isBusy()) return true;
+  if (auto dialog = qobject_cast<NativeReplayDialog *>(mNativeReplayWindow.data()); dialog && dialog->isBusy()) return true;
+  if (auto dialog = qobject_cast<InteractiveRebaseDialog *>(mInteractiveRebaseWindow.data()); dialog && dialog->isWriting()) return true;
+  return false;
+}
+bool RepoView::routeNativeReplayOwner(const QString &operation) {
+  if (mCommitJob || mSelectiveStashBusy) {
+    MainWindow::showOperationError(this, operation,
+        tr("Wait for the current repository operation to finish, then try again."), mRepo.workdir().path());
+    return true;
   }
-
-  // Check for conflicts.
-  if (checkForConflicts(parent, tr("cherry-pick")))
-    return;
-
-  git::Signature committer = mRepo.defaultSignature(
-      nullptr, mDetails->overrideUser(), mDetails->overrideEmail());
-
-  QString msg = commit.message();
-  if (Settings::instance()->prompt(Prompt::Kind::CherryPick)) {
-    // Prompt to edit message.
-    bool suspended = suspendLogTimer();
-    CommitDialog *dialog =
-        new CommitDialog(msg, Prompt::Kind::CherryPick, this);
-    connect(dialog, &QDialog::rejected, this, [this, parent, suspended] {
-      resumeLogTimer(suspended);
-      mergeAbort(parent);
-    });
-    connect(dialog, &QDialog::accepted, this,
-            [this, dialog, parent, suspended, commit, committer] {
-              resumeLogTimer(suspended);
-              this->commit(commit.author(), committer, dialog->message(),
-                           git::AnnotatedCommit(), parent);
-            });
-
-    dialog->open();
-    return;
+  if (historicalChangesActive()) {
+    if (auto modal = QApplication::activeModalWidget(); modal && RepoView::parentView(modal) == this) {
+      bool ownerModal = false;
+      for (auto parent = static_cast<QObject *>(modal); parent; parent = parent->parent())
+        ownerModal |= qobject_cast<HistoricalChangesDialog *>(parent) != nullptr;
+      if (!ownerModal) modal->hide();
+    }
+    openHistoricalChanges();
+    return true;
   }
+  if (!nativeReplayActive()) return false;
+  if (auto modal = QApplication::activeModalWidget(); modal && RepoView::parentView(modal) == this) {
+    bool replayModal = false;
+    for (auto parent = static_cast<QObject *>(modal); parent; parent = parent->parent())
+      replayModal |= qobject_cast<NativeReplayDialog *>(parent) != nullptr;
+    if (!replayModal) modal->hide(); // Keep an existing operation draft intact.
+  }
+  auto owner = openNativeReplay();
+  auto notice = owner->findChild<QLabel *>("NativeReplayOwnershipNotice");
+  if (!notice) {
+    notice = new QLabel(owner); notice->setObjectName("NativeReplayOwnershipNotice");
+    notice->setWordWrap(true); notice->setTextFormat(Qt::PlainText);
+    if (auto layout = qobject_cast<QVBoxLayout *>(owner->layout())) layout->insertWidget(0, notice);
+  }
+  notice->setText(tr("%1 must wait while Cherry-pick / Revert owns this repository. Resolve its files and Continue, or Abort the batch here first.").arg(operation));
+  return true;
+}
+NativeReplayDialog *RepoView::openNativeReplay(bool reverting, const QStringList &ids) {
+  for (auto existing : findChildren<NativeReplayDialog *>()) {
+    existing->setSelection(reverting, ids);
+    existing->show(); existing->raise(); existing->activateWindow(); return existing;
+  }
+  auto dialog = new NativeReplayDialog(mRepo, reverting, ids, this);
+  mNativeReplayWindow = dialog;
+  mTrackedWindows.append(dialog);
+  connect(dialog, &QObject::destroyed, this, [this, dialog] { mTrackedWindows.removeAll(dialog); });
+  connect(dialog, &NativeReplayDialog::repositoryChanged, this, [this] {
+    if (!mRepo.index().reload()) error(nullptr, tr("refresh replay"), {}, tr("Git changed the repository, but refreshing the Index failed. Reopen the repository before continuing."));
+    emit mRepo.notifier()->stateChanged(); refresh(true);
+  });
+  dialog->show(); return dialog;
+}
 
-  // Automatically commit with the default message.
-  this->commit(commit.author(), committer, msg, git::AnnotatedCommit(), parent);
+HistoricalChangesDialog *RepoView::openHistoricalChanges(const QString &source, const QStringList &paths) {
+  for (auto dialog : findChildren<HistoricalChangesDialog *>()) {
+    dialog->show(); dialog->raise(); dialog->activateWindow(); return dialog;
+  }
+  if (nativeReplayActive()) { routeNativeReplayOwner(tr("Cherry-pick Selected Changes")); return nullptr; }
+  if (mRepo.isBare() || isRepositoryOperationRunning()) {
+    MainWindow::showOperationError(this, tr("Cherry-pick Selected Changes"),
+        tr("Wait for the current repository operation to finish and open a working repository."), mRepo.workdir().path());
+    return nullptr;
+  }
+  auto dialog = new HistoricalChangesDialog(this, source, paths, this);
+  mHistoricalChangesWindow = dialog;
+  mTrackedWindows.append(dialog);
+  connect(dialog, &QObject::destroyed, this, [this, dialog] { mTrackedWindows.removeAll(dialog); });
+  connect(dialog, &HistoricalChangesDialog::repositoryChanged, this, [this] {
+    if (!mRepo.index().reload()) error(nullptr, tr("Refresh selected changes"), {},
+        tr("Git changed the repository, but refreshing the Index failed. Reopen the repository before continuing."));
+    emit mRepo.notifier()->stateChanged(); refresh(true);
+  });
+  dialog->show(); return dialog;
 }
 
 namespace {
@@ -2753,7 +3199,7 @@ void showPushError(RepoView *view, const QString &reason, const QString &details
   if (auto modal = QApplication::activeModalWidget())
     for (auto ancestor = static_cast<QObject *>(modal); ancestor; ancestor = ancestor->parent())
       if (ancestor == view->window()) { parent = modal; break; }
-  auto dialog = new QMessageBox(QMessageBox::Warning, RepoView::tr("Push failed"),
+  auto dialog = new OperationErrorDialog(QMessageBox::Warning, RepoView::tr("Push failed"),
       reason, QMessageBox::Close, parent);
   dialog->setObjectName("PushErrorDialog");
   dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -3074,16 +3520,119 @@ void RepoView::push(const git::Remote &rmt, const git::Reference &src,
       QtConcurrent::run(push, remote, mCallbacks, ref, destination, force, tags));
 }
 
+bool RepoView::launchCommitJob(QJsonObject request, LogEntry *entry,
+    const std::function<void(const QString &)> &completed) {
+  if (mCommitJob) return false;
+  const auto root = mRepo.workdir().path();
+  QFile head(mRepo.dir().filePath("HEAD")), index(mRepo.dir().filePath("index"));
+  if (!head.open(QIODevice::ReadOnly) || (index.exists() && !index.open(QIODevice::ReadOnly))) {
+    operationError(entry, tr("prepare commit"), tr("Could not snapshot HEAD and Index. Refresh before retrying.")); return false;
+  }
+  request["workdir"] = root;
+  request["rawHead"] = QString::fromLatin1(head.readAll().toBase64());
+  const auto current = mRepo.head();
+  request["headOid"] = current.isValid() ? current.target().id().toString() : QString();
+  request["indexExists"] = index.exists();
+  request["indexBytes"] = QString::fromLatin1(index.isOpen() ? index.readAll().toBase64() : QByteArray());
+  request["state"] = int(mRepo.state());
+  auto directory = std::make_shared<QTemporaryDir>();
+  if (!directory->isValid()) { operationError(entry, tr("prepare commit"), tr("Could not create the private commit-job directory.")); return false; }
+  const auto requestPath = directory->filePath("request.json"), resultPath = directory->filePath("result.json");
+  QFile requestFile(requestPath);
+  const auto bytes = QJsonDocument(request).toJson(QJsonDocument::Compact);
+  if (!requestFile.open(QIODevice::WriteOnly) || requestFile.write(bytes) != bytes.size()) {
+    operationError(entry, tr("prepare commit"), tr("Could not save the private commit request.")); return false;
+  }
+  requestFile.close();
+  QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("git-manager-commit-job");
+  if (!QFileInfo(executable).isExecutable()) executable = QDir(QCoreApplication::applicationDirPath()).filePath("../git-manager-commit-job");
+  if (!QFileInfo(executable).isExecutable()) {
+    operationError(entry, tr("prepare commit"), tr("The Git Manager commit helper is missing. Reinstall the complete package before retrying.")); return false;
+  }
+  auto process = new QProcess(this); process->setObjectName("WorkspaceCommitJob"); mCommitJob = process;
+  QPointer<MainWindow> main(qobject_cast<MainWindow *>(window()));
+  QPointer<QDialog> composer(findChild<QDialog *>("WorkspaceCommitDialog"));
+  const bool mainEnabled = main && main->isEnabled(), composerEnabled = composer && composer->isEnabled();
+  const auto title = composer ? composer->windowTitle() : QString();
+  if (composer) {
+    composer->installEventFilter(this); composer->setProperty("commitBusy", true);
+    composer->setWindowTitle(tr("Commit — running Git hooks…")); composer->setEnabled(false);
+  }
+  if (main) main->setEnabled(false);
+  if (entry) entry->setBusy(true);
+  auto finish = [this, process, directory, resultPath, main, composer, mainEnabled, composerEnabled, title,
+                  entry = QPointer<LogEntry>(entry), completed] {
+    if (mCommitJob != process) return;
+    QFile resultFile(resultPath);
+    QJsonObject result;
+    QString failure;
+    if (process->exitStatus() != QProcess::NormalExit || process->exitCode() || !resultFile.open(QIODevice::ReadOnly))
+      failure = tr("The commit helper stopped without confirming the result. Review HEAD and staging before retrying.\n%1")
+          .arg(QString::fromUtf8(process->readAllStandardError()));
+    else {
+      result = QJsonDocument::fromJson(resultFile.readAll()).object();
+      failure = result.contains("error") ? result["error"].toString() : tr("The commit helper returned an invalid result. Review HEAD before retrying.");
+    }
+    mCommitJob = nullptr;
+    if (entry) entry->setBusy(false);
+    if (main) main->setEnabled(mainEnabled);
+    if (composer) {
+      composer->setProperty("commitBusy", false); composer->setWindowTitle(title); composer->setEnabled(composerEnabled);
+      composer->removeEventFilter(this);
+    }
+    process->deleteLater();
+    mRepo.index().reload(); refresh(true);
+    if (!failure.isEmpty()) {
+      auto logged = operationError(entry, tr("commit"), failure, {}, false);
+      logged->setErrorDialogHandled();
+      MainWindow::showOperationError(this, tr("Commit"), failure, mRepo.workdir().path());
+    }
+    else if (completed) completed(result["warning"].toString());
+  };
+  connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [finish](int, QProcess::ExitStatus) { finish(); });
+  connect(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError code) { if (code == QProcess::FailedToStart) finish(); });
+  auto environment = QProcessEnvironment::systemEnvironment();
+  for (const auto key : {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX"}) environment.remove(key);
+  process->setProcessEnvironment(environment);
+  process->setWorkingDirectory(root); process->start(executable, {requestPath, resultPath});
+  return true;
+}
+
+bool RepoView::eventFilter(QObject *watched, QEvent *event) {
+  if (mCommitJob && watched->objectName() == "WorkspaceCommitDialog" &&
+      (event->type() == QEvent::Close || (event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape))) {
+    event->ignore();
+    QToolTip::showText(mapToGlobal(QPoint()), tr("The commit and its Git hooks are still running. Wait for the result before closing."), this);
+    return true;
+  }
+  return QSplitter::eventFilter(watched, event);
+}
+
 bool RepoView::commitSelected(const git::CommitScopeReview &review,
-                               const QString &message, bool pushAfter) {
+                               const QString &message, bool pushAfter, bool force) {
+  if (routeNativeReplayOwner(tr("Commit Selected Files"))) return false;
+  if (mCommitJob) return false;
   if (QFileInfo(review.workdir).canonicalFilePath() != QFileInfo(mRepo.workdir().path()).canonicalFilePath()) {
     error(nullptr, tr("commit selected files"), {}, tr("The selected commit belongs to a different repository. Reopen Commit in this repository."));
     return false;
   }
-  if (mRepo.state() != GIT_REPOSITORY_STATE_NONE || nativeInteractiveRebaseActive() ||
+  if (mRepo.state() != GIT_REPOSITORY_STATE_NONE || nativeInteractiveRebaseActive() || nativeReplayActive() ||
       hasSubtreeIntegrationPending() || git::GitFlow(mRepo.workdir().path()).recovery().active) {
     error(nullptr, tr("commit selected files"), {}, tr("Finish or abort the current operation before committing selected files."));
     return false;
+  }
+  const auto selectedHead = mRepo.head();
+  if (!force && selectedHead.isValid() && !selectedHead.isLocalBranch()) {
+    auto confirm = new QMessageBox(QMessageBox::Warning, tr("Commit on detached HEAD?"),
+        tr("The new commit will not belong to a branch. Create this selected-files commit on the detached HEAD?"),
+        QMessageBox::Cancel, operationDialogParent(this));
+    confirm->setObjectName("DetachedSelectedCommitConfirmation");
+    confirm->setAttribute(Qt::WA_DeleteOnClose);
+    auto accept = confirm->addButton(tr("Commit"), QMessageBox::AcceptRole);
+    connect(accept, &QPushButton::clicked, this, [this, review, message, pushAfter] {
+      commitSelected(review, message, pushAfter, true);
+    });
+    confirm->open(); return false;
   }
   bool fake = false;
   const auto committer = mRepo.defaultSignature(&fake, mDetails->overrideUser(), mDetails->overrideEmail());
@@ -3095,28 +3644,32 @@ bool RepoView::commitSelected(const git::CommitScopeReview &review,
                              email.isEmpty() ? previous.email() : email, previous.date());
   }
   auto entry = addLogEntry(tr("Selected files"), review.amend ? tr("Amend Commit") : tr("Commit"));
-  const auto failure = git::CommitScope::commit(review, message, author, committer, review.amend);
-  if (!failure.isEmpty()) { error(entry, tr("commit selected files"), {}, failure); return false; }
-  mRepo.index().reload();
-  entry->setText(msg(mRepo.head().target()));
-  refresh(true); pushCommittedChanges(pushAfter); emit commitCreated(); return true;
+  QJsonObject request{{"operation", "selected"}, {"review", git::CommitJob::review(review)}, {"message", message},
+      {"author", git::CommitJob::signature(author)}, {"committer", git::CommitJob::signature(committer)}};
+  return launchCommitJob(request, entry, [this, entry = QPointer<LogEntry>(entry), pushAfter](const QString &warning) {
+    if (entry) entry->setText(msg(mRepo.head().target()));
+    pushCommittedChanges(pushAfter); emit commitCreated();
+    if (!warning.isEmpty()) MainWindow::showOperationError(this, tr("Post-commit hook"), warning, mRepo.workdir().path());
+  });
 }
 
 bool RepoView::commit(const QString &message,
                       const git::AnnotatedCommit &upstream, LogEntry *parent,
-                      bool force, bool pushAfter) {
+                      bool force, bool pushAfter, const std::function<void()> &completed) {
 
   bool fakeSignature = false;
   git::Signature signature = mRepo.defaultSignature(
       &fakeSignature, mDetails->overrideUser(), mDetails->overrideEmail());
   return commit(signature, signature, message, upstream, parent, force,
-                fakeSignature, pushAfter);
+                fakeSignature, pushAfter, completed);
 }
 
 bool RepoView::commit(const git::Signature &author,
                       const git::Signature &commiter, const QString &message,
                       const git::AnnotatedCommit &upstream, LogEntry *parent,
-                      bool force, bool fakeSignature, bool pushAfter) {
+                      bool force, bool fakeSignature, bool pushAfter, const std::function<void()> &completed) {
+  if (mCommitJob) return false;
+  if (routeNativeReplayOwner(tr("Commit"))) return false;
   if (nativeInteractiveRebaseActive()) {
     openInteractiveRebase();
     return false;
@@ -3153,9 +3706,9 @@ bool RepoView::commit(const git::Signature &author,
     QPushButton *accept =
         dialog->addButton(tr("Commit"), QMessageBox::AcceptRole);
     connect(accept, &QPushButton::clicked, this,
-            [this, author, commiter, message, upstream, parent, fakeSignature, pushAfter] {
+            [this, author, commiter, message, upstream, parent, fakeSignature, pushAfter, completed] {
               this->commit(author, commiter, message, upstream, parent, true,
-                           fakeSignature, pushAfter);
+                           fakeSignature, pushAfter, completed);
             });
 
     dialog->open();
@@ -3191,20 +3744,21 @@ bool RepoView::commit(const git::Signature &author,
       effectiveUpstream = target.annotatedCommit();
     } else effectiveUpstream = {};
   }
-  git::Commit commit = mRepo.commit(effectiveAuthor, commiter, message, effectiveUpstream);
-
-  if (!commit.isValid()) {
-    error(entry, tr("commit"));
-    return false;
-  }
+  QJsonObject request{{"operation", "commit"}, {"message", message},
+      {"author", git::CommitJob::signature(effectiveAuthor)}, {"committer", git::CommitJob::signature(commiter)},
+      {"upstream", effectiveUpstream.isValid() ? effectiveUpstream.commit().id().toString() : QString()}};
+  const bool suppressPush = mSuppressAutomaticPush;
+  return launchCommitJob(request, entry, [this, entry = QPointer<LogEntry>(entry), subtree, fakeSignature, pushAfter, completed, suppressPush](const QString &hookWarning) {
+  QScopedValueRollback suppress(mSuppressAutomaticPush, mSuppressAutomaticPush || suppressPush);
+  const auto commit = mRepo.head().target();
   if (subtree.active) {
     const auto cleanup = git::SubtreeWorkflow::clearPending(mRepo.workdir().path());
-    if (!cleanup.isEmpty()) entry->addEntry(LogEntry::Warning, cleanup);
+    if (!cleanup.isEmpty() && entry) entry->addEntry(LogEntry::Warning, cleanup);
   }
 
   // Log commit message.
-  entry->setText(msg(commit));
-  if (fakeSignature) {
+  if (entry) entry->setText(msg(commit));
+  if (fakeSignature && entry) {
     QString text =
         tr("This commit was signed with a generated user name and email.");
     QString hint1 =
@@ -3225,7 +3779,9 @@ bool RepoView::commit(const git::Signature &author,
   pushCommittedChanges(pushAfter);
 
   emit commitCreated();
-  return true;
+  if (completed) completed();
+  if (!hookWarning.isEmpty()) MainWindow::showOperationError(this, tr("Post-commit hook"), hookWarning, mRepo.workdir().path());
+  });
 }
 
 void RepoView::pushCommittedChanges(bool requested) {
@@ -3246,13 +3802,15 @@ void RepoView::pushCommittedChanges(bool requested) {
 
 bool RepoView::amendHead(const git::Reference &expectedHead,
                          const QString &message, bool pushAfter) {
+  if (routeNativeReplayOwner(tr("Amend Commit"))) return false;
+  if (mCommitJob) return false;
   const auto head = mRepo.head();
   auto entry = addLogEntry(tr("Amending last commit"), tr("Amend"));
   if (!expectedHead.isValid() || !head.isValid() || !head.isLocalBranch() ||
       !head.target().isValid() || !expectedHead.target().isValid() ||
       head.qualifiedName() != expectedHead.qualifiedName() ||
       head.target() != expectedHead.target() ||
-      mRepo.state() != GIT_REPOSITORY_STATE_NONE) {
+      mRepo.state() != GIT_REPOSITORY_STATE_NONE || nativeReplayActive()) {
     entry->addEntry(LogEntry::Error,
         tr("HEAD or the repository state changed. Reopen Amend last commit before submitting."));
     return false;
@@ -3269,18 +3827,19 @@ bool RepoView::amendHead(const git::Reference &expectedHead,
   const auto author = mRepo.signature(user.isEmpty() ? previousAuthor.name() : user,
                                      email.isEmpty() ? previousAuthor.email() : email,
                                      previousAuthor.date());
-  if (!mRepo.amend(original, author, mRepo.defaultSignature(), message)) {
-    error(entry, tr("amend"));
-    return false;
-  }
-  entry->setText(msg(mRepo.head().target()));
-  pushCommittedChanges(pushAfter);
-
-  emit commitCreated();
-  return true;
+  QJsonObject request{{"operation", "amend"}, {"message", message}, {"amendOid", original.id().toString()},
+      {"author", git::CommitJob::signature(author)}, {"committer", git::CommitJob::signature(mRepo.defaultSignature())}};
+  const bool suppressPush = mSuppressAutomaticPush;
+  return launchCommitJob(request, entry, [this, entry = QPointer<LogEntry>(entry), pushAfter, suppressPush](const QString &warning) {
+    QScopedValueRollback suppress(mSuppressAutomaticPush, mSuppressAutomaticPush || suppressPush);
+    if (entry) entry->setText(msg(mRepo.head().target()));
+    pushCommittedChanges(pushAfter); emit commitCreated();
+    if (!warning.isEmpty()) MainWindow::showOperationError(this, tr("Post-commit hook"), warning, mRepo.workdir().path());
+  });
 }
 
 void RepoView::amendCommit() {
+  if (routeNativeReplayOwner(tr("Amend Commit"))) return;
   if (nativeInteractiveRebaseActive()) {
     openInteractiveRebase();
     return;
@@ -3304,6 +3863,7 @@ void RepoView::amendCommit() {
 }
 
 void RepoView::promptToCheckout() {
+  if (routeNativeReplayOwner(tr("Checkout"))) return;
   git::Reference ref = reference();
   CheckoutDialog *dialog = new CheckoutDialog(mRepo, ref, this);
   connect(dialog, &QDialog::accepted, this,
@@ -3313,6 +3873,7 @@ void RepoView::promptToCheckout() {
 }
 
 void RepoView::checkout(const git::Commit &commit, const QStringList &paths) {
+  if (routeNativeReplayOwner(tr("Checkout Files"))) return;
   QString count = QString::number(paths.size());
   QString name = (paths.size() == 1) ? tr("file") : tr("files");
   QString text = tr("%1 - %2 %3").arg(commit.link(), count, name);
@@ -3330,6 +3891,7 @@ void RepoView::checkout(const git::Commit &commit, const QStringList &paths) {
 }
 
 void RepoView::checkout(const git::Reference &ref, bool detach) {
+  if (routeNativeReplayOwner(tr("Checkout"))) return;
   Q_ASSERT(ref.isValid());
 
   if (!ref.isRemoteBranch()) {
@@ -3387,6 +3949,7 @@ void RepoView::checkout(const git::Reference &ref, bool detach) {
 
 void RepoView::checkout(const git::Commit &commit, const git::Reference &ref,
                         bool detach) {
+  if (routeNativeReplayOwner(tr("Checkout"))) return;
   Q_ASSERT(detach || ref.isValid());
 
   QString name = tr("<i>no commit</i>");
@@ -3519,14 +4082,48 @@ git::Branch RepoView::createBranch(const QString &name,
     return git::Branch();
   }
 
-  // Start tracking.
-  branch.setUpstream(upstream);
-
-  // Checkout.
-  if (checkout)
-    this->checkout(branch);
+  if (!trackCreatedBranch(branch, upstream, checkout, entry)) return branch;
 
   return branch;
+}
+
+bool RepoView::trackCreatedBranch(const git::Branch &branch, const git::Branch &upstream,
+                                  bool checkout, LogEntry *entry) {
+  if (!git::Branch(branch).setUpstream(upstream)) {
+    const auto detail = git::Repository::lastError();
+    const auto root = mRepo.workdir().path();
+    bool configOk = false;
+    const auto config = checkoutGit(root, {"config", "--local", "--null", "--list"}, &configOk);
+    const auto reviewedHead = checkoutHeadKey(root);
+    operationError(entry, tr("configure new branch tracking"),
+        tr("Branch '%1' was created, but tracking '%2' could not be configured. Checkout was not attempted.\n%3")
+            .arg(branch.name(), upstream.isValid() ? upstream.name() : tr("no upstream"), detail), branch.name(), true,
+        [this, branch, upstream, checkout, parent = QPointer<LogEntry>(entry), root, config, configOk, reviewedHead](QMessageBox *dialog) {
+      auto retry = dialog->addButton(tr("Retry Tracking"), QMessageBox::ActionRole);
+      retry->setObjectName("RetryNewBranchTracking");
+      retry->setEnabled(configOk);
+      connect(retry, &QPushButton::clicked, this, [this, dialog, branch, upstream, checkout, parent, root, config, reviewedHead] {
+        dialog->accept();
+        auto log = parent ? parent.data() : addLogEntry(branch.name(), tr("Configure Tracking"));
+        const auto local = mRepo.lookupBranch(branch.name(), GIT_BRANCH_LOCAL);
+        const auto remote = upstream.isValid() ? git::Branch(mRepo.lookupRef(upstream.qualifiedName())) : git::Branch();
+        bool configOk = false;
+        const auto currentConfig = checkoutGit(root, {"config", "--local", "--null", "--list"}, &configOk);
+        if (mWatcher || mSelectiveStashBusy || mDiscardBusy || mRepo.state() != GIT_REPOSITORY_STATE_NONE ||
+            !local.isValid() || local.target().id() != branch.target().id() ||
+            (upstream.isValid() && (!remote.isValid() || remote.target().id() != upstream.target().id())) ||
+            checkoutHeadKey(root) != reviewedHead || !configOk || currentConfig != config) {
+          operationError(log, tr("configure new branch tracking"), tr("The branch, upstream, HEAD or configuration changed. Review the existing branch and its tracking settings before retrying."));
+          return;
+        }
+        trackCreatedBranch(local, remote, checkout, log);
+      });
+    });
+    refresh(true);
+    return false;
+  }
+  if (checkout) this->checkout(branch);
+  return true;
 }
 
 void RepoView::promptToDeleteBranch(const git::Reference &ref) {
@@ -3543,51 +4140,65 @@ void RepoView::promptToRenameBranch(const git::Branch &branch) {
 }
 
 void RepoView::promptToStash() {
-  // Prompt to edit stash commit message.
-  if (!Settings::instance()->prompt(Prompt::Kind::Stash)) {
-    stash();
+  if (routeNativeReplayOwner(tr("Stash"))) return;
+  if (mSelectiveStashBusy || mWatcher || mUndoLastCommitBusy || mDiscardBusy) {
+    operationError(addLogEntry(tr("Working directory"), tr("Stash")), tr("stash"),
+        tr("Wait for the current repository operation to finish before stashing."));
     return;
   }
-
-  // Reproduce default commit message.
-  git::Reference head = mRepo.head();
-  git::Commit commit = head.target();
-  QString id = commit.shortId();
-  QString ref = head.isBranch() ? head.name() : tr("(no branch)");
-  QString msg = tr("WIP on %1: %2 %3").arg(ref, id, commit.summary());
-  CommitDialog *dialog = new CommitDialog(msg, Prompt::Kind::Stash, this);
-  connect(dialog, &QDialog::accepted, this, [this, msg, dialog] {
-    QString userMsg = dialog->message();
-    stash(msg != userMsg ? userMsg : QString());
+  const auto prepared = git::SelectiveStash::inspectAll(mRepo.workdir().path());
+  if (!prepared.ok()) {
+    operationError(addLogEntry(tr("Working directory"), tr("Stash")), tr("stash"), prepared.error);
+    return;
+  }
+  auto dialog = new QDialog(this);
+  dialog->setObjectName("StashDialog");
+  dialog->setWindowTitle(tr("Stash Changes"));
+  dialog->setAttribute(Qt::WA_DeleteOnClose);
+  auto layout = new QVBoxLayout(dialog);
+  auto explanation = new QLabel(tr("Save staged, unstaged and untracked changes in these %n file(s). Ignored files are kept. Apply restores the saved staging as well as working files.", nullptr, prepared.snapshot.paths.size()), dialog);
+  explanation->setWordWrap(true);
+  layout->addWidget(explanation);
+  auto files = new QListWidget(dialog);
+  files->setObjectName("StashFiles");
+  files->addItems(prepared.snapshot.paths);
+  files->setSelectionMode(QAbstractItemView::NoSelection);
+  layout->addWidget(files);
+  layout->addWidget(new QLabel(tr("Description:"), dialog));
+  auto message = new QLineEdit(dialog);
+  message->setObjectName("StashMessage");
+  message->setPlaceholderText(tr("Optional description to find this stash later"));
+  message->setClearButtonEnabled(true);
+  layout->addWidget(message);
+  auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+  buttons->button(QDialogButtonBox::Ok)->setText(tr("Stash Changes"));
+  layout->addWidget(buttons);
+  connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+  connect(dialog, &QDialog::accepted, this, [this, snapshot = prepared.snapshot, message] {
+    saveSelectedStash(snapshot, message->text());
   });
-
+  dialog->resize(540, 340);
   dialog->open();
+  message->setFocus();
 }
 
 void RepoView::stash(const QString &message) {
-  QString text = tr("<i>working directory</i>");
-  LogEntry *entry = addLogEntry(text, tr("Stash"));
-
-  if (mSelectiveStashBusy) {
-    entry->addEntry(LogEntry::Error, tr("Wait for the current stash operation to finish."));
+  if (routeNativeReplayOwner(tr("Stash"))) return;
+  const auto prepared = git::SelectiveStash::inspectAll(mRepo.workdir().path());
+  if (!prepared.ok()) {
+    operationError(addLogEntry(tr("Working directory"), tr("Stash")), tr("stash"), prepared.error);
     return;
   }
-
-  git::Commit commit = mRepo.stash(message);
-  if (!commit.isValid()) {
-    error(entry, tr("stash"), text);
-    return;
-  }
-
-  entry->setText(msg(commit));
-  refresh(false);
+  saveSelectedStash(prepared.snapshot, message);
 }
 
 void RepoView::promptToStashSelection(const QStringList &paths) {
+  if (routeNativeReplayOwner(tr("Stash Selection"))) return;
   if (paths.isEmpty() || !commits().isEmpty() || mSelectiveStashBusy) return;
   const auto prepared = git::SelectiveStash::inspect(mRepo.workdir().path(), paths);
   if (!prepared.ok()) {
-    addLogEntry(tr("Selected files"), tr("Stash Selection"))->addEntry(LogEntry::Error, prepared.error);
+    operationError(addLogEntry(tr("Selected files"), tr("Stash Selection")), tr("stash selection"), prepared.error);
     return;
   }
   auto dialog = new QDialog(this);
@@ -3624,16 +4235,17 @@ void RepoView::promptToStashSelection(const QStringList &paths) {
 void RepoView::stashSelection(const QStringList &paths, const QString &message) {
   const auto prepared = git::SelectiveStash::inspect(mRepo.workdir().path(), paths);
   if (!prepared.ok()) {
-    addLogEntry(tr("Selected files"), tr("Stash Selection"))->addEntry(LogEntry::Error, prepared.error);
+    operationError(addLogEntry(tr("Selected files"), tr("Stash Selection")), tr("stash selection"), prepared.error);
     return;
   }
   saveSelectedStash(prepared.snapshot, message);
 }
 
 void RepoView::saveSelectedStash(const git::SelectiveStashSnapshot &snapshot, const QString &message) {
-  QPointer<LogEntry> entry = addLogEntry(tr("%n selected file(s)", nullptr, snapshot.paths.size()), tr("Stash Selection"));
-  if (mSelectiveStashBusy || mWatcher || mUndoLastCommitBusy) {
-    entry->addEntry(LogEntry::Error, tr("Wait for the current repository operation to finish before stashing.")); return;
+  if (routeNativeReplayOwner(tr("Stash"))) return;
+  QPointer<LogEntry> entry = addLogEntry(tr("%n file(s)", nullptr, snapshot.paths.size()), snapshot.allChanges ? tr("Stash") : tr("Stash Selection"));
+  if (mSelectiveStashBusy || mWatcher || mUndoLastCommitBusy || mDiscardBusy) {
+    operationError(entry, tr("stash"), tr("Wait for the current repository operation to finish before stashing.")); return;
   }
   mSelectiveStashBusy = true;
   entry->setBusy(true);
@@ -3643,14 +4255,16 @@ void RepoView::saveSelectedStash(const git::SelectiveStashSnapshot &snapshot, co
     watcher->deleteLater();
     mSelectiveStashBusy = false;
     if (entry) entry->setBusy(false);
-    if (entry && !result.ok()) {
-      entry->addEntry(LogEntry::Error, result.error);
+    if (!result.ok()) {
+      auto detail = result.error;
       if (!result.stashId.isEmpty())
-        entry->addEntry(LogEntry::Hint, tr("The saved stash %1 is available for recovery. Inspect the selected working files and their index before applying it.").arg(QString::fromLatin1(result.stashId)));
+        detail += tr("\nSaved stash %1 remains available for recovery. Inspect the working files and index before applying it.").arg(QString::fromLatin1(result.stashId));
+      operationError(entry ? entry.data() : addLogEntry(tr("Working directory"), tr("Stash")), tr("stash"), detail);
     } else if (entry) {
-      entry->addEntry(tr("Created stash %1. Other files and their staging were kept.").arg(QString::fromLatin1(result.stashId)));
+      entry->addEntry(tr("Created and verified stash %1.").arg(QString::fromLatin1(result.stashId)));
     }
     if (result.changed) {
+      mRepo.index().reload();
       emit mRepo.notifier()->referenceUpdated(mRepo.stashRef(), true);
       emit mRepo.notifier()->indexChanged(result.snapshot.paths, false);
       emit mRepo.notifier()->workdirChanged();
@@ -3680,8 +4294,8 @@ void RepoView::promptToRenameStash(const git::Commit &stash) {
 void RepoView::renameStash(const git::Commit &stash, const QString &message) {
   if (!stash.isValid()) return;
   QPointer<LogEntry> entry = addLogEntry(msg(stash), tr("Rename Stash"));
-  if (mSelectiveStashBusy) {
-    entry->addEntry(LogEntry::Error, tr("Wait for the current stash operation to finish.")); return;
+  if (mSelectiveStashBusy || mWatcher || mUndoLastCommitBusy || mDiscardBusy) {
+    operationError(entry, tr("rename stash"), tr("Wait for the current stash operation to finish.")); return;
   }
   mSelectiveStashBusy = true;
   entry->setBusy(true);
@@ -3693,7 +4307,7 @@ void RepoView::renameStash(const git::Commit &stash, const QString &message) {
     watcher->deleteLater();
     mSelectiveStashBusy = false;
     if (entry) entry->setBusy(false);
-    if (entry && !result.ok()) entry->addEntry(LogEntry::Error, result.error);
+    if (!result.ok()) operationError(entry ? entry.data() : addLogEntry(tr("Stash"), tr("Rename Stash")), tr("rename stash"), result.error);
     if (result.changed) {
       emit mRepo.notifier()->referenceUpdated(mRepo.stashRef(), true);
       refresh(true);
@@ -3740,12 +4354,13 @@ void RepoView::promptToDropStash(const git::Commit &stash) {
 }
 
 bool RepoView::runStashAction(const git::Commit &stash, StashAction action) {
+  if (action != DropStash && routeNativeReplayOwner(tr("Apply / Pop Stash"))) return false;
   if (!stash.isValid()) return false;
   const QString title = action == ApplyStash ? tr("Apply Stash")
       : action == PopStash ? tr("Pop Stash") : tr("Drop Stash");
   auto entry = addLogEntry(msg(stash), title);
-  if (mSelectiveStashBusy) {
-    entry->addEntry(LogEntry::Error, tr("Wait for the current stash operation to finish."));
+  if (isRepositoryOperationRunning() || mWatcher) {
+    operationError(entry, title, tr("Wait for the current repository operation to finish."));
     return false;
   }
   const auto stashes = mRepo.stashes();
@@ -3753,19 +4368,80 @@ bool RepoView::runStashAction(const git::Commit &stash, StashAction action) {
   for (int i = 0; i < stashes.size(); ++i)
     if (stashes[i].id() == stash.id()) { index = i; break; }
   if (index < 0) {
-    entry->addEntry(LogEntry::Error, tr("This stash no longer exists. Refresh the stash list."));
+    operationError(entry, title, tr("This stash no longer exists. Refresh the stash list."));
     refresh(true);
     return false;
   }
-  const bool success = action == ApplyStash ? mRepo.applyStash(index)
-      : action == PopStash ? mRepo.popStash(index) : mRepo.dropStash(index);
-  if (!success) error(entry, title, stash.link());
+  bool success;
+  if (action == DropStash) {
+    success = mRepo.dropStash(index);
+    if (!success) error(entry, title, stash.link());
+  } else {
+    startStashApply(stash.id().toString().toLatin1(), action == PopStash, {}, entry);
+    return true; // Accepted asynchronous job; callers do not wait on the GUI thread.
+  }
   refresh(true);
   if (success && action != DropStash) {
     selectReference(mRepo.head());
     selectFirstCommit();
   }
   return success;
+}
+
+void RepoView::startStashApply(const QByteArray &oid, bool pop, const git::StashApplySnapshot &review, LogEntry *existingEntry) {
+  if (routeNativeReplayOwner(tr("Apply / Pop Stash"))) return;
+  const auto title = pop ? tr("Pop Stash") : tr("Apply Stash");
+  QPointer<LogEntry> entry = existingEntry ? existingEntry : addLogEntry(QString::fromLatin1(oid), title);
+  if (isRepositoryOperationRunning() || mWatcher) {
+    operationError(entry, title, tr("Wait for the current repository operation to finish.")); return;
+  }
+  const auto root = mRepo.workdir().path();
+  const bool restoreIndex = review.workdir.isEmpty();
+  mSelectiveStashBusy = true; entry->setBusy(true); updateRecoveryBar();
+  auto worker = new QFutureWatcher<git::SelectiveStashResult>(this);
+  connect(worker, &QFutureWatcherBase::finished, this, [this, worker, entry, oid, pop, restoreIndex, title] {
+    auto result = worker->result(); worker->deleteLater(); mSelectiveStashBusy = false;
+    if (entry) entry->setBusy(false);
+    auto index = mRepo.index(); const bool reloaded = index.reload();
+    if (!reloaded) {
+      result.error += tr("\nThe current index could not be reloaded. Reopen the repository before applying another stash.");
+      result.retryWithoutIndex = false;
+    }
+    if (reloaded) {
+      emit mRepo.notifier()->indexChanged({}, false); emit mRepo.notifier()->workdirChanged();
+    }
+    if (result.ok()) {
+      if (entry) entry->addEntry(restoreIndex ? tr("Stash applied with its original staging.")
+          : tr("Working files restored. The stash was retained so its original staged version remains available."));
+      if (pop && restoreIndex) emit mRepo.notifier()->referenceUpdated(mRepo.stashRef(), true);
+    } else {
+      const bool retry = reloaded && result.retryWithoutIndex && !result.changed && restoreIndex;
+      const auto detail = (retry ? tr("Original staging could not be restored. No file contents or index entries were changed; the stash was kept.")
+          : tr("The stash was kept. Inspect the files and resolve any conflicts before another Apply.")) + "\n\n" + result.error;
+      operationError(entry, title, detail, {}, true, [this, retry, snapshot = result.applySnapshot, oid, title](QMessageBox *dialog) {
+        dialog->setObjectName("StashApplyRecoveryDialog"); dialog->setText(title);
+        dialog->setInformativeText(retry
+            ? tr("Original staging could not be restored. Apply the working files without restoring that staging? The stash remains available with its original staged version.")
+            : tr("The stash was kept. Inspect the files and resolve any conflicts before another Apply."));
+        if (!retry) return;
+        auto working = dialog->addButton(tr("Apply Working Files Only"), QMessageBox::ActionRole);
+        working->setObjectName("ApplyStashWorkingOnly");
+        connect(working, &QPushButton::clicked, this, [this, dialog, snapshot, oid] {
+          dialog->accept(); startStashApply(oid, false, snapshot);
+        });
+      });
+    }
+    refresh(true); updateRecoveryBar();
+    if (result.ok()) { selectReference(mRepo.head()); selectFirstCommit(); }
+  });
+  worker->setFuture(QtConcurrent::run([root, oid, pop, restoreIndex, review] {
+    if (restoreIndex) {
+      const auto snapshot = git::SelectiveStash::inspectApply(root, oid);
+      if (!snapshot.ok()) return snapshot;
+      return git::SelectiveStash::applyReviewed(snapshot.applySnapshot, pop, true);
+    }
+    return git::SelectiveStash::applyReviewed(review, false, false);
+  }));
 }
 
 void RepoView::promptToAddTag(const git::Commit &commit) {
@@ -3819,25 +4495,25 @@ void RepoView::promptToAmend(const git::Commit &commit) {
 void RepoView::amend(const git::Commit &commit, const git::Signature &author,
                      const git::Signature &committer,
                      const QString &commitMessage) {
+  if (routeNativeReplayOwner(tr("Amend Commit"))) return;
+  if (mCommitJob) return;
   git::Reference head = mRepo.head();
   Q_ASSERT(head.isValid());
 
   QString title = tr("Amend");
 
-  if (!mRepo.amend(commit, author, committer, commitMessage)) {
-    error(addLogEntry(tr("Amending commit %1").arg(commit.link()), title),
-          tr("amend"), head.name());
-  } else {
-    head = mRepo.head();
-    Q_ASSERT(head.isValid());
-
-    QString text =
-        tr("%1 to %2", "update ref").arg(head.name(), head.target().link());
-    addLogEntry(text, title);
-  }
+  auto entry = addLogEntry(tr("Amending commit %1").arg(commit.link()), title);
+  QJsonObject request{{"operation", "amend"}, {"message", commitMessage}, {"amendOid", commit.id().toString()},
+      {"author", git::CommitJob::signature(author)}, {"committer", git::CommitJob::signature(committer)}};
+  launchCommitJob(request, entry, [this, entry = QPointer<LogEntry>(entry)](const QString &warning) {
+    const auto head = mRepo.head();
+    if (entry) entry->setText(tr("%1 to %2", "update ref").arg(head.name(), head.target().link()));
+    if (!warning.isEmpty()) MainWindow::showOperationError(this, tr("Post-commit hook"), warning, mRepo.workdir().path());
+  });
 }
 
 void RepoView::promptToReset() {
+  if (routeNativeReplayOwner(tr("Reset"))) return;
   if (auto existing = findChild<ResetDialog *>()) {
     existing->show(); existing->raise(); existing->activateWindow(); return;
   }
@@ -3856,6 +4532,7 @@ void RepoView::promptToReset() {
 }
 
 void RepoView::promptToReset(const git::Commit &commit, git_reset_t type) {
+  if (routeNativeReplayOwner(tr("Reset"))) return;
   git::Branch head = mRepo.head();
   if (!head.isValid()) {
     QString title = tr("Reset");
@@ -3914,6 +4591,7 @@ void RepoView::promptToReset(const git::Commit &commit, git_reset_t type) {
 
 void RepoView::reset(const git::Commit &commit, git_reset_t type,
                      const git::Commit &commitToAmend) {
+  if (routeNativeReplayOwner(tr("Reset"))) return;
   git::Reference head = mRepo.head();
   Q_ASSERT(head.isValid());
 
@@ -3934,6 +4612,7 @@ void RepoView::reset(const git::Commit &commit, git_reset_t type,
 void RepoView::resetSubmodules(const QList<git::Submodule> &submodules,
                                bool recursive, git_reset_t type,
                                LogEntry *parent) {
+  if (routeNativeReplayOwner(tr("Reset Submodules"))) return;
   if (mWatcher) {
     // Queue update. synchrone
     connect(mWatcher, &QFutureWatcher<git::Result>::finished, mWatcher,
@@ -4218,6 +4897,39 @@ bool RepoView::openSubmodule(const git::Submodule &submodule) {
   return MainWindow::open(repo);
 }
 
+void RepoView::manageWorktrees() {
+  if (auto existing = findChild<WorktreesDialog *>()) {
+    existing->show(); existing->raise(); existing->activateWindow(); return;
+  }
+  (new WorktreesDialog(mRepo.isBare() ? mRepo.dir().path() : mRepo.workdir().path(), this))->show();
+}
+
+void RepoView::recoverCommits() {
+  if (auto existing = findChild<ReflogDialog *>()) {
+    existing->show(); existing->raise(); existing->activateWindow(); return;
+  }
+  (new ReflogDialog(this))->show();
+}
+
+bool RepoView::openRecoveredCommit(const QString &oid) {
+  const auto commit = mRepo.lookupCommit(oid);
+  if (!commit.isValid()) {
+    MainWindow::showOperationError(this, tr("Open Recovery Commit"),
+        tr("Commit %1 is unavailable or was pruned. Refresh recovery entries.").arg(oid), mRepo.workdir().path());
+    return false;
+  }
+  setWorkspaceLayout(HistoryLayout);
+  mCommits->setCommits({commit});
+  const bool selected = mCommits->selectRange(oid, {}, true);
+  if (!selected) {
+    MainWindow::showOperationError(this, tr("Open Recovery Commit"),
+        tr("The exact recovery commit could not be selected in the journal: %1").arg(oid), mRepo.workdir().path());
+    return false;
+  }
+  focusPanel(JournalPanel);
+  return true;
+}
+
 ConfigDialog *RepoView::configureSettings(ConfigDialog::Index index) {
   ConfigDialog *dialog = new ConfigDialog(this, index);
   dialog->open();
@@ -4406,6 +5118,7 @@ void RepoView::openFileManager() {
 }
 
 void RepoView::openBisect() {
+  if (routeNativeReplayOwner(tr("Bisect"))) return;
   if (mRepo.isBare()) return;
   for (auto existing : findChildren<BisectDialog *>()) {
     if (existing->isVisible()) { existing->raise(); existing->activateWindow(); return; }
@@ -4423,6 +5136,7 @@ bool RepoView::hasSubtreeIntegrationPending() const {
 
 void RepoView::openSubtree(git::SubtreeWorkflow::Action action,
     const git::SubtreeWorkflow::Record &record) {
+  if (routeNativeReplayOwner(tr("Subtree"))) return;
   if (mRepo.isBare()) return;
   auto selected = record;
   if (selected.prefix.isEmpty()) selected = mRefs->currentSubtree();
@@ -4445,6 +5159,7 @@ void RepoView::openSubtree(git::SubtreeWorkflow::Action action,
 
 InteractiveRebaseDialog *RepoView::openInteractiveRebase(const QString &oldest,
     const QString &preset, const QStringList &requestedCommits) {
+  if (routeNativeReplayOwner(tr("Interactive Rebase"))) return nullptr;
   if (mRepo.isBare()) return nullptr;
   for (auto existing : findChildren<InteractiveRebaseDialog *>()) {
     if (existing->isVisible()) { existing->raise(); existing->activateWindow(); return existing; }
@@ -4474,7 +5189,15 @@ InteractiveRebaseDialog *RepoView::openInteractiveRebase(const QString &oldest,
     if (selected.size() == 1 && selected.first().isValid()) target = selected.first().id().toString();
     else if (mRepo.head().isValid()) target = mRepo.head().target().id().toString();
   }
-  auto dialog = new InteractiveRebaseDialog(mRepo, target, this);
+  const auto selectedCommit = mRepo.lookupCommit(target);
+  int rawParents = 0;
+  if (selectedCommit.isValid()) {
+    const auto header = selectedCommit.rawHeader();
+    for (const auto &line : header.split('\n')) if (line.startsWith("parent ")) ++rawParents;
+  }
+  const bool messageOnly = preset == "reword" && rawParents > 1;
+  auto dialog = new InteractiveRebaseDialog(mRepo, target, this, messageOnly);
+  mInteractiveRebaseWindow = dialog;
   if (!preset.isEmpty()) dialog->prepareAction(preset, selectedIds);
   mTrackedWindows.append(dialog);
   connect(dialog, &QObject::destroyed, this, [this, dialog] { mTrackedWindows.removeAll(dialog); });
@@ -4556,31 +5279,57 @@ void RepoView::updateRecoveryBar() {
   if (!mRecoveryBar) return;
   const auto flow = git::GitFlow(mRepo.workdir().path()).recovery();
   const bool nativeRebase = nativeInteractiveRebaseActive();
+  const bool replay = nativeReplayActive();
+  const bool historical = historicalChangesActive();
   const bool subtree = hasSubtreeIntegrationPending();
   const int state = mRepo.state();
-  const bool active = flow.active || !flow.error.isEmpty() || nativeRebase || subtree || state != GIT_REPOSITORY_STATE_NONE;
+  const bool pendingStash = hasPendingPullStash();
+  const bool operationActive = flow.active || !flow.error.isEmpty() || nativeRebase || replay || historical || subtree || state != GIT_REPOSITORY_STATE_NONE;
+  const bool active = operationActive || pendingStash;
   mRecoveryBar->setVisible(active);
+  mRecoveryPullStash->setVisible(pendingStash);
+  mRecoveryContinue->setVisible(operationActive); mRecoveryAbort->setVisible(operationActive);
+  mRecoveryContinue->setText(historical ? tr("Review…") : tr("Continue"));
   if (!active) return;
   auto index = mRepo.index();
   const bool ready = index.reload() && !index.hasConflicts();
-  const QString owner = flow.active ? tr("Git Flow %1").arg(flow.action)
+  mRecoveryPullStash->setEnabled(!operationActive && ready && !mSelectiveStashBusy && !mWatcher);
+  if (!operationActive) {
+    mRecoveryLabel->setText(ready ? tr("Pull stash retained. Restore your saved local changes with their original staging.")
+        : tr("Pull stash retained. Resolve and stage conflicts before completing restoration."));
+    return;
+  }
+  const QString owner = historical ? tr("Selected historical changes") : flow.active ? tr("Git Flow %1").arg(flow.action)
       : nativeRebase || rebaseOngoing() ? tr("Rebase") : subtree ? tr("Subtree integration")
+      : replay ? (state == GIT_REPOSITORY_STATE_REVERT || state == GIT_REPOSITORY_STATE_REVERT_SEQUENCE ? tr("Revert batch") : tr("Cherry-pick batch"))
       : state == GIT_REPOSITORY_STATE_MERGE ? tr("Merge")
       : state == GIT_REPOSITORY_STATE_CHERRYPICK || state == GIT_REPOSITORY_STATE_CHERRYPICK_SEQUENCE ? tr("Cherry-pick")
       : state == GIT_REPOSITORY_STATE_REVERT || state == GIT_REPOSITORY_STATE_REVERT_SEQUENCE ? tr("Revert") : tr("Git operation");
   mRecoveryLabel->setText(!flow.error.isEmpty() ? flow.error : ready
       ? tr("%1 is in progress. Conflicts are resolved; continue to finish the operation.").arg(owner)
       : tr("%1 is in progress. Resolve and stage all conflicts before continuing.").arg(owner));
-  const bool supported = flow.active || nativeRebase || subtree || rebaseOngoing() ||
+  if (pendingStash) mRecoveryLabel->setText(mRecoveryLabel->text() + " " +
+      tr("Your local changes are retained in a stash; restore them after finishing or aborting this operation."));
+  const bool supported = historical || flow.active || nativeRebase || replay || subtree || rebaseOngoing() ||
       state == GIT_REPOSITORY_STATE_MERGE || state == GIT_REPOSITORY_STATE_CHERRYPICK ||
       state == GIT_REPOSITORY_STATE_REVERT || state == GIT_REPOSITORY_STATE_CHERRYPICK_SEQUENCE || state == GIT_REPOSITORY_STATE_REVERT_SEQUENCE;
   mRecoveryContinue->setEnabled(ready && supported && flow.error.isEmpty() && !mSubtreeAbortWatcher);
   mRecoveryAbort->setEnabled(supported && flow.error.isEmpty() && !mSubtreeAbortWatcher);
+  if (historical) {
+    const bool busy = isRepositoryOperationRunning();
+    mRecoveryContinue->setEnabled(!busy); mRecoveryAbort->setEnabled(!busy);
+  }
 }
 
 void RepoView::recoverOperation(bool abort) {
   updateRecoveryBar();
   if (!(abort ? mRecoveryAbort : mRecoveryContinue)->isEnabled()) return;
+  if (historicalChangesActive()) {
+    if (auto owner = openHistoricalChanges(); owner && abort) {
+      if (auto button = owner->findChild<QPushButton *>("HistoricalAbort"); button && button->isEnabled()) button->click();
+    }
+    return;
+  }
   const auto flow = git::GitFlow(mRepo.workdir().path()).recovery();
   if (flow.active) {
     GitFlowDialog *dialog = nullptr;
@@ -4589,6 +5338,13 @@ void RepoView::recoverOperation(bool abort) {
     dialog->selectRecovery(); dialog->show(); dialog->raise(); dialog->activateWindow();
     // The owner keeps its confirmation and recovery validation in one place.
     if (auto button = dialog->findChild<QPushButton *>(abort ? "AbortGitFlow" : "ContinueGitFlow")) button->click();
+    return;
+  }
+  if (nativeReplayActive() && !nativeInteractiveRebaseActive()) {
+    auto owner = openNativeReplay();
+    auto command = owner->findChild<QPushButton *>(abort ? "ReplayAbort" : "ReplayContinue");
+    if (command && command->isEnabled())
+      owner->requestAction(abort ? git::NativeReplay::Abort : git::NativeReplay::Continue);
     return;
   }
   if (rebaseOngoing()) {
@@ -4672,6 +5428,7 @@ void RepoView::showEvent(QShowEvent *event) {
 }
 
 void RepoView::closeEvent(QCloseEvent *event) {
+  if (isRepositoryOperationRunning()) { event->ignore(); return; }
   // Try to close tracked windows. Iterate over a copy since closing a
   // window may synchronously remove it from mTrackedWindows.
   const QList<QWidget *> trackedWindows = mTrackedWindows;

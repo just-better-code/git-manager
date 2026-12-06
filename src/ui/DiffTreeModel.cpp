@@ -276,6 +276,7 @@ QVariant DiffTreeModel::data(const QModelIndex &index, int role) const {
       return node->path(true);
 
     case Qt::ToolTipRole: {
+      if (!mWritesEnabled) return tr("Refreshing file status. Stage and Unstage will be available when loading finishes.");
       QString text = node->path();
       if (node->patchIndex() >= 0 && mDiff.status(node->patchIndex()) == GIT_DELTA_RENAMED)
         text = mDiff.name(node->patchIndex(), git::Diff::OldFile) + QStringLiteral(" → ") + mDiff.name(node->patchIndex());
@@ -383,6 +384,7 @@ bool DiffTreeModel::setData(const QModelIndex &index, const QVariant &value,
 }
 
 bool DiffTreeModel::discard(const QModelIndex &index) {
+  if (!mWritesEnabled) return false;
   assert(index.isValid());
 
   Node *node = this->node(index);
@@ -437,6 +439,7 @@ bool DiffTreeModel::discard(const QModelIndex &index) {
 
 bool DiffTreeModel::setData(const QModelIndex &index, const QVariant &value,
                             int role, bool ignoreIndexChanges) {
+  if (!mWritesEnabled && !ignoreIndexChanges) return false;
   switch (role) {
     case Qt::CheckStateRole: {
       if (!index.isValid() || !data(index, Qt::CheckStateRole).isValid()) return false;
@@ -447,11 +450,11 @@ bool DiffTreeModel::setData(const QModelIndex &index, const QVariant &value,
         node->childFiles(files);
         git::Index::StagedState state =
             static_cast<git::Index::StagedState>(value.toInt());
-        if (state == git::Index::StagedState::Staged)
-          mDiff.index().setStaged(files, true);
-        else if (state == git::Index::StagedState::Unstaged)
-          mDiff.index().setStaged(files, false);
-        else if (state == git::Index::StagedState::PartiallyStaged)
+        if (state == git::Index::StagedState::Staged) {
+          if (!mDiff.index().setStaged(files, true)) return false;
+        } else if (state == git::Index::StagedState::Unstaged) {
+          if (!mDiff.index().setStaged(files, false)) return false;
+        } else if (state == git::Index::StagedState::PartiallyStaged)
           // is done directly in the hunkwidget, because it gets to complicated
           // to do line staging here.
           (void)state;
@@ -469,7 +472,7 @@ bool DiffTreeModel::setData(const QModelIndex &index, const QVariant &value,
 
 Qt::ItemFlags DiffTreeModel::flags(const QModelIndex &index) const {
   return QAbstractItemModel::flags(index) |
-         (data(index, Qt::CheckStateRole).isValid() ? Qt::ItemIsUserCheckable : Qt::NoItemFlags);
+         (mWritesEnabled && data(index, Qt::CheckStateRole).isValid() ? Qt::ItemIsUserCheckable : Qt::NoItemFlags);
 }
 
 Node *DiffTreeModel::node(const QModelIndex &index) const {

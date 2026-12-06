@@ -8,6 +8,7 @@
 //
 
 #include "Index.h"
+#include "util/AtomicSaveFile.h"
 #include "GenericLexer.h"
 #include "LPegLexer.h"
 #include "Query.h"
@@ -138,10 +139,10 @@ bool Index::write(const PostingMap &map) {
 
   // Open files for writing.
   QDir dir = indexDir();
-  QSaveFile idFile(dir.filePath(kIdFile));
-  QSaveFile postFile(dir.filePath(kPostFile));
-  QSaveFile proxFile(dir.filePath(kProxFile));
-  QSaveFile dictFile(dir.filePath(kDictFile));
+  AtomicSaveFile idFile(dir.filePath(kIdFile));
+  AtomicSaveFile postFile(dir.filePath(kPostFile));
+  AtomicSaveFile proxFile(dir.filePath(kProxFile));
+  AtomicSaveFile dictFile(dir.filePath(kDictFile));
   if (!idFile.open(QIODevice::WriteOnly) ||
       !postFile.open(QIODevice::WriteOnly) ||
       !proxFile.open(QIODevice::WriteOnly) ||

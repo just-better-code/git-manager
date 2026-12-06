@@ -54,6 +54,7 @@ public:
                                   QWidget *presenter, std::function<void()> showOutput);
   static void showOperationError(QWidget *presenter, const QString &operation,
                                  const QString &reason, const QString &repository = {});
+  static QString summarizeOperationError(const QString &reason);
   bool isOutputDetached() const;
   void setPanelMaximized(bool maximized);
   bool isPanelMaximized() const { return !mMaximizedPanel.isNull(); }

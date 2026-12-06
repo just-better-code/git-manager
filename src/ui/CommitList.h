@@ -91,6 +91,7 @@ signals:
   void loadingChanged(bool loading);
 
 protected:
+  void keyPressEvent(QKeyEvent *event) override;
   void contextMenuEvent(QContextMenuEvent *event) override;
   void mouseMoveEvent(QMouseEvent *event) override;
   void mousePressEvent(QMouseEvent *event) override;
@@ -99,6 +100,7 @@ protected:
   void paintEvent(QPaintEvent *event) override;
 
 private:
+  void showContextMenu(const QModelIndex &index, const QPoint &globalPos, const QString &requestedAction = {});
   void storeSelection();
   void restoreSelection();
   void updateModel();

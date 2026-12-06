@@ -2,6 +2,13 @@
 #include "Test.h"
 #include "git/IndexEditorState.h"
 #include "git/Patch.h"
+#include "git/Config.h"
+#include "git/Index.h"
+#include "ui/MainWindow.h"
+#include "ui/RepoView.h"
+#include "ui/DiffView/DiffView.h"
+#include "ui/DiffView/FileWidget.h"
+#include "ui/DiffView/HunkWidget.h"
 #include <QProcess>
 #include <QFile>
 
@@ -34,6 +41,88 @@ class TestIndexEditorState : public QObject {
     return path;
   }
 private slots:
+  void selectedDeltaPreservesStagedOnlyBytesAndCleanWorking_data() {
+    QTest::addColumn<bool>("split");
+    QTest::newRow("ordinary index") << false;
+    QTest::newRow("split index") << true;
+  }
+  void selectedDeltaPreservesStagedOnlyBytesAndCleanWorking() {
+    QFETCH(bool, split);
+    Test::ScratchRepository repo;
+    const auto root = repo->workdir().path();
+    const auto file = QDir(root).filePath("file.txt");
+    const QByteArray head("old first\nanchor 1\nanchor 2\nanchor 3\nanchor 4\nanchor 5\nold last");
+    const QByteArray staged("old first\nanchor 1\nanchor 2\nanchor 3\nanchor 4\nanchor 5\nstaged-only last");
+    const QByteArray desired("new first\nanchor 1\nanchor 2\nanchor 3\nanchor 4\nanchor 5\nold last");
+    auto rawWorking = desired;
+    rawWorking.replace("\n", "\r\n");
+    write(QDir(root).filePath(".gitattributes"), "*.txt text eol=crlf\n");
+    write(file, head); write(QDir(root).filePath("other.txt"), "other base\n");
+    git(root, {"add", "."}); git(root, {"-c", "commit.gpgsign=false", "commit", "-m", "Base"});
+    write(file, staged); git(root, {"add", "file.txt"}); write(file, rawWorking);
+    if (split) git(root, {"update-index", "--split-index"});
+    const auto loaded = git::IndexEditorState::load(root, "file.txt");
+    QVERIFY2(loaded.ok(), qPrintable(loaded.error));
+    write(QDir(root).filePath("other.txt"), "newer unrelated staged-only\n");
+    git(root, {"add", "other.txt"}); write(QDir(root).filePath("other.txt"), "unrelated working\n");
+    const auto saved = git::IndexEditorState::saveSelection(loaded.snapshot, head, desired, true);
+    QVERIFY2(saved.ok(), qPrintable(saved.error));
+    auto expected = desired; expected.replace("old last", "staged-only last");
+    QCOMPARE(git(root, {"show", ":file.txt"}), expected);
+    QCOMPARE(git(root, {"show", ":other.txt"}), QByteArray("newer unrelated staged-only\n"));
+    QCOMPARE(read(file), rawWorking);
+    // Unstage uses the reviewed canonical Index and never rewrites or requires
+    // an unchanged Working draft.
+    write(file, "external working draft\r\n");
+    const auto unstaged = git::IndexEditorState::saveSelection(saved.snapshot, desired, head, false);
+    QVERIFY2(unstaged.ok(), qPrintable(unstaged.error));
+    QCOMPARE(git(root, {"show", ":file.txt"}), staged);
+    QCOMPARE(read(file), QByteArray("external working draft\r\n"));
+  }
+  void selectedDeltaRejectsNewerSelectedEntryAndRawWorking() {
+    for (const bool externalIndex : {false, true}) {
+      Test::ScratchRepository repo;
+      const auto root = prepare(repo);
+      const auto file = QDir(root).filePath("file.txt");
+      write(file, "reviewed working\r\nno newline");
+      const auto loaded = git::IndexEditorState::load(root, "file.txt");
+      QVERIFY2(loaded.ok(), qPrintable(loaded.error));
+      write(file, "new external version\r\nno newline");
+      if (externalIndex) git(root, {"add", "file.txt"});
+      const auto before = read(loaded.snapshot.indexPath);
+      const auto result = git::IndexEditorState::saveSelection(loaded.snapshot, loaded.snapshot.index,
+          loaded.snapshot.workingClean, true);
+      QVERIFY(!result.ok());
+      QCOMPARE(read(loaded.snapshot.indexPath), before);
+      QCOMPARE(read(file), QByteArray("new external version\r\nno newline"));
+    }
+  }
+  void unifiedHunkRefusesExternalSelectedStaging() {
+    Test::ScratchRepository repo;
+    const auto root = prepare(repo);
+    repo->appConfig().setValue("autofetch.enable", false);
+    const auto file = QDir(root).filePath("file.txt");
+    write(file, "reviewed working\r\nno newline");
+    QScopedPointer<MainWindow> window(new MainWindow(repo));
+    auto view = window->currentView();
+    auto diffView = view->findChild<DiffView *>(); QVERIFY(diffView);
+    const auto status = repo->status(repo->index());
+    const int patchIndex = status.indexOf("file.txt"); QVERIFY(patchIndex >= 0);
+    const auto staged = repo->stagedDiff(repo->index());
+    const int stagedIndex = staged.indexOf("file.txt");
+    auto widget = new FileWidget(diffView, status, status.patch(patchIndex),
+        stagedIndex < 0 ? git::Patch() : staged.patch(stagedIndex), {}, "file.txt", file, false, diffView);
+    QVERIFY(!widget->hunks().isEmpty());
+    write(file, "new external staged-only bytes\n"); git(root, {"add", "file.txt"});
+    write(file, "unrelated newer working draft\n");
+    const auto indexPath = repo->dir().filePath("index");
+    const auto before = read(indexPath);
+    auto hunk = widget->hunks().first();
+    hunk->stageSelected(0, hunk->editor()->lineCount());
+    QCOMPARE(read(indexPath), before);
+    QCOMPARE(git(root, {"show", ":file.txt"}), QByteArray("new external staged-only bytes\n"));
+    QCOMPARE(read(file), QByteArray("unrelated newer working draft\n"));
+  }
   void blockStageAndUnstagePreserveIndependentChanges_data() {
     QTest::addColumn<QByteArray>("eol");
     QTest::addColumn<QByteArray>("bom");

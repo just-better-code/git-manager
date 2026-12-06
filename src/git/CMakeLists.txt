@@ -9,6 +9,7 @@ add_library(
   BranchDeletion.cpp
   Command.cpp
   Commit.cpp
+  CommitHooks.cpp
   CommitScope.cpp
   ConflictSolverState.cpp
   Config.cpp
@@ -19,14 +20,18 @@ add_library(
   GitFlow.cpp
   GitFlowContext.cpp
   Hunk.cpp
+  HistoricalChanges.cpp
   Id.cpp
   Index.cpp
   IndexEditorState.cpp
   InteractiveRebase.cpp
+  NativeReplay.cpp
   Object.cpp
   Patch.cpp
   PullRebase.cpp
   Rebase.cpp
+  ReflogRecovery.cpp
+  RewordCommit.cpp
   ResetWorkflow.cpp
   Reference.cpp
   Remote.cpp
@@ -44,6 +49,7 @@ add_library(
   UndoLastCommit.cpp
   UndoIndexRecovery.cpp
   WorkingFileOperations.cpp
+  Worktrees.cpp
   WorkingTreeFiles.cpp)
 
 if(USE_SYSTEM_LIBGIT2)

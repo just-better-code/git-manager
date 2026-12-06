@@ -8,6 +8,9 @@
 //
 
 #include "CommitList.h"
+#include "MenuBar.h"
+#include "ContextMenuAction.h"
+#include <QKeyEvent>
 #include "Badge.h"
 #include "Icons.h"
 #include "Location.h"
@@ -2008,8 +2011,36 @@ static void addMenuEntries(QMenu &menu, const QString &operation,
   }
 }
 
+void CommitList::keyPressEvent(QKeyEvent *event) {
+  if (event->matches(QKeySequence::Copy)) {
+    MenuBar::copyObjectSelection(this);
+    event->accept();
+    return;
+  }
+  const auto selected = selectionModel()->selectedRows();
+  if (!event->isAutoRepeat() && event->modifiers() == Qt::NoModifier &&
+      (event->key() == Qt::Key_F2 || event->key() == Qt::Key_Delete) &&
+      selected.size() == 1) {
+    const auto ref = static_cast<CommitModel *>(mModel)->reference();
+    const bool stash = ref.isValid() && ref.isStash();
+    const QString action = event->key() == Qt::Key_F2
+        ? (stash ? "stash.rename" : "commit.editCommitMessage")
+        : (stash ? "stash.drop" : QString());
+    if (!action.isEmpty()) {
+      event->accept();
+      showContextMenu(selected.first(), {}, action);
+      return;
+    }
+  }
+  QListView::keyPressEvent(event);
+}
+
 void CommitList::contextMenuEvent(QContextMenuEvent *event) {
-  QModelIndex index = indexAt(event->pos());
+  const auto index = event->reason() == QContextMenuEvent::Keyboard ? currentIndex() : indexAt(event->pos());
+  showContextMenu(index, event->globalPos());
+}
+
+void CommitList::showContextMenu(const QModelIndex &index, const QPoint &globalPos, const QString &requestedAction) {
   if (!index.isValid())
     return;
 
@@ -2034,7 +2065,7 @@ void CommitList::contextMenuEvent(QContextMenuEvent *event) {
 
     clean->setEnabled(!untracked.isEmpty());
 
-    menu.exec(event->globalPos());
+    presentContextMenu(menu, globalPos, requestedAction);
     return;
   }
 
@@ -2058,9 +2089,14 @@ void CommitList::contextMenuEvent(QContextMenuEvent *event) {
 
     menu.addAction(tr("Pop"), [view, commit] { view->runStashAction(commit, RepoView::PopStash); });
 
-    menu.addAction(tr("Drop…"), [view, commit] { view->promptToDropStash(commit); });
+    menu.addAction(tr("Drop…"), [view, commit] { view->promptToDropStash(commit); })->setObjectName("stash.drop");
+    menu.addAction(tr("Rename Stash…"), [view, commit] { view->promptToRenameStash(commit); })->setObjectName("stash.rename");
 
   } else {
+    if (view->nativeReplayActive()) {
+      auto resume = menu.addAction(tr("Continue Pending Cherry-pick / Revert…"), [view] { view->openNativeReplay(); });
+      resume->setObjectName("commit.resumeReplay");
+    }
     // multiple selection
     bool anyStarred = false;
     for (const QModelIndex &index : selectionModel()->selectedIndexes()) {
@@ -2078,6 +2114,13 @@ void CommitList::contextMenuEvent(QContextMenuEvent *event) {
     });
 
     const auto selectedHistory = selectedCommits();
+    if (selectedHistory.size() > 1) {
+      auto revert = menu.addAction(tr("Revert Selected Commits…"), [view, selectedHistory] { view->revert(selectedHistory); });
+      auto cherry = menu.addAction(tr("Cherry-pick Selected Commits…"), [view, selectedHistory] { view->cherryPick(selectedHistory); });
+      revert->setObjectName("commit.revert"); cherry->setObjectName("commit.cherryPick");
+      const bool enabled = !view->repo().isBare() && view->repo().state() == GIT_REPOSITORY_STATE_NONE && !view->nativeReplayActive();
+      revert->setEnabled(enabled); cherry->setEnabled(enabled);
+    }
     if (selectedHistory.size() > 1) {
       QStringList ids;
       for (const auto &selected : selectedHistory) ids << selected.id().toString();
@@ -2201,10 +2244,13 @@ void CommitList::contextMenuEvent(QContextMenuEvent *event) {
 
       menu.addSeparator();
 
-      menu.addAction(tr("Revert"), [view, commit] { view->revert(commit); });
+      auto revert = menu.addAction(tr("Revert…"), [view, commit] { view->revert(commit); });
+      revert->setObjectName("commit.revert");
 
-      menu.addAction(tr("Cherry-pick"),
-                     [view, commit] { view->cherryPick(commit); });
+      auto cherry = menu.addAction(tr("Cherry-pick…"), [view, commit] { view->cherryPick(commit); });
+      cherry->setObjectName("commit.cherryPick");
+      const bool replayEnabled = !view->repo().isBare() && view->repo().state() == GIT_REPOSITORY_STATE_NONE && !view->nativeReplayActive();
+      revert->setEnabled(replayEnabled); cherry->setEnabled(replayEnabled);
 
       menu.addSeparator();
 
@@ -2264,7 +2310,7 @@ void CommitList::contextMenuEvent(QContextMenuEvent *event) {
     }
   }
 
-  menu.exec(event->globalPos());
+  presentContextMenu(menu, globalPos, requestedAction);
 }
 
 void CommitList::mouseMoveEvent(QMouseEvent *event) {

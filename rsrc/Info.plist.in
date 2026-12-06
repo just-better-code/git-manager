@@ -51,7 +51,7 @@
       <key>NSMenuItem</key>
       <dict>
         <key>default</key>
-        <string>Open in Gittyup</string>
+        <string>Open in Git Manager</string>
       </dict>
       <key>NSMessage</key>
       <string>openInGittyup</string>

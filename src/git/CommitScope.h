@@ -16,6 +16,7 @@ public:
   static QString stageSelected(const Repository &repo, const QStringList &paths);
   static CommitScopeReview review(const Repository &repo, const QStringList &paths = {}, bool amend = false);
   static QString commit(const CommitScopeReview &review, const QString &message,
-                        const Signature &author, const Signature &committer, bool amend = false);
+                        const Signature &author, const Signature &committer, bool amend = false,
+                        QString *hookWarning = nullptr);
 };
 }

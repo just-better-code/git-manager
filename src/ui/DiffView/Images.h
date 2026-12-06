@@ -37,7 +37,8 @@ class Images : public QWidget {
   Q_OBJECT
 
 public:
-  Images(const git::Patch patch, bool lfs = false, QWidget *parent = nullptr);
+  Images(const git::Patch patch, bool lfs = false, QWidget *parent = nullptr,
+         bool workingTree = false);
 
 private:
   QPixmap loadPixmap(git::Diff::File type, int &size, bool lfs);

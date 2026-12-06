@@ -18,11 +18,13 @@ export async function releaseFiles(directory, source = '.') {
     return match[1];
   }).join('.');
   if (version !== projectVersion) throw Error('Artifact version differs from the checked-out project.');
-  const packages = names.filter(name => name.endsWith('.deb'));
-  if (packages.length !== 1) throw Error('Expected one Debian package.');
-  const packageName = packages[0];
-  const expected = [packageName, `${packageName}.sha256`, 'Version.txt'].sort();
-  if (JSON.stringify(names) !== JSON.stringify(expected)) throw Error('Expected exactly one Ubuntu package, its SHA-256 file and Version.txt.');
+  const debNames = ['amd64', 'arm64'].map(arch => `git-manager_${version}_${arch}.deb`);
+  const rpmNames = ['x86_64', 'aarch64'].map(arch => `git-manager-${version}-1.${arch}.rpm`);
+  const appImageNames = ['x86_64', 'aarch64'].map(arch => `git-manager_${version}_${arch}.AppImage`);
+  const dmgNames = ['arm64', 'x86_64'].map(arch => `git-manager_${version}_${arch}.dmg`);
+  const packageNames = [...debNames, ...rpmNames, ...appImageNames, ...dmgNames];
+  const expected = ['Version.txt', ...packageNames.flatMap(name => [name, `${name}.sha256`])].sort();
+  if (JSON.stringify(names) !== JSON.stringify(expected)) throw Error('Expected exactly eight platform packages, their SHA-256 files and Version.txt.');
   const files = [];
   for (const name of names) {
     const path = join(directory, name);
@@ -30,16 +32,38 @@ export async function releaseFiles(directory, source = '.') {
     const bytes = await readFile(path);
     files.push({name, bytes, digest: `sha256:${hash(bytes)}`});
   }
-  const packageFile = files.find(file => file.name === packageName);
-  const checksum = files.find(file => file.name.endsWith('.sha256')).bytes.toString('utf8');
-  if (checksum !== `${hash(packageFile.bytes)}  ${packageName}\n`) throw Error('Package SHA-256 does not match.');
-  const fields = execFileSync('dpkg-deb', ['--field', join(directory, packageName), 'Package', 'Version', 'Architecture'], {encoding: 'utf8'});
-  const metadata = Object.fromEntries(fields.trim().split('\n').map(line => line.split(/:\s+/, 2)));
-  const revision = metadata.Version?.startsWith(`${version}-`) ? metadata.Version.slice(version.length + 1) : '';
-  const compatibleVersion = metadata.Version === version || /^[0-9A-Za-z+.~]+$/.test(revision);
-  if (metadata.Package !== 'git-manager' || !compatibleVersion || metadata.Architecture !== 'amd64' ||
-      packageName !== `git-manager_${metadata.Version}_amd64.deb`) throw Error('Debian package metadata does not match the release.');
-  execFileSync('dpkg', ['--validate-version', metadata.Version], {stdio: 'pipe'});
+  const bytesFor = name => files.find(file => file.name === name).bytes;
+  for (const name of packageNames) {
+    const checksum = bytesFor(`${name}.sha256`).toString('utf8');
+    if (checksum !== `${hash(bytesFor(name))}  ${name}\n`) throw Error(`Package SHA-256 does not match: ${name}.`);
+  }
+  for (const name of debNames) {
+    const fields = execFileSync('dpkg-deb', ['--field', join(directory, name), 'Package', 'Version', 'Architecture'], {encoding: 'utf8'});
+    const metadata = Object.fromEntries(fields.trim().split('\n').map(line => line.split(/:\s+/, 2)));
+    if (metadata.Package !== 'git-manager' || metadata.Version !== version ||
+        !['amd64', 'arm64'].includes(metadata.Architecture) || name !== `git-manager_${version}_${metadata.Architecture}.deb`)
+      throw Error(`Debian package metadata does not match the release: ${name}.`);
+    execFileSync('dpkg', ['--validate-version', metadata.Version], {stdio: 'pipe'});
+  }
+  // The native package jobs verify the installed application, bundled Flow,
+  // version and architecture. Recheck the transport format here so a renamed
+  // file or an accidentally uploaded build log cannot satisfy the contract.
+  for (const name of rpmNames) {
+    if (!bytesFor(name).subarray(0, 4).equals(Buffer.from([0xed, 0xab, 0xee, 0xdb])))
+      throw Error(`Invalid RPM package signature: ${name}.`);
+  }
+  for (const name of appImageNames) {
+    const appImage = bytesFor(name);
+    const machine = name.endsWith('_aarch64.AppImage') ? 183 : 62;
+    if (appImage.length < 64 || !appImage.subarray(0, 6).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1])) ||
+        !appImage.subarray(8, 11).equals(Buffer.from([0x41, 0x49, 2])) || appImage.readUInt16LE(18) !== machine)
+      throw Error(`Expected a native Type 2 AppImage: ${name}.`);
+  }
+  for (const name of dmgNames) {
+    const dmg = bytesFor(name);
+    if (dmg.length < 512 || dmg.subarray(dmg.length - 512, dmg.length - 508).toString('ascii') !== 'koly')
+      throw Error(`Invalid macOS disk image: ${name}.`);
+  }
   return {version, files};
 }
 
@@ -94,7 +118,7 @@ export async function publishRelease({repository, sha, version, files, token, ru
     try {
       release = await request('/releases', {method: 'POST', body: {tag_name: tag, target_commitish: sha,
         name: `Git Manager ${version}`, draft: true, prerelease: false,
-        body: `Verified Ubuntu 26.04 amd64 package from commit ${sha}.\n\nChecks and package verification: ${runURL}\n\nDownload the .deb, its SHA-256 file and Version.txt. Verify with sha256sum -c <package>.sha256.`}});
+        body: `Verified packages from commit ${sha}: Ubuntu 24.04 (.deb), Fedora (.rpm), Linux (.AppImage), and macOS (.dmg, ad-hoc signed, not notarized), for x86_64 and ARM64.\n\nChecks and package verification: ${runURL}\n\nDownload the package for your platform and architecture and its SHA-256 file. Verify with sha256sum -c <package>.sha256 on Linux or shasum -a 256 -c <package>.sha256 on macOS.`}});
     } catch (error) {
       if (error.status !== 422) throw error;
       release = await findRelease();

@@ -43,9 +43,13 @@ Description: Personal Git client based on Gittyup
 CONTROL
 dependencies="$(cd "$stage" && dpkg-shlibdeps -O \
   -e"$package_root/usr/bin/git-manager" \
-  -e"$package_root/usr/bin/gittyup-indexer" -e"$package_root/usr/bin/gittyup-relauncher")"
+  -e"$package_root/usr/bin/gittyup-indexer" -e"$package_root/usr/bin/gittyup-relauncher" \
+  -e"$package_root/usr/bin/git-manager-commit-job")"
 dependencies="${dependencies#shlibs:Depends=}"
-dependencies="${dependencies:+$dependencies, }git"
+# Ubuntu 24.04 and 26.04 name these Qt 6 packages differently while exposing
+# the same library SONAMEs. Retain each detected minimum version for both names.
+dependencies="$(sed -E 's/(libqt6(dbus|gui|network|widgets)6)t64( \(>= [^)]+\))/\1t64\3 | \1\3/g' <<< "$dependencies")"
+dependencies="${dependencies:+$dependencies, }git (>= 1:2.43), qt6-qpa-plugins"
 installed_size="$(du -sk "$package_root/usr" | cut -f1)"
 cat > "$package_root/DEBIAN/control" <<CONTROL
 Package: git-manager
@@ -67,3 +71,7 @@ output="$project_dir/build/packages/git-manager_${version}_${architecture}.deb"
 dpkg-deb --root-owner-group --build "$package_root" "$output"
 dpkg-deb --info "$output"
 echo "Package: $output"
+if [[ -r /etc/os-release ]]; then
+  . /etc/os-release
+  echo "Built on: $PRETTY_NAME ($architecture); runtime dependencies follow this build system."
+fi

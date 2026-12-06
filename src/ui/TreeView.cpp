@@ -11,6 +11,9 @@
 #include "ProgressIndicator.h"
 #include "ViewDelegate.h"
 #include "TreeModel.h"
+#include "MenuBar.h"
+#include "DoubleTreeWidget.h"
+#include "ContextMenuAction.h"
 #include "Debug.h"
 #include <QFormLayout>
 #include <QItemDelegate>
@@ -31,6 +34,7 @@
 #include "conf/Settings.h"
 #include <QAbstractItemModel>
 #include <memory>
+#include <algorithm>
 
 #ifdef Q_OS_WIN
 #define ICON_SIZE 48
@@ -83,9 +87,14 @@ TreeView::~TreeView() {
 
 void TreeView::saveFileColumns() {
   mHeaderSaveTimer.stop();
-  if (!mHeaderDirty || mHeaderKey.isEmpty() || !model() || model()->columnCount() < 2) return;
+  if (!mHeaderDirty || mHeaderKey.isEmpty() || !header() || header()->count() < 2) return;
   QSettings().setValue(mHeaderKey, header()->saveState());
   mHeaderDirty = false;
+}
+
+void TreeView::hideEvent(QHideEvent *event) {
+  saveFileColumns();
+  QTreeView::hideEvent(event);
 }
 
 void TreeView::restoreFileColumns() {
@@ -243,9 +252,43 @@ bool TreeView::eventFilter(QObject *obj, QEvent *event) {
  * later version if it can be proved that the problem is solved.
  */
 void TreeView::keyPressEvent(QKeyEvent *event) {
+  if (event->matches(QKeySequence::Copy)) {
+    MenuBar::copyObjectSelection(this);
+    event->accept();
+    return;
+  }
   auto index = currentIndex();
   if (index.isValid()) index = index.siblingAtColumn(0);
-  if (index.isValid() && event->key() == Qt::Key_Space &&
+  if (index.isValid() && !event->isAutoRepeat() && event->modifiers() == Qt::NoModifier) {
+    if (event->key() == Qt::Key_F2 || event->key() == Qt::Key_Delete) {
+      if (auto view = RepoView::parentView(this)) {
+        auto menu = DoubleTreeWidget::createFileContextMenu(view, this, objectName() == "Staged");
+        if (menu) {
+          QString action = "file.moveRename";
+          if (event->key() == Qt::Key_Delete) {
+            const auto paths = menu->property("selectedFiles").toStringList();
+            const auto diff = objectName() == "CommitFiles" ? view->workingTreeDiff() : view->diff();
+            const bool allUntracked = !paths.isEmpty() && std::all_of(paths.begin(), paths.end(), [&diff](const QString &path) {
+              const auto patch = diff.indexOf(path);
+              return patch >= 0 && diff.status(patch) == GIT_DELTA_UNTRACKED;
+            });
+            action = allUntracked ? "RemoveAction" : "file.discard";
+          }
+          event->accept();
+          presentContextMenu(*menu, {}, action);
+          menu->deleteLater();
+          return;
+        }
+      }
+    }
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+      event->accept();
+      emit doubleClicked(index);
+      return;
+    }
+  }
+  if (index.isValid() && event->key() == Qt::Key_Space && !event->isAutoRepeat() &&
+      event->modifiers() == Qt::NoModifier &&
       index.data(Qt::CheckStateRole).isValid() &&
       (model()->flags(index) & Qt::ItemIsUserCheckable)) {
     auto checkState =
@@ -257,9 +300,8 @@ void TreeView::keyPressEvent(QKeyEvent *event) {
     model()->setData(index, checkState, Qt::CheckStateRole);
 
     // Select next item.
-    QKeyEvent *down =
-        new QKeyEvent(event->type(), Qt::Key_Down, event->modifiers());
-    QTreeView::keyPressEvent(down);
+    QKeyEvent down(event->type(), Qt::Key_Down, event->modifiers());
+    QTreeView::keyPressEvent(&down);
   } else
     QTreeView::keyPressEvent(event);
 }

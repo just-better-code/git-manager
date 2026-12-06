@@ -34,7 +34,7 @@ public:
   bool isCanceled() const { return mCanceled; }
   bool wasRejected() const { return mRejected; }
   QString rejectionDetails() const { return mRejections.join('\n'); }
-  QString diagnosticDetails() const { return (mDiagnosticOutput + '\n' + rejectionDetails()).trimmed(); }
+  QString diagnosticDetails() const;
   void setPushLease(const QString &destination, const git::Id &expected,
                     const git::Id &source);
   bool leaseRejected() const { return mLeaseRejected; }

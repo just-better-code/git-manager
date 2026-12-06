@@ -10,6 +10,7 @@
 
 #include "git/Diff.h"
 #include "git/Patch.h"
+#include "git/IndexEditorState.h"
 
 class QCheckBox;
 class QToolButton;
@@ -141,6 +142,11 @@ signals:
 
 private:
   void discard();
+  void prepareSelection();
+  QByteArray selectionBytes();
+  git::IndexEditorSnapshot mSelectionSnapshot;
+  QByteArray mReviewedSelection;
+  QString mSelectionError;
 
   DiffView *mView{nullptr};
 

@@ -1,0 +1,60 @@
+name: macOS packages
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+      arch:
+        required: true
+        type: string
+    outputs:
+      verified-package-artifact:
+        value: ${{ jobs.macos.outputs.verified-package-artifact }}
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS (${{ inputs.arch }}) — build and verify DMG
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    outputs:
+      verified-package-artifact: ${{ steps.package-artifact.outputs.artifact-id }}
+    env:
+      MACOS_ARCH: ${{ inputs.arch }}
+      BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          test "$(uname -m)" = "$MACOS_ARCH"
+          brew install cmake ninja pkg-config openssl@3 libssh2
+          python3 -m venv build/macos-qt-venv
+          build/macos-qt-venv/bin/pip install 'aqtinstall==3.3.0'
+          build/macos-qt-venv/bin/aqt install-qt mac desktop 6.8.3 clang_64 -O build/qt -m qt5compat
+      - name: Build DMG and verify native application
+        shell: bash
+        run: |
+          export MACOS_QT_ROOT="$PWD/build/qt/6.8.3/macos"
+          bash scripts/package-macos.sh
+          package="build/packages/git-manager_$(cat build/packages/Version.txt)_${MACOS_ARCH}.dmg"
+          bash scripts/verify-macos-package.sh "$package"
+          package_name=${package##*/}
+          (cd build/packages && shasum -a 256 "$package_name" > "$package_name.sha256")
+      - name: Upload verified DMG
+        id: package-artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: git-manager-macos-${{ inputs.arch }}-${{ github.sha }}
+          path: |
+            build/packages/*.dmg
+            build/packages/*.dmg.sha256
+          if-no-files-found: error
+          retention-days: 30

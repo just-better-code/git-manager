@@ -1,10 +1,11 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "WorkingFileOperations.h"
+#include "ApplicationOperation.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 #include <QScopeGuard>
 #include <QTemporaryFile>
 #include <memory>
@@ -121,6 +122,9 @@ git::WorkingFileResult git::WorkingFileOperations::inspect(const QString &workdi
   if (error.isEmpty()) error = run(s.workdir, {"rev-parse", "--path-format=absolute", "--git-path", "index"}, out);
   if (!error.isEmpty()) return result;
   s.indexPath = QString::fromUtf8(out).trimmed();
+  if (git::hasPendingApplicationOperation(QFileInfo(s.indexPath).absolutePath())) {
+    error = QObject::tr("Finish or abort the pending history operation before moving or converting files."); return result;
+  }
   error = run(s.workdir, {"ls-files", "--unmerged", "-z"}, out);
   if (!error.isEmpty()) return result;
   if (!out.isEmpty()) { error = QObject::tr("Resolve index conflicts before changing working files."); return result; }
@@ -185,7 +189,7 @@ git::WorkingFileResult git::WorkingFileOperations::move(const WorkingFileSnapsho
   QByteArray original, next, out;
   error = read(s.indexPath, original, true);
   if (!error.isEmpty()) return result;
-  std::unique_ptr<QSaveFile> save;
+  std::unique_ptr<AtomicSaveFile> save;
   if (s.tracked) {
     QTemporaryFile alternate(QFileInfo(s.indexPath).dir().filePath("git-manager-move-index-XXXXXX"));
     if (!alternate.open() || alternate.write(original) != original.size()) { error = alternate.errorString(); return result; }
@@ -197,7 +201,7 @@ git::WorkingFileResult git::WorkingFileOperations::move(const WorkingFileSnapsho
     if (error.isEmpty()) error = run(s.workdir, {"update-index", "-z", "--index-info"}, out, record, temporary);
     if (error.isEmpty()) error = read(temporary, next);
     if (!error.isEmpty()) return result;
-    save = std::make_unique<QSaveFile>(s.indexPath);
+    save = std::make_unique<AtomicSaveFile>(s.indexPath);
     save->setDirectWriteFallback(false);
     if (!save->open(QIODevice::WriteOnly) || save->write(next) != next.size()) { error = save->errorString(); return result; }
   }
@@ -289,7 +293,7 @@ git::WorkingFileResult git::WorkingFileOperations::fixLineEndings(const QList<Wo
   QFile lock(first.indexPath + ".lock");
   if (!lock.open(QIODevice::WriteOnly | QIODevice::NewOnly)) { error = QObject::tr("The index is locked by another Git operation."); return result; }
   const auto unlock = qScopeGuard([&] { lock.close(); lock.remove(); });
-  std::vector<std::unique_ptr<QSaveFile>> writes;
+  std::vector<std::unique_ptr<AtomicSaveFile>> writes;
   QByteArray originalIndex;
   error = read(first.indexPath, originalIndex, true);
   if (!error.isEmpty()) return result;
@@ -300,7 +304,7 @@ git::WorkingFileResult git::WorkingFileOperations::fixLineEndings(const QList<Wo
     QByteArray converted;
     if (!error.isEmpty() || !convertedLineEndings(s, ending, converted, error)) return result;
     if (converted == s.working) { writes.push_back(nullptr); continue; }
-    auto file = std::make_unique<QSaveFile>(QDir(s.workdir).filePath(s.path));
+    auto file = std::make_unique<AtomicSaveFile>(QDir(s.workdir).filePath(s.path));
     file->setDirectWriteFallback(false);
     if (!file->open(QIODevice::WriteOnly) || !file->setPermissions(s.permissions) || file->write(converted) != converted.size()) {
       error = file->errorString(); return result;

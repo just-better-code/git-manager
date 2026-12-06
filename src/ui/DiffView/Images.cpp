@@ -74,11 +74,11 @@ void _Images::Arrow::paintEvent(QPaintEvent *event) {
 //###########     Images     ##################################################
 //#############################################################################
 
-Images::Images(const git::Patch patch, bool lfs, QWidget *parent)
+Images::Images(const git::Patch patch, bool lfs, QWidget *parent, bool workingTree)
     : QWidget(parent), mPatch(patch) {
   int size = 0;
   QPixmap newFile = loadPixmap(git::Diff::NewFile, size, lfs);
-  if (newFile.isNull()) {
+  if (newFile.isNull() && workingTree && mPatch.status() != GIT_DELTA_DELETED) {
     QString path = mPatch.repo().workdir().filePath(mPatch.name());
     size = QFileInfo(path).size();
     newFile.load(path);

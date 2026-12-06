@@ -7,6 +7,8 @@
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
 #include "ui/RemoteCallbacks.h"
+#include "ui/BlameEditor.h"
+#include "editor/TextEditor.h"
 #include "git/AnnotatedCommit.h"
 #include "git/Commit.h"
 #include <QClipboard>
@@ -49,6 +51,149 @@ class TestLogErrorDialogs : public QObject {
     }
   };
 private slots:
+  void editorSaveFailureKeepsDraftDirtyAndDoesNotEmitSaved() {
+    QTemporaryDir temporary; QVERIFY(temporary.isValid()); QDir directory(temporary.path());
+    QVERIFY(directory.mkdir("draft"));
+    const auto path = directory.filePath("draft/file.txt"); write(path, "original bytes\n");
+    BlameEditor editor; QVERIFY(editor.load(path, git::Blob(), git::Commit())); editor.show();
+    editor.editor()->setText("unsaved replacement\n"); QVERIFY(editor.editor()->modify());
+    const auto draft = editor.editor()->getText(editor.editor()->textLength());
+    QSignalSpy saved(&editor, &BlameEditor::saved);
+    // A missing parent fails for privileged test runners too; the original
+    // file remains in the renamed directory as a byte-for-byte witness.
+    QVERIFY(directory.rename("draft", "retained-original"));
+    editor.save();
+    QTRY_VERIFY(editor.findChild<QMessageBox *>("GitOperationErrorDialog"));
+    auto error = editor.findChild<QMessageBox *>("GitOperationErrorDialog");
+    QVERIFY(error->detailedText().contains(path)); QCOMPARE(saved.size(), 0);
+    QVERIFY(editor.editor()->modify()); QCOMPARE(editor.editor()->getText(editor.editor()->textLength()), draft);
+    QFile original(directory.filePath("retained-original/file.txt")); QVERIFY(original.open(QIODevice::ReadOnly));
+    QCOMPARE(original.readAll(), QByteArray("original bytes\n"));
+    QTest::mouseClick(error->button(QMessageBox::Close), Qt::LeftButton);
+    QVERIFY(directory.mkdir("draft")); editor.save();
+    QCOMPARE(saved.size(), 1); QVERIFY(!editor.editor()->modify());
+    QFile written(path); QVERIFY(written.open(QIODevice::ReadOnly)); QVERIFY(written.readAll().contains("unsaved replacement"));
+  }
+  void longDiagnosticKeepsPrimaryTextShortAndFullDetailsCopyable() {
+    QWidget owner;
+    owner.show();
+    const QString reason = QString(40, 'a') + " refs/heads/topic\n"
+        "fatal: Unable to update the selected branch because its index could not be read. "
+        + QString("Additional native diagnostic data. ").repeated(80)
+        + "\nfinal native diagnostic marker";
+    MainWindow::showOperationError(&owner, "Fixture operation", reason, "fixture repository");
+    QTRY_VERIFY(owner.findChild<QMessageBox *>("GitOperationErrorDialog"));
+    QPointer<QMessageBox> error = owner.findChild<QMessageBox *>("GitOperationErrorDialog");
+    QVERIFY(error->informativeText().startsWith("fatal: Unable to update the selected branch"));
+    QVERIFY(error->informativeText().size() <= 320);
+    QVERIFY(!error->informativeText().contains("final native diagnostic marker"));
+    QVERIFY(error->detailedText().contains(reason));
+    QVERIFY(error->detailedText().contains("fixture repository"));
+    auto copy = error->findChild<QPushButton *>("CopyOperationError");
+    QVERIFY(copy);
+    QTest::mouseClick(copy, Qt::LeftButton);
+    QVERIFY(QApplication::clipboard()->text().contains(reason));
+    QVERIFY(error && error->isVisible());
+    QTest::mouseClick(error->button(QMessageBox::Close), Qt::LeftButton);
+    QTRY_VERIFY(error.isNull());
+    QCOMPARE(MainWindow::summarizeOperationError("native failure: literal <file>.txt"),
+        QString("native failure: literal <file>.txt"));
+  }
+  void actionableDiagnostics_data() {
+    QTest::addColumn<QString>("reason");
+    QTest::addColumn<QString>("nextStep");
+    QTest::newRow("authentication")
+        << QString("fatal: Authentication failed for 'https://example.test/team/repo.git'")
+        << QString("credentials or SSH key");
+    QTest::newRow("ssh") << QString("git@example.test: Permission denied (publickey).")
+        << QString("credentials or SSH key");
+    QTest::newRow("rejected") << QString(" ! [rejected] topic -> topic (non-fast-forward)")
+        << QString("Fetch, review the remote branch");
+    QTest::newRow("lock") << QString("fatal: Unable to create '/fixture/.git/index.lock': File exists.")
+        << QString("no Git process");
+    QTest::newRow("conflict") << QString("CONFLICT (content): Merge conflict in fixture.txt")
+        << QString("Conflict Solver");
+    QTest::newRow("unknown") << QString("native stage failure") << QString();
+    QTest::newRow("conflict-path") << QString("cannot read 'unresolved conflicts.txt'") << QString();
+    QTest::newRow("authentication-path") << QString("cannot read 'Authentication failed.txt'") << QString();
+    QTest::newRow("lock-permission")
+        << QString("fatal: Unable to create '/fixture/.git/index.lock': Permission denied") << QString();
+  }
+  void actionableDiagnostics() {
+    QFETCH(QString, reason);
+    QFETCH(QString, nextStep);
+    QWidget owner;
+    owner.show();
+    MainWindow::showOperationError(&owner, "Fixture operation", reason, "fixture repository");
+    QTRY_VERIFY(owner.findChild<QMessageBox *>("GitOperationErrorDialog"));
+    auto error = owner.findChild<QMessageBox *>("GitOperationErrorDialog");
+    QVERIFY(error->detailedText().contains(reason));
+    QVERIFY(error->informativeText().contains(MainWindow::summarizeOperationError(reason)));
+    if (nextStep.isEmpty()) QCOMPARE(error->informativeText(), reason);
+    else QVERIFY(error->informativeText().contains(nextStep));
+    QTest::mouseClick(error->button(QMessageBox::Close), Qt::LeftButton);
+  }
+  void credentialsAreRedactedInOutputDetailsAndClipboard() {
+    const QString raw = "Authentication failed for https://user:secret@example.test/team/repo.git"
+        "?access_token=query-secret&ref=topic\nAuthorization: Bearer header-secret\n"
+        "https://token-secret@example.test/team/other.git";
+    LogEntry entry(LogEntry::Error, raw, "https://title-secret@example.test/team/repo.git");
+    QVERIFY(!entry.text().contains("secret"));
+    QVERIFY(!entry.title().contains("title-secret"));
+    QVERIFY(entry.text().contains("example.test/team/repo.git"));
+    QVERIFY(entry.text().contains("ref=topic"));
+    entry.setText(raw);
+    QVERIFY(!entry.text().contains("secret"));
+    LogEntry remoteLog;
+    RemoteCallbacks callbacks(RemoteCallbacks::Send, &remoteLog, QString(), "origin");
+    callbacks.sideband(raw);
+    callbacks.rejected("refs/heads/topic", raw);
+    QVERIFY(!callbacks.diagnosticDetails().contains("secret"));
+    QVERIFY(callbacks.diagnosticDetails().contains("refs/heads/topic"));
+    callbacks.sideband("\nhttps://split-");
+    callbacks.sideband("secret@example.test/team/repo.git?token=split-");
+    callbacks.sideband("secret\n");
+    QVERIFY(!callbacks.diagnosticDetails().contains("secret"));
+    QWidget owner;
+    owner.show();
+    MainWindow::showOperationError(&owner, "Fetch", raw,
+        "https://context-secret@example.test/team/repo.git");
+    QTRY_VERIFY(owner.findChild<QMessageBox *>("GitOperationErrorDialog"));
+    auto error = owner.findChild<QMessageBox *>("GitOperationErrorDialog");
+    QVERIFY(!error->informativeText().contains("secret"));
+    QVERIFY(!error->detailedText().contains("secret"));
+    auto copy = error->findChild<QPushButton *>("CopyOperationError");
+    QVERIFY(copy);
+    QTest::mouseClick(copy, Qt::LeftButton);
+    QVERIFY(!QApplication::clipboard()->text().contains("secret"));
+    QVERIFY(QApplication::clipboard()->text().contains("example.test/team/repo.git"));
+    auto close = error->button(QMessageBox::Close);
+    QVERIFY(error->isVisible());
+    QTest::mouseClick(close, Qt::LeftButton);
+  }
+  void copyKeepsDialogOpenAndAllCloseMethodsWork_data() {
+    QTest::addColumn<int>("method");
+    QTest::newRow("Close") << 0;
+    QTest::newRow("Escape") << 1;
+    QTest::newRow("window-close") << 2;
+  }
+  void copyKeepsDialogOpenAndAllCloseMethodsWork() {
+    QFETCH(int, method);
+    QWidget owner;
+    owner.show();
+    MainWindow::showOperationError(&owner, "Fetch", "fixture failure");
+    QTRY_VERIFY(owner.findChild<QMessageBox *>("GitOperationErrorDialog"));
+    QPointer<QMessageBox> error = owner.findChild<QMessageBox *>("GitOperationErrorDialog");
+    auto copy = error->findChild<QPushButton *>("CopyOperationError");
+    QVERIFY(copy);
+    QTest::mouseClick(copy, Qt::LeftButton);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(error && error->isVisible());
+    if (method == 0) QTest::mouseClick(error->button(QMessageBox::Close), Qt::LeftButton);
+    else if (method == 1) QTest::keyClick(error, Qt::Key_Escape);
+    else QVERIFY(error->close());
+    QTRY_VERIFY(error.isNull());
+  }
   void actualOperationErrorsAlwaysClose_data() {
     QTest::addColumn<bool>("history");
     QTest::addColumn<QString>("operation");
@@ -119,8 +264,14 @@ private slots:
     auto close = error->button(QMessageBox::Close);
     QVERIFY(close && close->isVisible() && close->isEnabled());
     QCOMPARE(error->escapeButton(), close);
-    QVERIFY(error->findChild<QPushButton *>("CopyOperationError"));
+    auto copy = error->findChild<QPushButton *>("CopyOperationError");
+    QVERIFY(copy);
     QVERIFY(error->findChild<QPushButton *>("ShowOperationErrorOutput"));
+    QTest::mouseClick(copy, Qt::LeftButton);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(error && error->isVisible());
+    QVERIFY(QApplication::clipboard()->text().contains(error->detailedText()));
+    QTRY_COMPARE(QApplication::activeModalWidget(), error.data());
     if (operation == "merge") QVERIFY(error->findChild<QPushButton *>("StashBeforeMerge"));
     if (operation == "fetch") QVERIFY(error->findChild<QPushButton *>("ConfigureFetchRemotes"));
     if (operation == "push") QVERIFY(error->findChild<QPushButton *>("ConfigurePushRemotes"));

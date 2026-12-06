@@ -262,14 +262,19 @@ public:
 
     connect(footer, &Footer::plusClicked, this, [this, repo] {
       NewBranchDialog *dialog = new NewBranchDialog(repo, git::Commit(), this);
-      connect(dialog, &QDialog::accepted, this, [repo, dialog] {
+      connect(dialog, &QDialog::accepted, this, [this, repo, dialog] {
         QString name = dialog->name();
         git::Commit commit = dialog->target();
         git::Branch branch = git::Repository(repo).createBranch(name, commit);
 
         // Start tracking.
-        if (branch.isValid())
-          branch.setUpstream(dialog->upstream());
+        if (!branch.isValid()) {
+          MainWindow::showOperationError(this, tr("Create branch"), git::Repository::lastError(), repo.workdir().path());
+        } else if (!branch.setUpstream(dialog->upstream())) {
+          MainWindow::showOperationError(this, tr("Configure new branch tracking"),
+              tr("Branch '%1' was created, but its tracking settings could not be saved. The branch remains available; retry its Upstream setting in this table.\n%2")
+                  .arg(name, git::Repository::lastError()), repo.workdir().path());
+        }
       });
 
       dialog->open();

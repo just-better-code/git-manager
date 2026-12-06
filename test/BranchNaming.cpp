@@ -273,7 +273,10 @@ private slots:
     QTRY_VERIFY(dialog->findChild<QMessageBox *>("GitOperationErrorDialog"));
     auto failure = dialog->findChild<QMessageBox *>("GitOperationErrorDialog");
     QVERIFY(failure->isVisible());
-    QVERIFY(failure->informativeText().contains(error->text()));
+    // The common error dialog abbreviates lengthy diagnostics in its summary;
+    // retain the complete inline failure in the expanded details.
+    QVERIFY(failure->informativeText().contains(MainWindow::summarizeOperationError(error->text())));
+    QVERIFY(failure->detailedText().contains(error->text()));
     QVERIFY(failure->detailedText().contains(f.root));
     failure->accept();
     QCOMPARE(git(f.root, {"branch", "--show-current"}), QByteArray("main"));

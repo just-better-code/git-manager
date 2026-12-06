@@ -3,6 +3,7 @@
 #define GIT_MANAGER_GITFLOWDIALOG_H
 #include "git/GitFlow.h"
 #include <QDialog>
+#include <QHash>
 class RepoView;
 class QComboBox;
 class QLineEdit;
@@ -14,11 +15,13 @@ class QTabWidget;
 class QToolButton;
 class QFormLayout;
 class QRadioButton;
+class QStringListModel;
 
 class GitFlowDialog : public QDialog {
   Q_OBJECT
 public:
   explicit GitFlowDialog(RepoView *view);
+  ~GitFlowDialog() override;
   void selectOperation(const QString &topic, const QString &operation,
                        const QString &name = QString());
   void selectConfiguration();
@@ -27,6 +30,7 @@ public:
 private:
   void reload();
   void updateNames();
+  void refreshNames(const QString &requestedName = QString());
   void execute();
   void launch(const QStringList &args);
   void updatePresentation();
@@ -35,7 +39,8 @@ private:
   RepoView *mView;
   git::GitFlow mFlow;
   QWidget *mControls;
-  QFormLayout *mConfigForm, *mOperationForm;
+  QFormLayout *mConfigForm;
+  QHash<QWidget *, QLabel *> mOperationLabels;
   QLabel *mHeading, *mSummary;
   QTabWidget *mPages;
   QComboBox *mPreset;
@@ -51,6 +56,7 @@ private:
   QComboBox *mTopic;
   QComboBox *mOperation;
   QComboBox *mName;
+  QStringListModel *mNameModel;
   QLineEdit *mStartName;
   QWidget *mStartNameRow;
   QComboBox *mStartPoint;
@@ -80,6 +86,8 @@ private:
   QPushButton *mAbort;
   QString mPreviousTopic, mPreviousOperation;
   QString mFixedName, mDefaultMessage;
+  QMetaObject::Connection mReferenceUpdates;
+  bool mRefreshingNames = false;
   bool mConfiguration = false;
 };
 #endif

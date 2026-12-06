@@ -33,6 +33,9 @@ public:
   QString text() const { return mText; }
   void setText(const QString &text);
 
+  // Keep transport credentials out of Output, error details and clipboard.
+  static QString sanitizedText(const QString &text);
+
   QString title() const { return mTitle; }
   QDateTime timestamp() const { return mTimestamp; }
 

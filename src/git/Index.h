@@ -15,6 +15,7 @@
 #include <QMap>
 #include <QSet>
 #include <QSharedPointer>
+#include <functional>
 
 namespace git {
 
@@ -47,15 +48,15 @@ public:
   Conflict conflict(const QString &path) const;
 
   git_filemode_t mode(const QString &path) const;
-  void setMode(const QString &path, git_filemode_t mode);
+  bool setMode(const QString &path, git_filemode_t mode);
 
   bool isTracked(const QString &path) const;
   bool assumeUnchanged(const QString &path) const;
   bool skipWorktree(const QString &path) const;
   StagedState isStaged(const QString &path) const;
-  void setStaged(const QStringList &paths, bool staged, bool yieldFocus = true);
+  bool setStaged(const QStringList &paths, bool staged, bool yieldFocus = true);
 
-  void add(const QString &path, const QByteArray &buffer);
+  bool add(const QString &path, const QByteArray &buffer);
 
   void read();
   bool reload();
@@ -81,6 +82,12 @@ private:
   const git_index_entry *entry(const QString &path, int stage = 0) const;
 
   bool addDirectory(const QString &path) const;
+  bool stageError(const QString &path);
+  bool transact(const QString &path, const std::function<bool(Index &)> &mutation,
+                const QByteArray &expectedHead = {});
+  bool setStagedPrivate(const QStringList &paths, bool staged, bool yieldFocus);
+  bool addPrivate(const QString &path, const QByteArray &buffer);
+  bool setModePrivate(const QString &path, git_filemode_t mode);
 
   Id headId(const QString &path, uint32_t *mode = nullptr) const;
   Id indexId(const QString &path, uint32_t *mode = nullptr) const;

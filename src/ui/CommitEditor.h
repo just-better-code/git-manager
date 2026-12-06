@@ -44,6 +44,7 @@ public:
   QString message() const;
   void offerUndoneMessage(const QString &message);
   void setDiff(const git::Diff &diff);
+  void setIndexLoading(bool loading);
   git::Reference amendedHead() const;
   void beginAmend();
   void resetAfterCommit();
@@ -88,6 +89,7 @@ private:
 
   bool mHasMessage = false;
   bool mPopulate = true;
+  bool mIndexLoading = false;
 
   QString mDictName;
   QString mDictPath;

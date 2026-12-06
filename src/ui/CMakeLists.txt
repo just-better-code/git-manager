@@ -9,6 +9,7 @@ add_library(
   CommitGraphPicker.cpp
   CommitToolBar.cpp
   CommitEditor.cpp
+  ConflictComparison.cpp
   ConflictSolverDialog.cpp
   ContextMenuButton.cpp
   DetailView.cpp
@@ -30,6 +31,7 @@ add_library(
   Footer.cpp
   GitFlowDialog.cpp
   History.cpp
+  HistoricalChangesDialog.cpp
   Icons.cpp
   IgnoreDialog.cpp
   HotkeyManager.cpp
@@ -39,12 +41,14 @@ add_library(
   Location.cpp
   MainWindow.cpp
   MenuBar.cpp
+  NativeReplayDialog.cpp
   PathspecWidget.cpp
   ProgressIndicator.cpp
   ReferenceList.cpp
   ReferenceView.cpp
   ReferenceModel.cpp
   ReferenceWidget.cpp
+  ReflogDialog.cpp
   RepoView.cpp
   RemoteCallbacks.cpp
   RemoteActions.cpp
@@ -67,6 +71,7 @@ add_library(
   TreeProxy.cpp
   TreeView.cpp
   ViewDelegate.cpp
+  WorktreesDialog.cpp
   ConfigKeys.cpp)
 
 target_compile_definitions(ui PRIVATE BUILD_DESCRIPTION="${BUILD_DESCRIPTION}")

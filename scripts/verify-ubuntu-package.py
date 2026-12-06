@@ -32,10 +32,11 @@ def verify(package):
         root = directory / "root"
         run(["dpkg-deb", "-x", str(package), str(root)])
         application = root / "usr/bin/git-manager"
+        commit_job = root / "usr/bin/git-manager-commit-job"
         engine = root / "usr/libexec/git-manager/git-flow"
         desktop = root / "usr/share/applications/io.github.justbettercode.GitManager.desktop"
         icon = root / "usr/share/icons/hicolor/512x512/apps/io.github.justbettercode.GitManager.app.png"
-        for path in (application, engine, desktop,
+        for path in (application, commit_job, engine, desktop,
                      icon,
                      root / "usr/share/doc/git-manager/copyright",
                      root / "usr/share/doc/git-manager/git-flow-LICENSE",
@@ -53,7 +54,7 @@ def verify(package):
         catalogs = {path.stem.removeprefix("gittyup_") for path in manifests[0].parent.glob("gittyup_*.qm")}
         if catalogs != expected:
             raise RuntimeError(f"Packaged translations {catalogs} differ from supported languages {expected}")
-        if not os.access(application, os.X_OK) or not os.access(engine, os.X_OK):
+        if not all(os.access(path, os.X_OK) for path in (application, commit_job, engine)):
             raise RuntimeError("Packaged application and Flow engine must be executable")
         run(["desktop-file-validate", str(desktop)])
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen",
@@ -73,6 +74,7 @@ def verify(package):
                 if entry and not entry.startswith(("$ORIGIN", "${ORIGIN}")):
                     raise RuntimeError(f"Non-portable packaged library path: {entry}")
         print(run([str(application), "--version"], env), flush=True)
+        print(run([str(commit_job), "--version"], env), flush=True)
         engine_version = run([str(engine), "version"], env)
         if "git-flow-next" not in engine_version:
             raise RuntimeError(f"Unexpected Flow engine: {engine_version}")

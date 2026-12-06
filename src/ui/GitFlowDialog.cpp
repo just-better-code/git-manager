@@ -29,6 +29,9 @@
 #include <QRadioButton>
 #include <QListView>
 #include <QSignalBlocker>
+#include <QScopedValueRollback>
+#include <QStringListModel>
+#include <QGridLayout>
 
 namespace {
 class FlowPages : public QTabWidget {
@@ -47,6 +50,7 @@ public:
       updateGeometry();
     });
   }
+  ~FlowPages() override { disconnect(this, nullptr, this, nullptr); }
   QSize sizeHint() const override { return currentWidget() ? currentWidget()->sizeHint() + QSize(8, 8) : QTabWidget::sizeHint(); }
   QSize minimumSizeHint() const override { return currentWidget() ? currentWidget()->minimumSizeHint() + QSize(8, 8) : QTabWidget::minimumSizeHint(); }
 };
@@ -136,6 +140,7 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   mRemote->addItem(tr("Default remote"), QString());
   for (const auto &name : mFlow.remotes()) mRemote->addItem(name, name);
   mInitialize = new QPushButton(tr("Initialize workflow"), init);
+  mInitialize->setObjectName("InitializeGitFlow");
   mInitialize->setIcon(Icons::flow("configure"));
   form->addRow(tr("Model"), mPreset);
   form->addRow(tr("Production branch"), mMain);
@@ -149,6 +154,7 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   mPages->addTab(init, tr("Configuration"));
   connect(mPreset, &QComboBox::currentIndexChanged, this, &GitFlowDialog::updateConfiguration);
   connect(mInitialize, &QPushButton::clicked, this, [this] {
+    if (mView->routeNativeReplayOwner(tr("Configure Git Flow"))) return;
     if (mMain->text().trimmed().isEmpty() ||
         (mPreset->currentData() == "classic" &&
          (mDevelop->text().trimmed().isEmpty() || mMain->text() == mDevelop->text()))) {
@@ -180,9 +186,23 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   });
   auto operations = new QGroupBox(this);
   operations->setFlat(true);
-  auto opForm = new QFormLayout(operations);
+  // Qt 6.4 QFormLayout corrupts its geometry array when these operation
+  // rows are repeatedly shown and hidden. A two-column grid retains the
+  // label/field layout without that dynamic form-layout code path.
+  auto opForm = new QGridLayout(operations);
   opForm->setContentsMargins(0, 0, 0, 0);
-  mOperationForm = opForm;
+  opForm->setColumnStretch(1, 1);
+  int opRow = 0;
+  auto addField = [&](const QString &text, QWidget *field) {
+    auto label = new QLabel(text, operations);
+    label->setBuddy(field);
+    mOperationLabels.insert(field, label);
+    opForm->addWidget(label, opRow, 0, Qt::AlignLeft | Qt::AlignVCenter);
+    opForm->addWidget(field, opRow++, 1);
+  };
+  auto addRow = [&](QWidget *field) {
+    opForm->addWidget(field, opRow++, 0, 1, 2);
+  };
   mTopic = new QComboBox(operations);
   mTopic->setObjectName("FlowTopic");
   mOperation = new QComboBox(operations);
@@ -196,6 +216,9 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   mName = new QComboBox(operations);
   mName->setObjectName("FlowBranchName");
   mName->setEditable(true);
+  mName->setInsertPolicy(QComboBox::NoInsert);
+  mNameModel = new QStringListModel(mName);
+  mName->setModel(mNameModel);
   mName->lineEdit()->setPlaceholderText(tr("Name without the configured prefix"));
   connect(mStartName, &QLineEdit::textChanged, this, [this] {
     BranchNameInput::normalize(mStartName);
@@ -337,31 +360,31 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   scroll->hide();
   mRun = new QPushButton(tr("Run Git Flow"), operations);
   mRun->setObjectName("RunGitFlow");
-  opForm->addRow(tr("Branch type"), mTopic);
-  opForm->addRow(tr("Operation"), mOperation);
-  opForm->addRow(tr("Name"), mName);
+  addField(tr("Branch type"), mTopic);
+  addField(tr("Operation"), mOperation);
+  addField(tr("Name"), mName);
   mStartNameRow = new QWidget(operations);
   mStartNameRow->setObjectName("FlowStartNameRow");
   auto startNameLayout = new QVBoxLayout(mStartNameRow);
   startNameLayout->setContentsMargins(0, 0, 0, 0);
   startNameLayout->addWidget(new QLabel(tr("Name"), mStartNameRow));
   startNameLayout->addWidget(mStartName);
-  opForm->addRow(mStartNameRow);
-  opForm->addRow(mTrackHint);
-  opForm->addRow(tr("Start from"), mStartPoint);
-  opForm->addRow(tr("Before Start"), mStartFetch);
-  opForm->addRow(mKeep);
-  opForm->addRow(mFinishStrategies);
+  addRow(mStartNameRow);
+  addRow(mTrackHint);
+  addField(tr("Start from"), mStartPoint);
+  addField(tr("Before Start"), mStartFetch);
+  addRow(mKeep);
+  addRow(mFinishStrategies);
   mFinishStrategy->hide();
-  opForm->addRow(mRebase);
-  opForm->addRow(mIntegrateStrategy);
-  opForm->addRow(tr("Commit message"), mCommitMessage);
-  opForm->addRow(mDeleteLocal);
-  opForm->addRow(mFetch);
-  opForm->addRow(mDeleteRemote);
-  opForm->addRow(tr("Tag message"), mMessage);
-  opForm->addRow(mAdvancedFinish);
-  opForm->addRow(mFinishOptions);
+  addRow(mRebase);
+  addRow(mIntegrateStrategy);
+  addField(tr("Commit message"), mCommitMessage);
+  addRow(mDeleteLocal);
+  addRow(mFetch);
+  addRow(mDeleteRemote);
+  addField(tr("Tag message"), mMessage);
+  addRow(mAdvancedFinish);
+  addRow(mFinishOptions);
   mPages->addTab(operations, tr("Branch operations"));
   layout->addWidget(mControls);
   connect(mTopic, &QComboBox::currentIndexChanged, this, &GitFlowDialog::updateNames);
@@ -415,7 +438,7 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
                                                      : mOutput->toPlainText().trimmed(), mView->repo().workdir().path());
     }
   });
-  connect(mView->repo().notifier(), &git::RepositoryNotifier::referenceUpdated, this, [this] {
+  mReferenceUpdates = connect(mView->repo().notifier(), &git::RepositoryNotifier::referenceUpdated, this, [this] {
     if (!mFlow.isRunning() && mFlow.recovery().active) reload();
   });
   reload();
@@ -425,6 +448,15 @@ GitFlowDialog::GitFlowDialog(RepoView *view)
   else if (context.primary == git::GitFlowContext::Integrate) selectOperation(context.topic, "update", context.name);
   else if (context.primary == git::GitFlowContext::Finish) selectOperation(context.topic, "finish", context.name);
   else selectOperation(context.configuration.topics.contains("feature") ? "feature" : context.configuration.topics.value(0), "start");
+}
+
+GitFlowDialog::~GitFlowDialog() {
+  // QWidget teardown can still alter focus/current indexes of visible children.
+  // Do not call back into the dialog after its derived state is destroyed.
+  disconnect(mReferenceUpdates);
+  disconnect(&mFlow, nullptr, this, nullptr);
+  for (auto sender : findChildren<QObject *>())
+    disconnect(sender, nullptr, this, nullptr);
 }
 
 void GitFlowDialog::reload() {
@@ -482,14 +514,17 @@ void GitFlowDialog::reload() {
   for (auto field : {mDevelop, mReleasePrefix, mHotfixPrefix, mSupportPrefix})
     field->setEnabled(mPreset->currentData() == "classic");
   QString currentTopic = mTopic->currentData().toString();
-  mTopic->clear();
-  for (const auto &type : {"feature", "release", "hotfix", "bugfix", "support"}) {
-    if (config.topics.contains(type))
-      mTopic->addItem(type, type);
+  {
+    QSignalBlocker topicChange(mTopic);
+    mTopic->clear();
+    for (const auto &type : {"feature", "release", "hotfix", "bugfix", "support"}) {
+      if (config.topics.contains(type))
+        mTopic->addItem(type, type);
+    }
+    int index = mTopic->findData(currentTopic);
+    if (index >= 0)
+      mTopic->setCurrentIndex(index);
   }
-  int index = mTopic->findData(currentTopic);
-  if (index >= 0)
-    mTopic->setCurrentIndex(index);
   QString start = mStartPoint->currentText();
   mStartPoint->clear();
   mStartPoint->addItem(QString(), QString());
@@ -572,39 +607,62 @@ void GitFlowDialog::updatePresentation() {
   mInitialize->hide();
 }
 
-void GitFlowDialog::updateNames() {
+void GitFlowDialog::updateNames() { refreshNames(); }
+
+void GitFlowDialog::refreshNames(const QString &requestedName) {
+  if (mRefreshingNames) return;
+  QScopedValueRollback<bool> refreshing(mRefreshingNames, true);
   QString op = mOperation->currentData().toString();
-  mRun->setIcon(Icons::flow(op));
   QString topic = mTopic->currentData().toString();
   // The reference keeps support branches long-lived; it has no Finish Support.
   auto model = qobject_cast<QStandardItemModel *>(mOperation->model());
   bool support = mTopic->currentData() == "support";
-  if (model) model->item(mOperation->findData("finish"))->setEnabled(!support);
-  if (support && op == "finish") {
-    mOperation->setCurrentIndex(mOperation->findData("start"));
-    return;
+  if (model) {
+    if (auto item = model->item(mOperation->findData("finish"))) item->setEnabled(!support);
   }
+  if (support && op == "finish") {
+    QSignalBlocker operationChange(mOperation);
+    mOperation->setCurrentIndex(mOperation->findData("start"));
+    op = "start";
+  }
+  mRun->setIcon(Icons::flow(op));
   QString name = mName->currentText();
+  // Take an independent snapshot before changing the editable combo model;
+  // Qt 6.4 CI exposed NUL characters after repeated clear/reinsert.
+  name.detach();
   if (op == "track" && (mPreviousOperation != "track" || topic != mPreviousTopic)) name.clear();
   bool preserve = topic == mPreviousTopic;
   mPreviousTopic = topic;
   mPreviousOperation = op;
-  mName->clear();
-  if (op == "track")
-    mName->addItems(mFlow.trackableBranches(topic));
-  else if (op != "start")
-    mName->addItems(mFlow.branches(topic));
-  QString current = mFlow.currentName(topic);
-  if (op == "track") {
-    if (preserve && !name.isEmpty()) mName->setCurrentText(name);
-    else if (mName->count()) mName->setCurrentIndex(0);
-    else mName->setEditText(QString());
+  const auto candidates = op == "track" ? mFlow.trackableBranches(topic)
+      : op == "start" ? QStringList{} : mFlow.branches(topic);
+  if (mNameModel->stringList() != candidates) {
+    QSignalBlocker blocker(mName);
+    // One reset keeps the completion model coherent instead of a sequence
+    // of row removals/insertions against an active editable line.
+    mName->hidePopup();
+    mName->lineEdit()->deselect();
+    mNameModel->setStringList(candidates);
+  }
+  const auto current = mFlow.currentName(topic);
+  QString desired;
+  if (!requestedName.isEmpty() && (op == "track" || candidates.contains(requestedName))) {
+    desired = requestedName;
+  } else if (op == "track") {
+    // A Track draft may be a manually entered name not yet in the cached refs.
+    desired = preserve && !name.isEmpty() ? name : candidates.value(0);
   } else if (preserve && !name.isEmpty() && mName->findText(name) >= 0)
-    mName->setCurrentText(name);
+    desired = name;
   else if (op != "start" && !current.isEmpty() && mName->findText(current) >= 0)
-    mName->setCurrentText(current);
-  else if (op == "track")
-    mName->setEditText(name);
+    desired = current;
+  else
+    desired = candidates.value(0);
+  desired.detach();
+  const auto desiredRow = mName->findText(desired);
+  if (mName->currentIndex() != desiredRow)
+    mName->setCurrentIndex(desiredRow);
+  if (mName->currentText() != desired)
+    mName->setEditText(desired);
   bool finish = op == "finish";
   mKeep->setEnabled(finish);
   mKeep->hide(); mDeleteLocal->setVisible(finish);
@@ -613,10 +671,9 @@ void GitFlowDialog::updateNames() {
   mRebase->setText(tr("Force rebase"));
   mRebase->setToolTip(tr("When unchecked, use the repository's configured downstream strategy."));
   mFinishStrategy->setEnabled(finish);
-  auto form = static_cast<QFormLayout *>(mFinishStrategy->parentWidget()->layout());
-  auto visibility = [form](QWidget *field, bool visible) {
+  auto visibility = [this](QWidget *field, bool visible) {
     field->setVisible(visible);
-    if (auto label = form->labelForField(field)) label->setVisible(visible);
+    if (auto label = mOperationLabels.value(field)) label->setVisible(visible);
   };
   mFinishStrategy->hide();
   mFinishStrategies->setVisible(finish);
@@ -730,6 +787,12 @@ void GitFlowDialog::execute() {
 }
 
 void GitFlowDialog::launch(const QStringList &args) {
+  if (mView->nativeReplayActive() || mView->historicalChangesActive()) {
+    hide();
+    mView->routeNativeReplayOwner(tr("Git Flow"));
+    return;
+  }
+  if (mView->routeNativeReplayOwner(tr("Git Flow"))) return;
   mControls->setEnabled(false);
   mRun->setEnabled(false); mInitialize->setEnabled(false);
   mContinue->setEnabled(false);
@@ -751,12 +814,16 @@ void GitFlowDialog::reject() {
 }
 
 void GitFlowDialog::selectOperation(const QString &topic, const QString &operation, const QString &name) {
+  // A programmatic operation switch is one transaction. In particular, do not
+  // refresh while the topic/operation is only partially selected or rebuild
+  // the editable name model again when setting the default finish strategy.
+  QSignalBlocker topicChange(mTopic), operationChange(mOperation),
+      strategyChange(mFinishStrategy);
   mConfiguration = false; mFixedName = operation == "start" ? QString() : name;
   int type = mTopic->findData(topic);
   if (type >= 0) mTopic->setCurrentIndex(type);
   int action = mOperation->findData(operation);
   if (action >= 0) mOperation->setCurrentIndex(action);
-  if (!name.isEmpty() && operation != "start") mName->setCurrentText(name);
   mPages->setCurrentIndex(mTopic->count() ? 1 : 0);
   if (operation == "start") {
     auto base = mView->repo().gitConfig().value<QString>("gitflow.branch." + topic + ".startpoint", parentBranch());
@@ -771,7 +838,7 @@ void GitFlowDialog::selectOperation(const QString &topic, const QString &operati
     }
     mDeleteLocal->setChecked(true);
   }
-  updateNames();
+  refreshNames(name);
   if (operation == "finish") {
     const auto message = tr("Finish %1%2").arg(mName->property("flowPrefix").toString(), mName->currentText());
     if (mCommitMessage->toPlainText().isEmpty() || mCommitMessage->toPlainText() == mDefaultMessage) mCommitMessage->setPlainText(message);

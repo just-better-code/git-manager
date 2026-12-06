@@ -30,6 +30,7 @@ class QLabel;
 class SideBySideDiff;
 class QLineEdit;
 class QMenu;
+class QFrame;
 class QAction;
 class QPlainTextEdit;
 
@@ -62,11 +63,14 @@ public:
   void findPrevious() override;
 
   uint32_t setDiffCounter() { return mSetDiffCounter; }
+  bool isLoadingDiff() const { return mLoadingDiff; }
+  bool isWorkingTreeComparison() const { return mDiff.isValid() && mDiff.isStatusDiff(); }
   QWidget *filePanel() const { return mFilePanel; }
   void navigateChange(bool previous = false);
   void stageSelection(bool staged);
   void refreshFileFilters(bool rememberSelection = true);
   static QList<QAction *> createFileFilterActions(QObject *parent, bool shortcuts = false);
+  static QMenu *createFileContextMenu(RepoView *view, QTreeView *tree, bool staged);
 
 private slots:
   void collapseCountChanged(int count);
@@ -74,6 +78,7 @@ private slots:
                                   QTreeView *tree, bool staged);
 
 private:
+  bool eventFilter(QObject *watched, QEvent *event) override;
   enum View {
     Blame,
     Diff,
@@ -81,7 +86,7 @@ private:
 
   void treeModelStateChanged(const QModelIndex &index, int checkState);
   void storeSelection();
-  void loadSelection();
+  void loadSelection(bool updateEditor = true);
   void filesSelected(const QModelIndexList &indexes);
   void loadEditorContent(const QModelIndexList &indexes);
   void toggleCollapseStagedFiles();
@@ -95,6 +100,7 @@ private:
   void cancelForcedComparison();
   void forceComparison(const git::Patch &patch, const git::Id &oldId,
                        const QString &name, bool working);
+  void findInComparison(bool previous);
 
   DiffTreeModel *mDiffTreeModel{nullptr};
   TreeView *stagedFiles{nullptr};
@@ -113,6 +119,13 @@ private:
   struct SelectedFile mSelectedFile {
     "", false
   };
+  struct TreeState {
+    QStringList selected, expanded;
+    QString current, top;
+    int topOffset = 0, vertical = 0, horizontal = 0;
+  };
+  TreeState mTreeStates[2];
+  bool mHaveTreeState = false;
   /*!
    * needed to set the visibility. When the diff is a commit, no need for
    * a second TreeView. So the staged one gets hidden.
@@ -135,8 +148,8 @@ private:
   SideBySideDiff *mSideBySide{nullptr};
   QAction *mComparisonMode{nullptr};
   int mComparison = 0;
-  QLineEdit *mDiffSearch{nullptr};
-  QMenu *mFindMenu{nullptr};
+  QPointer<QLineEdit> mDiffSearch;
+  QPointer<QFrame> mFindPopup;
   QAction *mDiffContext{nullptr};
   int mContextLines = 3;
   QAction *mIgnoreWhitespace{nullptr};

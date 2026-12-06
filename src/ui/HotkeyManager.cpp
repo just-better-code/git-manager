@@ -139,9 +139,9 @@ Hotkey HotkeyManager::registerHotkey(QKeySequence::StandardKey standardKey,
   return registerHotkey(nullptr, standardKey, configPath, label);
 }
 
-static QKeySequence getKeys(const QString &setting,
+static QKeySequence getKeys(const QString &setting, bool configured,
                             HotkeyManagerHandle *handle) {
-  if (!setting.isEmpty())
+  if (configured)
     return QKeySequence(setting, QKeySequence::SequenceFormat::PortableText);
   else if (!handle->defaultKeys)
     return QKeySequence(handle->standardKey);
@@ -161,7 +161,8 @@ HotkeyManager::HotkeyManager(Settings *settings)
 
   for (HotkeyManagerHandle *i = hotkeyRegistry; i; i = i->next) {
     mHandles[i->index] = i;
-    mKeys[i->index] = getKeys(mSettings->hotkey(i->configPath), i);
+    mKeys[i->index] = getKeys(mSettings->hotkey(i->configPath),
+                              mSettings->hasHotkey(i->configPath), i);
   }
 }
 
@@ -181,7 +182,7 @@ QKeySequence HotkeyManager::keys(const HotkeyManagerHandle *handle) const {
 void HotkeyManager::setKeys(const HotkeyManagerHandle *handle,
                             const QKeySequence &keys) {
   mKeys[handle->index] = keys;
-  mSettings->setHotkey(handle->configPath, keys.toString());
+  mSettings->setHotkey(handle->configPath, keys.toString(QKeySequence::PortableText));
 
   emit changed(handle);
 }

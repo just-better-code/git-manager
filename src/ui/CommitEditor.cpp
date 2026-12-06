@@ -26,6 +26,8 @@
 #include <QRegularExpressionMatch>
 #include <QActionGroup>
 #include "git/Index.h"
+#include "git/Commit.h"
+#include "git/Tree.h"
 #include "git/Patch.h"
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -639,6 +641,7 @@ void CommitEditor::resetAfterCommit() {
 
 void CommitEditor::submit(bool pushAfter, bool force) {
   RepoView *view = RepoView::parentView(this);
+  if (view->isCommitJobRunning()) return;
   if (!mCommitPaths.isEmpty()) {
     view->commitSelected(mScopeReview, message(), pushAfter);
     return;
@@ -654,9 +657,7 @@ void CommitEditor::submit(bool pushAfter, bool force) {
                          // GIT_MERGE_HEAD_FILE?
     upstream = mergeHead.annotatedCommit();
 
-  if (view->commit(mMessage->toPlainText(), upstream, nullptr, force, pushAfter)) {
-    mMessage->clear();
-  }
+  view->commit(mMessage->toPlainText(), upstream, nullptr, force, pushAfter);
 }
 
 void CommitEditor::abortRebase() {
@@ -680,6 +681,7 @@ bool CommitEditor::isRebaseContinueVisible() const {
 bool CommitEditor::isCommitEnabled() const { return mCommit->isEnabled(); }
 
 void CommitEditor::stage() {
+  if (mIndexLoading || RepoView::parentView(this)->isCommitJobRunning()) return;
   if (mCommitPaths.isEmpty()) mDiff.setAllStaged(true);
   else {
     const auto error = git::CommitScope::stageSelected(mRepo, mCommitPaths);
@@ -692,6 +694,7 @@ void CommitEditor::stage() {
 bool CommitEditor::isStageEnabled() const { return mStage->isEnabled(); }
 
 void CommitEditor::unstage() {
+  if (mIndexLoading || RepoView::parentView(this)->isCommitJobRunning()) return;
   if (mCommitPaths.isEmpty()) mDiff.setAllStaged(false);
   else {
     mRepo.index().setStaged(mCommitPaths, false);
@@ -715,16 +718,38 @@ bool CommitEditor::beginSelectedCommit(const QStringList &paths) {
     }
   }
   scope.removeDuplicates();
-  auto error = git::CommitScope::stageSelected(mRepo, scope);
+  // Commit must not silently replace content already prepared in Index with
+  // newer Working edits. Inspect a fresh HEAD-to-Index comparison instead of
+  // the presentation model, which may precede an external editor/save.
+  auto index = mRepo.index();
+  if (!index.reload()) {
+    QMessageBox::warning(this, tr("Commit selected files"), tr("Unable to read Index."));
+    return false;
+  }
+  const auto head = mRepo.head();
+  const auto prepared = mRepo.diffTreeToIndex(
+      head.isValid() ? head.target().tree() : git::Tree(), index, false, {}, false);
+  if (!prepared.isValid()) {
+    QMessageBox::warning(this, tr("Commit selected files"), tr("Unable to compare HEAD and Index."));
+    return false;
+  }
+  QStringList unstaged;
+  for (const auto &path : scope)
+    if (prepared.indexOf(path) < 0) unstaged << path;
+  auto error = unstaged.isEmpty() ? QString() : git::CommitScope::stageSelected(mRepo, unstaged);
   if (error.isEmpty()) {
     const auto review = git::CommitScope::review(mRepo, scope, mAmend->isChecked());
     error = review.error;
     if (error.isEmpty()) { mCommitPaths = scope; mScopeReview = review; }
   }
+  if (error.isEmpty() && !unstaged.isEmpty() && mDiff.isValid() &&
+      mDiff.index().isValid() && !mDiff.index().reload())
+    error = tr("The files were staged, but the displayed Index could not be reloaded. Refresh before committing.");
   if (!error.isEmpty()) {
     QMessageBox::warning(this, tr("Commit selected files"), error);
     return false;
   }
+  if (!unstaged.isEmpty()) emit mRepo.notifier()->indexChanged(unstaged, false);
   updateButtons(false);
   return true;
 }
@@ -971,6 +996,14 @@ void CommitEditor::setDiff(const git::Diff &diff) {
   }
 }
 
+void CommitEditor::setIndexLoading(bool loading) {
+  mIndexLoading = loading;
+  const auto hint = loading ? tr("Refreshing file status. Stage and Unstage will be available shortly.") : QString();
+  mStage->setToolTip(hint);
+  mUnstage->setToolTip(hint);
+  updateButtons(false);
+}
+
 // public slots
 void CommitEditor::applyTemplate(const QString &t, const QStringList &files) {
 
@@ -1128,8 +1161,8 @@ void CommitEditor::updateButtons(bool yieldFocus) {
   }
 
   int total = staged + partial + conflicted;
-  mStage->setEnabled(count > staged);
-  mUnstage->setEnabled(total);
+  mStage->setEnabled(!mIndexLoading && count > staged);
+  mUnstage->setEnabled(!mIndexLoading && total);
 
   // Set status text.
   QString status = tr("Nothing staged");

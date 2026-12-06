@@ -17,16 +17,18 @@
 #include "ui/RepoView.h"
 #include "ui/Badge.h"
 #include "ui/FileContextMenu.h"
+#include "ui/MainWindow.h"
 #include "git/Repository.h"
 
 #include <QCheckBox>
+#include <QFileInfo>
 #include <QContextMenuEvent>
 #include <QVBoxLayout>
 #include <QLabel>
 #include <QLocale>
 #include <QMessageBox>
 #include <QPushButton>
-#include <QSaveFile>
+#include "util/AtomicSaveFile.h"
 
 namespace {
 bool disclosure = false;
@@ -498,8 +500,17 @@ FileWidget::FileWidget(DiffView *view, const git::Diff &diff,
                     : conflict.theirs;
 
       if (id.isNull()) {
-        QFile::remove(repo.workdir().filePath(mPatch.name()));
-        repo.index().setStaged(QStringList{mPatch.name()}, true);
+        QFile file(repo.workdir().filePath(mPatch.name()));
+        const QFileInfo info(file);
+        if ((info.exists() || info.isSymLink()) && !file.remove()) {
+          MainWindow::showOperationError(this, tr("Resolve Conflict"),
+              tr("Cannot remove %1: %2").arg(mPatch.name(), file.errorString()),
+              repo.workdir().path());
+          return;
+        }
+        if (!repo.index().setStaged(QStringList{mPatch.name()}, true)) return;
+        if (auto owner = RepoView::parentView(this))
+          QTimer::singleShot(0, owner, [owner] { owner->refresh(); });
         return;
       }
 
@@ -513,16 +524,20 @@ FileWidget::FileWidget(DiffView *view, const git::Diff &diff,
       }
 
       // Write file to disk.
-      QSaveFile file(repo.workdir().filePath(mPatch.name()));
-      if (!file.open(QFile::WriteOnly))
+      AtomicSaveFile file(repo.workdir().filePath(mPatch.name()));
+      const auto content = blob.content();
+      if (!file.open(QFile::WriteOnly) || file.write(content) != content.size() ||
+          !file.commit()) {
+        MainWindow::showOperationError(this, tr("Resolve Conflict"),
+            tr("Cannot save %1: %2").arg(mPatch.name(), file.errorString()),
+            repo.workdir().path());
         return;
+      }
 
-      file.write(blob.content());
-      file.commit();
+      if (!repo.index().setStaged(QStringList{mPatch.name()}, true)) return;
 
-      repo.index().setStaged(QStringList{mPatch.name()}, true);
-
-      RepoView::parentView(this)->refresh();
+      if (auto owner = RepoView::parentView(this))
+        QTimer::singleShot(0, owner, [owner] { owner->refresh(); });
     });
   }
 }
@@ -531,6 +546,7 @@ void FileWidget::updateHunks(git::Patch stagedPatch) {
   mStaged = stagedPatch;
   for (auto hunk : mHunks)
     hunk->load(stagedPatch, true);
+  prepareSelection();
 }
 
 bool FileWidget::isEmpty() {
@@ -573,12 +589,15 @@ void FileWidget::updatePatch(const git::Patch &patch, const git::Patch &staged,
   // remove all hunks
   QLayoutItem *child;
   while ((child = mHunkLayout->takeAt(0)) != 0) {
+    delete child->widget();
     delete child;
   }
+  mHunks.clear();
   // Add untracked file content.
   if (patch.isUntracked()) {
     if (!QFileInfo(path).isDir())
       mHunkLayout->addWidget(addHunk(mDiff, patch, staged, -1, lfs, submodule));
+    prepareSelection();
     return;
   }
 
@@ -603,6 +622,64 @@ void FileWidget::updatePatch(const git::Patch &patch, const git::Patch &staged,
     if (canFetchMore())
       fetchMore();
   }
+  prepareSelection();
+}
+
+QByteArray FileWidget::selectionBytes() {
+  const auto &source = mSelectionSnapshot.workingClean;
+  QList<QByteArray> lines;
+  int start = 0, end;
+  while ((end = source.indexOf('\n', start)) >= 0) { lines << source.mid(start, end - start + 1); start = end + 1; }
+  if (start < source.size()) lines << source.mid(start);
+  QByteArray result;
+  int position = 0;
+  for (int i = 0; i < mHunks.size(); ++i) {
+    const auto header = mPatch.header_struct(i);
+    const int boundary = header->new_lines ? header->new_start - 1 : header->new_start;
+    while (position < boundary && position < lines.size()) result += lines[position++];
+    result += mHunks[i]->apply();
+    position = boundary + header->new_lines;
+  }
+  while (position < lines.size()) result += lines[position++];
+  return result;
+}
+
+void FileWidget::prepareSelection() {
+  mSelectionError = tr("Refresh the file comparison before changing individual lines.");
+  if (!mDiff.isStatusDiff() || mPatch.isBinary() || mPatch.isConflicted() || mPatch.isUntracked() ||
+      mHunks.isEmpty() || mHunks.size() != mPatch.count()) return;
+  const auto repo = mPatch.repo();
+  const auto loaded = git::IndexEditorState::load(repo.workdir().path(), mPatch.name());
+  mSelectionError = loaded.error;
+  if (!loaded.ok()) return;
+  mSelectionSnapshot = loaded.snapshot;
+  mSelectionError = mSelectionSnapshot.workingCleanError;
+  if (!mSelectionError.isEmpty()) return;
+  // Validate the displayed changed lines against the captured canonical source.
+  // Context/Ignore WS are presentation choices; untouched bytes stay in Index.
+  QList<QByteArray> headLines, workingLines;
+  auto split = [](const QByteArray &bytes) {
+    QList<QByteArray> lines;
+    int start = 0, end;
+    while ((end = bytes.indexOf('\n', start)) >= 0) { lines << bytes.mid(start, end - start + 1); start = end + 1; }
+    if (start < bytes.size()) lines << bytes.mid(start);
+    return lines;
+  };
+  headLines = split(mSelectionSnapshot.head);
+  workingLines = split(mSelectionSnapshot.workingClean);
+  for (int h = 0; h < mPatch.count(); ++h) {
+    for (int line = 0; line < mPatch.lineCount(h); ++line) {
+      const auto origin = mPatch.lineOrigin(h, line);
+      if (origin != GIT_DIFF_LINE_ADDITION && origin != GIT_DIFF_LINE_DELETION) continue;
+      const bool added = origin == GIT_DIFF_LINE_ADDITION;
+      const int row = mPatch.lineNumber(h, line, added ? git::Diff::NewFile : git::Diff::OldFile) - 1;
+      const auto &lines = added ? workingLines : headLines;
+      if (row < 0 || row >= lines.size() || lines[row] != mPatch.lineContent(h, line)) {
+        mSelectionError = tr("The displayed changes no longer match HEAD and Working. Refresh before staging lines."); return;
+      }
+    }
+  }
+  mReviewedSelection = selectionBytes();
 }
 
 _FileWidget::Header *FileWidget::header() const { return mHeader; }
@@ -613,7 +690,7 @@ QList<HunkWidget *> FileWidget::hunks() const { return mHunks; }
 
 QWidget *FileWidget::addImage(DisclosureButton *button, const git::Patch patch,
                               bool lfs) {
-  Images *images = new Images(patch, lfs, this);
+  Images *images = new Images(patch, lfs, this, mDiff.isStatusDiff());
 
   // Hide on file collapse.
   if (!lfs && disclosure)
@@ -699,72 +776,25 @@ void FileWidget::stageHunks(const HunkWidget *hunk,
   if (mSupressStaging)
     return;
 
-  git::Index index = mDiff.index();
-  if (!index.isValid()) // why the index can be invalid?
-    return;
-
-  int staged = 0;
-  int unstaged = 0;
-  for (int i = 0; i < mHunks.size(); ++i) {
-    git::Index::StagedState state;
-    if (mHunks[i] == hunk)
-      state =
-          stageState; // because the current hunk did not change the state yet.
-    else
-      state = mHunks[i]->stageState();
-    if (state == git::Index::Staged)
-      staged++;
-    else if (state == git::Index::Unstaged)
-      unstaged++;
-  }
-
-  mSuppressUpdate = true;
-
-  if ((staged == mHunks.size() && mHunks.size() > 0) ||
-      (completeFile && completeFileStaged)) {
-    // if the file does not contain hunks, it should be always staged!
-    emit stageStateChanged(mModelIndex, git::Index::Staged);
-    mSuppressUpdate = false;
-    return;
-  } else if (completeFile && !completeFileStaged) {
-    emit stageStateChanged(mModelIndex, git::Index::Unstaged);
-    mSuppressUpdate = false;
+  if (completeFile || (mPatch.isUntracked() && stageState != git::Index::PartiallyStaged)) {
+    emit stageStateChanged(mModelIndex, completeFile ? (completeFileStaged ? git::Index::Staged : git::Index::Unstaged) : stageState);
     return;
   }
-
-  if (unstaged == mHunks.size()) {
-    emit stageStateChanged(mModelIndex, git::Index::Unstaged);
-    mSuppressUpdate = false;
-    return;
+  git::IndexEditorResult result;
+  if (!mSelectionError.isEmpty()) result.error = mSelectionError;
+  else result = git::IndexEditorState::saveSelection(mSelectionSnapshot, mReviewedSelection,
+      selectionBytes(), hunk ? hunk->stagingRequested() : stageState != git::Index::Unstaged);
+  const auto repo = mPatch.repo();
+  const auto path = mPatch.name();
+  QPointer<DiffView> targetView(mView);
+  if (!result.ok()) MainWindow::showOperationError(this, tr("Stage selected lines"), result.error, repo.workdir().path());
+  else {
+    repo.index().reload();
+    emit repo.notifier()->indexChanged({path}, false);
   }
-
-  // when changing a line in a file,
-  // two lines are visible, the old one and the new one.
-  // When staging only one line, for example the added line,
-  // then the unstaged (removed line) and the added line shall be
-  // available in the file.
-  QString name = mPatch.name();
-  git::Repository repo = mPatch.repo();
-  git::Blob blob = repo.lookupBlob(repo.workdirId(name));
-
-  QByteArray fileContent = blob.content();
-
-  QByteArray buffer;
-  QList<QList<QByteArray>> image;
-  git::Patch::populatePreimage(image, fileContent);
-  for (int i = 0; i < mHunks.size(); ++i) {
-    QByteArray hunk_content;
-    hunk_content = mHunks[i]->apply();
-    mPatch.apply(image, i, hunk_content);
-  }
-  buffer = mPatch.generateResult(image);
-
-  // Add the buffer to the index.
-  index.add(mPatch.name(), buffer);
-  mSuppressUpdate = false;
-
-  // TODO: index.add should notify the model directly!
-  emit stageStateChanged(mModelIndex, git::Index::PartiallyStaged);
+  if (targetView) QTimer::singleShot(0, targetView, [view = targetView] {
+    if (auto owner = RepoView::parentView(view)) owner->refresh();
+  });
 }
 
 void FileWidget::discardHunk() {
@@ -788,16 +818,15 @@ void FileWidget::discardHunk() {
     }
   }
 
-  QSaveFile file(repo.workdir().filePath(name));
-  if (!file.open(QFile::WriteOnly))
+  AtomicSaveFile file(repo.workdir().filePath(name));
+  if (!file.open(QFile::WriteOnly) || file.write(buffer) != buffer.size() || !file.commit()) {
+    MainWindow::showOperationError(this, tr("Save File"),
+        tr("Cannot save %1: %2").arg(name, file.errorString()), repo.workdir().path());
     return;
-
-  file.write(buffer);
-  if (!file.commit())
-    return;
+  }
 
   // FIXME: Work dir changed?
-  RepoView::parentView(this)->refresh();
+  if (auto view = RepoView::parentView(this)) view->refresh();
 }
 
 bool FileWidget::canFetchMore() const {
