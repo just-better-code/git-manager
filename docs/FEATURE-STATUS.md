@@ -1,4 +1,4 @@
-# Відповідність SmartGit
+# Стан функціональності
 
 **0.9.20 / B114 доставлено.** Додатковий аудит виявив і усунув щоденні прогалини, яких не закривала сама наявність команд: partial conflict Save/reopen, async Apply/Pop із recovery без Index, неправильний Commit scope під loading та пошук known files поверх state filters. Додано generic rebase base/onto, native preserved merge Modify/Reword і ordinary child→merge Squash, selected historical-file delta та mixed ordinary/mainline replay. Усі atomic writers мають checked flush; forced quota tests зберігають попередні bytes/mode. Фінальні 28 suites, Workspace29 та X11 6+4 пройшли без failures/skips; actual Ubuntu 24.04 install/startup та host Ubuntu 26.04 verifier пройшли.
 
@@ -16,7 +16,7 @@ B113 — доставлено **0.9.19** після системного ауд�
 
 0.9.14 (B093–B094): у Main/History додано редагування Working у правій половині diff із Save/Cancel, захистом зовнішніх змін і чернетки під час refresh/навігації/закриття. Визначення перейменувань до staging та в історії дає один запис old→new, scoped diff обох шляхів і paired Stage/Unstage/Discard. Цільові RenameTracking, SideBySideDiff, Workspace, DiscardSelection та IndexEditorState пройшли; Main/History screenshots і встановлюваний пакет перевірені локально. Повний набір повторно не запускався.
 
-Мета — сценарії й компонування зі скриншотів на базі Gittyup. Команда в меню не доводить еквівалентність SmartGit: потрібна перевірка поведінки, а для UI — перегляд зображення.
+Мета — сценарії й компонування зі скриншотів на базі Gittyup. Готовність сценарію підтверджує перевірка його поведінки. Для інтерфейсу додатково перевіряють компонування на знімку екрана.
 
 Етап **0.9.0** схвалений користувачем 2026-10-24.
 

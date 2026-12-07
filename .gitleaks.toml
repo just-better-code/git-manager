@@ -1,0 +1,10 @@
+title = "Git Manager secret scanning"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fixed recovery identifier in a temporary-repository test, not a credential"
+condition = "AND"
+paths = ['''^test/OperationErrors\.cpp$''']
+regexes = ['''0123456789abcdef0123456789abcdef''']

@@ -1,116 +1,43 @@
 # Git Manager
 
-## Мета і стан
+## Scope and communication
 
-Розвинути наявний open-source Git-клієнт до функціональності та зручності, максимально близьких до референсів SmartGit. Пріоритет — робочі Git-сценарії, а також щільний багатопанельний інтерфейс.
+- Develop the existing Gittyup-based client: C++17, Qt 6, libgit2. Keep upstream attribution and licenses; do not reconsider the base without a request.
+- Communicate in Ukrainian; never use Russian. Write public documentation and this file in English. Keep en/uk language registration extensible; translation work is deferred.
+- This file contains current instructions only. Put requirements and progress in `docs/BACKLOG.md`, technical details in `docs/DEVELOPMENT.md`, and capability status in `docs/FEATURE-STATUS.md`. Do not add release history or test reports here.
+- Use `git-manager-dev` for project work. Keep the LLM disclosure near the top of README; do not add AI signatures to code or commits.
 
-Обрана основа — [Gittyup](https://github.com/Murmele/Gittyup), C++17 / Qt 6 / libgit2, ліцензія MIT. Вихідний код upstream розміщений безпосередньо в корені цього проєкту. Доробки призначені для особистого використання без розповсюдження; основна платформа — Linux. Не повертатися до вибору основи без нової вказівки користувача.
+## Workflow
 
-## Структура й локальні файли
+- Record new bug reports and start implementation immediately. Delegate independent areas with medium-effort workers; keep coordination and review at high effort. Freeze sources before one central build; never overlap builds.
+- Use patches and existing tools; do not use Python for routine edits. Commit complete, verified logical changes periodically. Update progress documentation last; do not delay a ready package for it.
+- Test Git mutations only in disposable repositories. Never use a user's working repository as a fixture or copy private paths, remotes, or file contents into source/tests.
+- Show operational failures through the shared error dialog, including preflight/background failures. Preserve specialized recovery and avoid duplicate dialogs. Normal Cancel and live input validation are not failures.
+- Run focused checks for changed behavior, Git writes, and data-loss risks. Do not repeat full suites for cosmetic changes or treat skipped tests as evidence of readiness.
+- Deliver an installable Ubuntu DEB with launcher and pinned Git Flow engine. Verify the packaged binary. A feature is accepted only after the user's own review.
 
-- `src/` — код застосунку; `src/ui/`, `src/dialogs/`, `src/editor/` — інтерфейс; `src/git/` — інтеграція з Git.
-- `dep/` — залежності, зокрема Git submodules; `test/` — тести Qt; `rsrc/` і `l10n/` — ресурси та переклади.
-- Ігнорувати все, що починається з `.` у корені, з явними винятками в `.gitignore` для потрібних файлів репозиторію. При додаванні нової прихованої конфігурації перевіряти, чи потрібен виняток.
-- Git Flow розвивається через `src/git/GitFlow.*` та `src/ui/GitFlowDialog.*`, engine — git-flow-next. Потрібні Full і Light, власні префікси й remote; Light має одну основну гілку й feature-гілки.
-- Recovery визначати за журналом engine, не за HEAD. Зберігати власні finish options до запуску й повторювати локальні no-push/no-pushtag/keepremote/no-fetch на Continue. Support у референсі довготривала й не має Finish; старт має підтримувати вибір тега/коміту. Деталі та тести — у `docs/DEVELOPMENT.md`.
-- Discover явно виключений користувачем. Решту нових референсів враховувати; перед UI-змінами оновлювати inventory `.reference/`.
-- Іконки можна брати зі стандартних безкоштовних пакетів; користувач віддає перевагу монохромним. Використовувати єдиний стиль і палітру поточної теми, зберігати ліцензію набору.
-- За останнім уточненням користувача B020 іконки підняті в пріоритеті, попереднє «наостанок» відкликане. Змінювати тільки Stage, Unstage, History Perspective, усі adaptive/advanced Git Flow, Rebase, Merge та Amend Commit; решту іконок не перегенеровувати.
-- Не показувати блок Remote з GitHub/Bitbucket/Beanstalk/GitLab/Gitea у панелі репозиторіїв — прибрано за прямою вказівкою користувача. Remote-гілки конкретного репозиторію залишаються в навігації гілок.
-- Не показувати верхню смугу вкладок репозиторіїв; перемикання лишається зліва. Повідомлення коміту — лише в окремому діалозі за Commit, без inline composer у головному вікні. Перевикористання функцій Gittyup вітається; фотографічна копія референсу не потрібна.
-- Фільтр імені/шляху не має займати окремий рядок: він у заголовку списку файлів. Блок метаданих історичного коміту прихований у Main, доступний праворуч у History, включно з loading і перемиканням перспектив без зміни selection.
-- Ліва колонка репозиторіїв І гілок потрібна в обох перспективах. Успадковане AutoHideRepoSiderbar не застосовувати: після об'єднання навігації воно ховало обидві панелі при double-click. Legacy zero-width outerSplitter без явного navigationVisible відновлюється; навмисне приховування зберігається окремо для кожної перспективи.
-- У конфігурації toolbar підтримувати гнучкий spacer між командами; він забирає вільну ширину й притискає наступні команди вправо. За новою вказівкою 2026-10-25 іконка застосунку — наданий користувачем PNG `rsrc/git-manager.png`, включно з launcher у `.deb`; command/toolbar Lucide icons не змінювати.
-- Поточні підтримувані мови — українська й англійська. Реєстр і каталоги мають дозволяти додавати інші мови без бінарного перемикача. Неперекладені рядки чесно лишати unfinished з англійським fallback.
-- Ціль не завершена, доки користувач явно не схвалить реалізацію після особистої перевірки. Доставляти збірку як встановлюваний Ubuntu `.deb` із ярликом і включеним Git Flow engine, а не лише командою запуску. Коли пакет придатний для перевірки, одразу надати файл і перелік готових сценаріїв. Зелені тести не замінюють схвалення користувача.
-- За вказівкою користувача 2026-12-07 тимчасово запускати в CI лише Ubuntu x64 builds; ARM, Fedora та macOS вимкнені, reusable workflows збережені. Автопублікація також призупинена. Початковий контракт повної матриці: DEB/RPM/AppImage x86-64/ARM64 та DMG Intel/Apple Silicon, pinned Git Flow однієї версії, реліз лише після native startup усіх восьми пакетів. Не повертати повну матрицю без нової вказівки. macOS — ad-hoc підпис; Fedora — локальний RPM. Деталі — у DEVELOPMENT та B121/B124.
-- Останній переданий Ubuntu-пакет — **0.9.25** (B124: приватні Pull stash refs поза графом, безпечна архівація завершеного recovery). DEB amd64 зібраний на Ubuntu 24.04 / Qt 6.4, фактичне встановлення та X11 startup перевірено в чистому контейнері; DEB upgrade simulation 0.9.24 → 0.9.25 — на хості Ubuntu 26.04. Останній AppImage — 0.9.23 (B122). Актуальні функціональні задачі — B115–B120 у `docs/BACKLOG.md`. Непроведені перевірки старих випусків не є окремими задачами. Попередні цільові 0.3 та 0.5 відкликані; доставляти пакет для особистої перевірки й перевіряти GitHub Actions.
-- Уточнення B095: подвійний клік по зміненому файлу відкриває окреме розгорнуте вікно diff з редагуванням Working. Inline edit у головній панелі не відповідає запиту користувача.
-- Уточнення B096: центр повнорозмірного diff має використовувати ту саму смугу з кольоровими зв'язками, що й головний diff, замість простого поділу редакторів.
-- Правило версій 2026-10-25: надалі не додавати пакетні суфікси `-1`, `-2` тощо. Наступні збірки розрізняти останньою цифрою версії застосунку (наприклад, 0.9.2 → 0.9.3), пакет має ту саму версію без окремої числової revision. Поточний уже переданий пакет 0.9.2-1 не перебудовувати й не перейменовувати заднім числом; при наступному випуску прибрати додавання revision у CMake/packaging.
-- Локалізація не входить у поточну ціль. Реєстр мов залишити розширюваним із en/uk; наповнення перекладів відкладене за вказівкою користувача. Не витрачати на нього ітерації функціонального розвитку.
-- Нова вказівка 2026-10-23 скасовує попереднє збереження Plugins: видалити plugin framework/UI, корисні whitespace/line-length checks зробити вбудованими. External Diff і External Merge також прибрати за прямою вказівкою; вбудований Conflict Solver зберегти. Support Us/Donate прибрати.
-- Після зауваження користувача пріоритет — щоденний Git Flow за новими референсами, Discard, зрозумілі кнопки/меню, файлові фільтри в header, стабільна конфігурація й власний About. Нових другорядних сценаріїв до завершення цих правок не починати. Поточні зауваження й статуси B036–B044 записані в `docs/BACKLOG.md`.
-- На повторюваних доведених прийомах створювати/оновлювати вузькі skills і цей файл за прямим дорученням користувача. Локальний skill: `~/.codex/skills/git-manager-dev/SKILL.md`; він описує Qt workspace, Flow-перевірки й особливості Linux-збирання.
+## Build and packaging
 
-## Збирання та перевірки
+- Development: `bash scripts/dev.sh configure`, then `bash scripts/dev.sh build --target gittyup`; run with `bash scripts/dev.sh run`. The executable is `git-manager`, but the CMake target is **gittyup**.
+- Build relevant `test_*` targets before CTest. See `docs/BUILDING.md` for dependencies and focused commands. Prepare Git Flow with `scripts/setup-git-flow.sh` outside offline builds.
+- `make deb:amd64`, `make rpm:arm64`, `make app:amd64`, and `make dmg:arm64` illustrate the format/architecture targets. Make is native-only and offline: no Docker, downloads, package installation, or cross-compilation. CI provisions dependencies separately.
+- Keep matching source/relink archives and third-party notices with distributed binaries. Use a new application patch version for each delivered build; do not add numeric Debian revisions or overwrite published assets.
+- CI currently builds only Ubuntu x64. Do not restore ARM/Fedora/macOS jobs or automatic release publication without a request.
+- Keep the repository private. History rewriting, force-pushes, old-release changes, and public visibility require approval after reviewing `docs/PUBLICATION.md`.
 
-- Залежності: CMake >= 3.19, компілятор C++17, Qt >= 6.4 з модулями Core5Compat, Concurrent, DBus, Network, Svg, Widgets, Test та LinguistTools; OpenSSL і libssh2 або їх bundled-версії.
-- Підготовка: `git submodule update --init --depth 1`; рекурсивне завантаження тестових залежностей OpenSSL не потрібне для системного OpenSSL.
-- Git Flow engine: `bash scripts/setup-git-flow.sh`; зафіксований git-flow-next 2.1.0 встановлюється в `build/tools/` з перевіркою checksum.
-- Конфігурація: `cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release -DUSE_SYSTEM_GIT=ON`.
-- Збирання: `cmake --build build/release --parallel 2`.
-- CMake target застосунку називається `gittyup`, output — `git-manager`. Не використовуйте `--target git-manager`: Make може залишити старий binary без relink. `package-ubuntu.sh` перед staging збирає target `gittyup`, який залежить від indexer/relauncher/`git-manager-commit-job`; тести для пакування не збираються. Версія пакета береться з генерованого `DebianVersion.txt`, prerelease має `~` для коректного порядку оновлень.
-- Запуск після успішного збирання: `build/release/git-manager`.
-- Збирання тестів: `cmake --build build/release --target check_build --parallel 2`, запуск: `ctest --test-dir build/release --output-on-failure`. Qt-тести використовують offscreen; глобальні налаштування змінюють лише окремо ввімкнені `GITTYUP_CI_TESTS`.
-- Скорочення цих команд — `bash scripts/dev.sh configure|build|test|run|package`. Без git-flow-next Flow integration-тести пропускаються; пропуски не є доказом готовності. Повний upstream-набір містить branches_panel/referencelist із публічною GitHub-фікстурою; обмежений мережевий sandbox не доводить їхню несправність.
-- Для локального sysroot без sudo, QObject lifetime панелей і screenshot QA дивитися `docs/DEVELOPMENT.md`. Не переносити локальні `.deb`, binary чи абсолютні include paths у код застосунку.
-- Пакет: `bash scripts/dev.sh package [version]`; перед передачею виконати `bash scripts/dev.sh verify-package build/packages/<package>.deb`. Верифікація не встановлює пакет, ізолює XDG/DBus та перевіряє engine, desktop launcher, runtime libraries і запуск.
-- Це команди з конфігурації upstream; не стверджувати, що локальне збирання чи тести пройшли, без фактичного результату.
+## Workspace and Git invariants
 
-## Референси
+- Preserve Main/History layouts and both repositories/branches on the left. No repository tab strip, inline commit composer, legacy single-tree workspace, hosting-provider sidebar, plugins, or external diff/merge UI.
+- Before UI changes, refresh `.reference/INVENTORY.txt` and inspect relevant images. Preserve originals. Check both perspectives; screenshots must wait for actual splitter relayout.
+- Keep file filters in headers, editable Working in a separate full-size diff, and metadata in History. Use one perspective toolbar toggle, configurable Search and flexible spacers. Preserve the supplied application icon and existing monochrome command-icon scope/style.
+- Side-by-side diff has equal fixed halves, real lines without synthetic padding, correspondence-based scrolling, LTR editors, mirrored outer scrollbars, and action controls near the target span. Load only the active renderer.
+- Keep display options separate from canonical staging snapshots. Preserve raw Working/Index bytes, modes, flags, filters, missing entries, and EOF metadata. Guard binary attributes in the backend.
+- Use context-bound QObject callbacks and safe teardown. Check close/reopen with focused editors and repository handles; never let workers retain UI objects.
+- Respect native Git ownership for interactive rebase, bisect, subtree and recovery. Preserve dirty/untracked/ignored data, operation journals, exact identities, Continue/Abort, and no-push guarantees. Follow detailed transaction and recovery contracts in `docs/DEVELOPMENT.md`.
+- Repository groups are settings-only bookmarks. Resolve selected repositories by normalized path and stashes by fresh OID, not stale rows/indexes. Private recovery refs must stay out of ordinary history while remaining recoverable.
+- Explicitly set upstream when publishing a new CLI branch. Never infer tracking from a same-named remote branch.
 
-- `.reference/Screenshot_20261022_104513.png`: основний робочий екран SmartGit — репозиторії та гілки ліворуч, змінені файли зверху, side-by-side diff посередині, журнал комітів унизу.
-- `.reference/Screenshot_20261022_104710.png`: екран історії — граф комітів у центрі, повідомлення коміту й файли праворуч, diff унизу.
-- Перед змінами інтерфейсу переглядати відповідні зображення. Зберігати оригінали референсів.
-- Скриншоти показують компонування та доступні команди, але не доводять їхню точну поведінку. Неперевірені деталі позначати як припущення.
+## Browser work
 
-## Орієнтири функціональності
-
-- Кілька локальних репозиторіїв із групуванням; локальні та віддалені гілки, поточна гілка, stash.
-- Список файлів із Git-статусами, шляхами та фільтром; stage/unstage і створення коміту з amend.
-- Порівняння index та working tree; unified і side-by-side diff, контекст і навігація між змінами.
-- Історія з графом гілок, мітками refs, автором, датою та переглядом файлів вибраного коміту.
-- Fetch/pull/push, робота з гілками, merge/rebase, stash/apply; blame як подальший напрям.
-- Панелі зі змінюваними розмірами, компактні таблиці, клавіатурна навігація та зрозуміле відображення вибору.
-
-Це орієнтири для розвитку, а не твердження про вже реалізовані можливості. Повний перелік прогалин і перевірок вести в `docs/SMARTGIT-PARITY.md`; не звужувати мету до найлегших пунктів.
-
-## Вибір основи та розробка
-
-- Перед вибором перевірити актуальний стан кандидатів у їхніх офіційних репозиторіях: ліцензію, підтримку Linux, активність, стек, збирання та розширюваність.
-- Порівнювати кандидатів із референсами за конкретними сценаріями; розрізняти готове, часткове та відсутнє. Рекомендацію обґрунтовувати обсягом доробок і супроводу.
-- Після вибору дотримуватися архітектури, правил і команд перевірки upstream-проєкту; оновити цей файл фактичними командами запуску та тестування.
-- Реалізовувати завершені сценарії з реальним Git, а не лише візуальні заглушки. Відображати помилки операцій і оновлювати стан після змін.
-- Усі фактичні операційні помилки показувати діалогом, включно з preflight та фоновими операціями; одного запису Output або inline label недостатньо. Використовувати спільний error sink; спеціалізовані recovery dialogs позначають оброблену помилку, щоб не створювати дубль. Штатний Cancel не є помилкою; validation під час введення не створює popup.
-- Публікуючи нову гілку через CLI, явно налаштовувати upstream (`git push --set-upstream origin <branch>`), якщо його немає. Наявність однойменної remote branch сама не створює tracking config. Не використовувати робочі репозиторії як fixtures; явне виправлення користувацького tracking config — окремий ремонт, без зміни комітів/Index/Working.
-- Перевіряти операції, що змінюють Git-стан, на тимчасових тестових репозиторіях. Не використовувати робочі репозиторії користувача як тестові дані.
-- Не переносити в код або фікстури приватні шляхи, remote URL чи вміст файлів зі скриншотів.
-- Для змін інтерфейсу перевіряти обидва компонування з референсів. Для Git-логіки перевіряти відповідні переходи стану.
-- Власні QWidget можуть отримати child focus/updateRequest під час базового QWidget destructor, коли derived members вже знищено: у destructor від’єднувати callbacks до цих members. Перевіряти закриття видимого diff з фокусом у тексті. RepositoryNotifier може пережити закриту вкладку: connect із lambda, що захоплює UI, має містити QObject context. Перевіряти закриття й повторне відкриття того самого repository handle, а також наступний staging/refresh; деталі в `docs/DEVELOPMENT.md`.
-- `git_patch_from_buffers` позичає пам'ять: утримувати обидва QByteArray в git::Patch. Display context/Ignore WS не мають змінювати patch для staging. При типовому side-by-side перевіряти untracked text, binary/image та доступність conflict solver; деталі в `docs/DEVELOPMENT.md` і skill git-manager-dev.
-- Під час вибору файла завантажувати лише активний renderer: приховані Blame/Unified спричиняли фрізи. Selection для diff канонізувати до column 0; робоче порівняння обмежувати literal pathspec вибраного файла. Користувач дозволив read-only профілювання навігації на цьому репозиторії; переходи Git-стану й далі перевіряти на тимчасових фікстурах. Команда та перевірки незмінності — в `docs/DEVELOPMENT.md`.
-- У side-by-side не додавати порожні рядки для вертикального вирівнювання: користувач явно прибрав такий padding. Кожна сторона має власні visible/boundary mappings; прокрутку пов'язувати через source correspondence, а не однакове scrollbar value. Реальні порожні рядки файлів зберігати. У toolbar — одна кнопка переходу в протилежну перспективу; Search має бути звичайною конфігурованою командою.
-- Центр side-by-side не перетягується: рівні половини, звичайний cursor на смузі та pointer над кнопками. Stage/Unstage/Discard розташовуються біля target side/span; стрілка показує напрям перенесення, × — видалення рядків без source. Tooltip має називати конкретну Git-дію.
-- Зовнішні scrollbars diff — тонкі, номери між ними й кодом, дзеркально. Не переносити scrollbar через RTL усього QPlainTextEdit: це змінює горизонтальний offset тексту. Видимий зовнішній QScrollBar синхронізований із native range/value/pageStep; native вертикальний scrollbar прихований, код лишається LTR.
-- Main має 4 секції root splitter, History — 3; Output не повинен використовувати двоелементний setSizes. Maximize керується MainWindow через реальні ancestors, відновлюється перед зміною вкладки/перспективи й не записує тимчасову геометрію. Перевіряти focus 7 команд у двох перспективах (Commit — діалог), maximize 6 вбудованих панелей, доступну площу, reset і reopen; подробиці в `docs/DEVELOPMENT.md`.
-- Спілкуватися з користувачем українською, якщо він не попросить інакше.
-- Для звичайних правок використовувати патчі та наявні інструменти; Python не запускати без потреби за прямою вказівкою користувача.
-- Згадка про генерацію Codex належить README. Не додавати AI-generated коментарів у код чи позначок/підписів AI у повідомлення комітів.
-- Користувач просить не затягувати роботу тестами: запускати цільові перевірки значущих Git-записів, втрати даних та зміненої поведінки; не повторювати повні набори заради косметичних правок.
-- Уточнення користувача 2026-10-25: нові репорти записувати в `docs/BACKLOG.md` **і одразу запускати виконавця**, а не обмежуватися записом. Працювати оркестратором: головний агент high, субагенти medium; головний перевіряє їхні результати й централізовано запускає збірку/тести після freeze. Розділяти області змін; не запускати кілька build одночасно.
-- Документація — у найостаннішу чергу, після виправлення, цільових перевірок і доставки пакета. Не затримувати видачу готової збірки заради документації.
-- Комітити час від часу завершені перевірені етапи окремими логічними комітами; не накопичувати всі доробки до фіналу. Під час паралельної роботи не комітити неповний набір залежностей, який не збирається самостійно.
-- Постійна панель гілок — одне дерево Local Branches / окремі remotes / Tags зі збереженими Lucide icons; вкладки залишаються лише у popup-виборі refs. Один фільтр шукає наскрізно в усіх трьох типах і вкладених шляхах.
-- Legacy Show Tree View, single-tree renderer TreeWidget/ColumnView та ViewMode перемикач видалені за вказівкою користувача. Не повертати їх. DoubleTreeWidget залишається основним файловим workspace; його список/дерево файлів, TreeModel фільтра історії та дерево гілок — окремі чинні компоненти.
-- Групи репозиторіїв — settings-only bookmarks. У filtered sidebar дії прив'язувати до normalized path, не proxy row; після queued rebuild від currentChanged повторно обирати активний repo вже в новій моделі. Згортання під час фільтра не перезаписує збережену геометрію. Selective stash має ізолювати і working tree, і index-parent tree від чужого staging; native apply --index поверх unrelated dirty partial staging може відмовити. Деталі й цільові fixtures — у DEVELOPMENT та git-manager-dev skill.
-- Постійне дерево також показує всі stash newest-first; мутації захоплюють OID і повторно визначають індекс, Drop — після підтвердження. Expander у persistent заголовку прихований і вимкнений; клік заголовка не згортає дерево.
-- Меню Local використовує реальні selected-file дії штатного FileContextMenu. Верхній Tools прибраний; Options знаходиться в Edit. Compact Mode в ПКМ toolbar використовує той самий `toolbar/textBelowIcons`, що й Configure Toolbar.
-- Для ПКМ toolbar враховувати обидва способи прив'язки dropdown: `QToolButton::menu()` і `defaultAction()->menu()`. Не дублювати Flow menu через обидва API: це може зламати зв'язок primary action з видимим підписом. Перевіряти справжній ПКМ та primary click разом.
-- Необов’язковий launcher shortcut має стандартне ім’я `gm` і один рядок у General з Apply. Власні name/path зберігати; введення тексту не повинно встановлювати shortcut чи змінювати preferences.
-- Частковий Stage/Unstage має застосовувати canonical snapshot, незалежний від display context/Ignore WS; перевіряти raw Working і clean filters для Stage, але не переписувати Working для Unstage. EOF metadata не ділить логічний блок. Binary attributes мають захищати backend, а не лише UI.
-- Undo Last Commit має семантику mixed reset зі збереженням Working/untracked bytes; staged-only edits зберігати окремим standalone index backup. При prepared update-ref поточної гілки не створювати власний HEAD.lock — Git бере його сам; повторно перевірити symbolic HEAD після prepare. Подробиці транзакції та recovery — у `docs/DEVELOPMENT.md`.
-- Native Step не переписує reviewed Reword/Squash/Fixup на Edit: зупиняє завершену групу через session-bound break checkpoint. Після dirty refusal повторно використовувати валідний pending break. Amend у break не виправляє native post-rewrite mappings: retarget лише matching baseline targets зі збереженими raw parents; replacement intent записати перед journal update для reopen/retry. Докладніше й цільові fixtures — у `docs/DEVELOPMENT.md`.
-- Після native CLI resolution cached libgit2 index може ще містити конфлікти: перед завершенням owned subtree Commit використовувати checked Index::reload(), перевіряти actual committed blobs, не лише Working. Abort guard має diff --no-renames, щоб staged outside→inside rename не приховав source deletion. Try Commit metadata прив'язувати до екземпляра BISECT_START, а не лише однакових bounds/log. Деталі R11 — у `docs/DEVELOPMENT.md`.
-- Screenshot після hide/perspective switch робити після root splitter relayout: hidden child size має бути 0, visible children покривають площу з handle gaps. Рівність геометрії лише nested Files/Details може пройти на старих розмірах і дати misleading blank screenshot.
-- Native interactive rebase визначати за worktree `rebase-merge/interactive`; UI Commit/Continue/Abort маршрутизувати через InteractiveRebaseDialog, не libgit2 sequencer. Автоматичний Push під час rebase заборонений. Raw parent commit відрізняє shallow boundary від справжнього root. Перед replay/reset перевіряти untracked/ignored collisions із проміжними/цільовими деревами, не забороняти сторонній ignored build/. При відсутньому private manifest зберігати native Abort. Subtree й interactive start не запускаються поверх BISECT_START; bisect використовує --no-checkout та guarded матеріалізацію кандидатів. Деталі й fixtures — у DEVELOPMENT.
-- Наявність запису Index — окремий від тексту стан. У Index Editor він бере участь у native Scintilla Undo/Redo через container undo tokens; порожній файл не дорівнює видаленому entry. Не визначати presence лише за text-change/savepoint.
-- Named libgit2 remote може виконувати passive/opportunistic configured refspec updates навіть із явними refspecs. History commands використовують transient anonymous remote без configured mappings, із тим самим resolved URL/auth callbacks; звичайний Fetch лишається штатним. Очікувані raw URL/fetch mappings перед їх доповненням звіряються під config lock; перевіряти `insteadOf` і custom mappings у локальні гілки.
-- Не відсікати пошук коміту за датою: ancestry й топологічний порядок можуть не відповідати timestamps (успадкований Gittyup bug, R9). Для root markers читати raw commit header: libgit2 parentcount теж застосовує shallow grafts. Discovery cache враховує shallow bytes, Watcher стежить за shallow; metadata-only reset не має повторно вибирати HEAD у графі. Native pretty show/log NUL — `%x00`, for-each-ref — `%00`; fresh alternate read-tree index потребує refresh перед diff-files. Split Abort готує лише власні literal paths перед штатним native Abort, не використовує generic force reset/removal. Перевірені деталі — у DEVELOPMENT та skill references/native-workflows.md.
-- Звичайний Stage/Unstage/Remove і partial Unified пишуть через свіжий приватний index під реальним `index.lock`; кешований libgit2 index не можна записувати поверх зовнішнього staging. Split index розгортати лише приватно. Помилка запису не має спричиняти success signals; перевіряти exact bytes сторонніх entries, flags і conflict extensions.
-- Commit/Amend виконуються асинхронним `git-manager-commit-job`: UI не блокується на hooks, повторний Submit/close захищені, completion керує refresh/Push. Тести мають чекати `!isCommitJobRunning()`. Hook index/message recovery зберігаються в worktree Git dir та відкриваються через чинний Recover Saved Staging.
-- Native batch Cherry-pick/Revert має app-owned recovery навіть за libgit2 state NONE. Нові мутації маршрутизувати через owner guard; Stage/Conflict Solver лишаються доступними. Для no-commit Continue перевіряти durable prepared suffix перед `--quit`; Skip захищає поточний крок від стороннього staging. Деталі та межі — у DEVELOPMENT.
-- Native `git diff --name-only` може оновлювати index stat cache попри `GIT_OPTIONAL_LOCKS=0`. Для read-only guard застосовувати `-c diff.autoRefreshIndex=false` та content-sensitive NUL `--numstat --no-ext-diff --no-textconv --no-renames`: stat-only записи не дорівнюють змінам вмісту. Шлях починається після перших двох tab, його власні tab/newline зберігаються.
-- Усі атомарні записи використовують `util/AtomicSaveFile.h`, а не прямий QSaveFile. Він перевіряє buffered flush перед commit і скасовує запис після помилки, щоб Qt 6.4 не підмінив попередній файл неповним temp. Перевіряти open/write/stream status/commit; не ставити savepoint і не emit saved при відмові. `AtomicSaveFile` та `ConflictSolver` перевірені через RLIMIT_FSIZE 0/7 навіть під UID 0, без chmod-only ілюзії.
-- Не обходити QObject children рекурсивно у частих UI state queries: focusChanged може прийти під час QDialogButtonBox destructor, коли список children змінюється. Operation busy queries тримають QPointer<QWidget>, перевіряють qobject_cast та closing property; це усуває B114 crash у Merge/Flow/Subtree.
-- HistoricalChanges має worktree-local `git-manager-historical-changes.json` і власний recovery навіть за native state NONE. Переноситься reviewed parent→commit delta вибраних literal leaf paths, не source snapshot; unrelated staging/Working зберігаються. Complete не створює commit, Abort повторно перевіряє CURRENT owned state і повертає тільки власні файли. Нові destructive backends мають враховувати ApplicationOperation.h.
+- Use Chrome DevTools MCP and its official skill with the visible personal Flatpak Chromium profile. If closed, launch `flatpak run org.chromium.Chromium` normally.
+- Let the operator approve debugging connections and enter credentials. Do not inspect passwords or capture authentication entry. Diagnose connection failures; do not silently switch tools or profiles.

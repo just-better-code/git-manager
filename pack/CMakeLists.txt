@@ -1,6 +1,8 @@
 set(CONF_DIR ${CMAKE_SOURCE_DIR}/conf)
 set(RSRC_DIR ${CMAKE_SOURCE_DIR}/rsrc)
 
+include(ThirdPartyNotices.cmake)
+
 set(MAC $<PLATFORM_ID:Darwin>)
 
 # Windows packaging is x64-only. (CMake's WIN32 is true for any Windows ABI,

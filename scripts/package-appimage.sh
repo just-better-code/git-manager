@@ -10,9 +10,26 @@ source "$pack/host-libraries.sh"
     echo 'AppImage packaging requires an Ubuntu 24.04 x86_64 or aarch64 build environment.' >&2
     exit 1
 }
-for command in curl patchelf qmake6 ldd readelf desktop-file-validate dpkg-query file; do
+arch=$(uname -m)
+tools_dir=${APPIMAGE_TOOLS_DIR:-$project/build/tools}
+case "$arch" in
+    x86_64)
+        appimagetool_digest=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+        runtime_digest=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+        ;;
+    aarch64)
+        appimagetool_digest=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+        runtime_digest=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+        ;;
+esac
+if [[ ${GIT_MANAGER_OFFLINE_BUILD:-0} == 1 || ${1:-} == --check-tools ]]; then
+    printf '%s  %s\n' "$appimagetool_digest" "$tools_dir/appimagetool-$arch.AppImage" \
+        "$runtime_digest" "$tools_dir/runtime-$arch" | sha256sum --check --strict
+fi
+for command in patchelf qmake6 ldd readelf desktop-file-validate dpkg-query file; do
     command -v "$command" >/dev/null
 done
+if [[ ${1:-} == --check-tools ]]; then exit 0; fi
 version="$(cat "$build/Version.txt")"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ ]]
 for binary in git-manager gittyup-indexer gittyup-relauncher git-manager-commit-job; do
@@ -148,21 +165,15 @@ download() {
     curl --fail --location --silent --show-error --retry 3 --max-time 180 "$url" -o "$file"
     printf '%s  %s\n' "$digest" "$file" | sha256sum --check --strict
 }
-arch="$(uname -m)"
-case "$arch" in
-    x86_64)
-        appimagetool_digest=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
-        runtime_digest=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
-        ;;
-    aarch64)
-        appimagetool_digest=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
-        runtime_digest=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
-        ;;
-esac
-download "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$arch.AppImage" \
-    "$appimagetool_digest" "$work/appimagetool"
-download "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$arch" \
-    "$runtime_digest" "$work/runtime"
+if [[ ${GIT_MANAGER_OFFLINE_BUILD:-0} == 1 ]]; then
+    cp "$tools_dir/appimagetool-$arch.AppImage" "$work/appimagetool"
+    cp "$tools_dir/runtime-$arch" "$work/runtime"
+else
+    download "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$arch.AppImage" \
+        "$appimagetool_digest" "$work/appimagetool"
+    download "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$arch" \
+        "$runtime_digest" "$work/runtime"
+fi
 chmod 755 "$work/appimagetool"
 # An embedded runtime license is accessible with --appimage-license.
 ARCH="$arch" VERSION="$version" APPIMAGE_EXTRACT_AND_RUN=1 "$work/appimagetool" \

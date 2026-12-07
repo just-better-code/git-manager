@@ -24,6 +24,7 @@ if [[ ! -x "$qt_deploy" ]]; then
   exit 1
 fi
 if [[ ! -x "$project_dir/build/tools/git-flow" || ! -f "$project_dir/build/tools/git-flow-LICENSE" ]]; then
+  [[ ${GIT_MANAGER_OFFLINE_BUILD:-0} != 1 ]] || { echo 'Missing prepared git-flow-next engine or license.' >&2; exit 1; }
   bash scripts/setup-git-flow.sh
 fi
 engine="$project_dir/build/tools/git-flow"
@@ -32,7 +33,11 @@ lipo "$engine" -verify_arch "$arch"
 
 # Use the native architecture and SDK. The deployment target of the final
 # bundle also depends on the installed Qt binaries (not just our compiler flags).
-cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+set --
+if [[ ${GIT_MANAGER_OFFLINE_BUILD:-0} == 1 ]]; then
+  set -- -DFETCHCONTENT_FULLY_DISCONNECTED=ON "-DFETCHCONTENT_SOURCE_DIR_SCINTILLA=${SCINTILLA_SOURCE_DIR:?}"
+fi
+cmake -S . -B "$build_dir" -G Ninja "$@" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_ARCHITECTURES="$arch" \
   -DCMAKE_PREFIX_PATH="$qt;$openssl;$libssh2" \
   -DOPENSSL_ROOT_DIR="$openssl" \

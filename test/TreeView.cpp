@@ -43,7 +43,7 @@ class TestTreeView : public QObject {
 private slots:
   void init() {
     // These scenarios exercise the two separate staging trees, not the default
-    // combined file list used by the SmartGit-style workspace.
+    // combined file list used by the main workspace.
     Settings::instance()->setValue(Setting::Id::ShowChangedFilesInSingleView, false);
     Settings::instance()->setValue(Setting::Id::ShowChangedFilesAsList, false);
     QSettings().setValue("workspace/diffMode", 1);

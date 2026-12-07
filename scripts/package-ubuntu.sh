@@ -39,7 +39,7 @@ Maintainer: Git Manager project <noreply@localhost>
 
 Package: git-manager
 Architecture: any
-Description: Personal Git client based on Gittyup
+Description: Graphical Git client based on Gittyup
 CONTROL
 dependencies="$(cd "$stage" && dpkg-shlibdeps -O \
   -e"$package_root/usr/bin/git-manager" \
@@ -61,7 +61,7 @@ Maintainer: Git Manager project <noreply@localhost>
 Depends: $dependencies
 Installed-Size: $installed_size
 Homepage: https://github.com/just-better-code/git-manager
-Description: Personal Linux Git client with SmartGit-style workspace and Git Flow
+Description: Graphical Git client with a multi-panel workspace and Git Flow
  Based on Gittyup and GitAhead. Includes Main and History perspectives,
  side-by-side and unified diffs, staging, repository navigation, and
  full or simplified Git Flow using the bundled git-flow-next engine.
