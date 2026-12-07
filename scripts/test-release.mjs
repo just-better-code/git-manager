@@ -163,6 +163,22 @@ test('actual Debian metadata and eight-package transport contract reject missing
     await packSource();
     await assert.rejects(releaseFiles(artifact, dir), /revision manifest differs/);
     await writeFile(join(kit, 'SOURCE-REVISION.txt'), revision);
+    await packSource();
+    await assert.rejects(releaseFiles(artifact, dir), /Missing source archive member: SOURCE-INPUTS/);
+    const inputs = 'Scintilla 5.6.6\nhttps://downloads.sourceforge.net/project/scintilla/scintilla/5.6.6/scintilla566.tgz\n' +
+      'SHA-256 b6b08598c68fac90990d010c1142494d707530602b5320753274d045c2b02189\n';
+    await writeFile(join(kit, 'SOURCE-INPUTS.txt'), inputs.replace('b6b08598', '00000000'));
+    await packSource();
+    await assert.rejects(releaseFiles(artifact, dir), /inputs manifest differs/);
+    await writeFile(join(kit, 'SOURCE-INPUTS.txt'), inputs);
+    const scintilla = join(kit, 'dep/scintilla/scintilla');
+    await mkdir(join(scintilla, 'include'), {recursive: true});
+    await packSource();
+    await assert.rejects(releaseFiles(artifact, dir), /Missing Scintilla source archive member: include\/Scintilla/);
+    await writeFile(join(scintilla, 'include/Scintilla.h'), 'int scintilla();\n');
+    await packSource();
+    await assert.rejects(releaseFiles(artifact, dir), /Missing Scintilla source archive member: License/);
+    await writeFile(join(scintilla, 'License.txt'), 'Fixture license\n');
     await mkdir(join(kit, '.git'));
     await packSource();
     await assert.rejects(releaseFiles(artifact, dir), /Unexpected path/);

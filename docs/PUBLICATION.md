@@ -26,6 +26,10 @@ is absent, and does not cover hosting caches or binary attachments.
   submodule revisions are available from their public upstream repositories.
 - Native packaging targets produce matching source/relink materials. The
   release contract also requires the source archive and its checksum.
+- A native Ubuntu 24.04 `make deb:amd64` build passed with networking disabled.
+  The package contains 29 dependency/license notice files; dictionary notices
+  were compared with their restored sources. Other native platforms have only
+  had dispatch/preflight and source-export checks in this preparation.
 - Optional author-avatar requests use HTTPS. The privacy documentation explains
   Git remote, avatar, and optional commit-generation network activity.
 

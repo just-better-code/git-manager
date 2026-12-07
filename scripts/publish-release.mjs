@@ -9,7 +9,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function verifySourceArchive(path, source, cmake) {
   const directory = 'git-manager/';
-  // Only list members or read two specific files to stdout. Never materialize
+  // Only list members or read specific files to stdout. Never materialize
   // archive-controlled paths or follow archive links in the workspace.
   const tar = (args, maxBuffer) => execFileSync('tar', args, {
     encoding: 'utf8', maxBuffer, stdio: ['ignore', 'pipe', 'pipe'],
@@ -42,6 +42,13 @@ function verifySourceArchive(path, source, cmake) {
       throw Error(`Missing submodule source in the source archive: ${module}.`);
   }
   if (readMember('SOURCE-REVISION.txt') !== manifest) throw Error('Source revision manifest differs from the checked-out commit.');
+  const sourceInputs = 'Scintilla 5.6.6\n' +
+    'https://downloads.sourceforge.net/project/scintilla/scintilla/5.6.6/scintilla566.tgz\n' +
+    'SHA-256 b6b08598c68fac90990d010c1142494d707530602b5320753274d045c2b02189\n';
+  if (readMember('SOURCE-INPUTS.txt') !== sourceInputs) throw Error('Source inputs manifest differs from the pinned Scintilla release.');
+  for (const name of ['include/Scintilla.h', 'License.txt']) {
+    if (!entries.has(directory + 'dep/scintilla/scintilla/' + name)) throw Error(`Missing Scintilla source archive member: ${name}.`);
+  }
 }
 
 export async function releaseFiles(directory, source = '.') {
