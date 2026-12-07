@@ -53,6 +53,10 @@ bool Reference::isHead() const {
 
 bool Reference::isStash() const { return (qualifiedName() == "refs/stash"); }
 
+bool Reference::isGitManagerPrivate() const {
+  return qualifiedName().startsWith("refs/git-manager/");
+}
+
 QString Reference::name(bool decorateDetachedHead) const {
   if (isBranch()) {
     const char *name = nullptr;

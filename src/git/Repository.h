@@ -120,6 +120,7 @@ public:
                           const QStringList &paths = QStringList(), bool detectRenames = true) const;
 
   // refs
+  // References visible in history. Private recovery refs remain accessible by name.
   QList<Reference> refs() const;
   Reference lookupRef(const QString &name) const;
 

@@ -1,5 +1,18 @@
 # Вхідні репорти
 
+## B124 — Службові refs Pull у звичайному графі
+
+- **Реалізовано в 0.9.25, передано для особистої перевірки.** Після очищення користувацького stash граф All Branches показував приватний `refs/git-manager/pull-stash/...` та його index/untracked parents. `Repository::refs()` і `Commit::refs()` тепер виключають приватний namespace зі звичайної історії та badges. Не приховувати ancestry через revwalk hide: спільні реальні коміти залишаються доступними через гілки й теги. `lookupRef()` та ReflogRecovery зберігають доступ до резервних refs.
+- Запис фази conflicts архівується лише для чистої оригінальної гілки з тим самим upstream і HEAD == upstream, якщо точний stash OID відсутній у stash list та немає активної операції. JSON перейменовується без перезапису, anchor лишається; dirty/unmerged, зміна branch/upstream, локальний ahead, saved-фаза й наявний stash не архівуються. Старий stash не застосовується. Помилка архівування показується діалогом.
+- CommitPublication пройшов, граф і badges перевірено в Main/History зі screenshots. OperationErrors **60 pass**, включно з дев’ятьма новими recovery conditions, без skips; початкову помилку підготовки unmerged fixture виправлено перед фінальним прогоном. Ubuntu 24.04 / Qt 6.4 DEB: actual APT install та X11 startup, host verifier із upgrade simulation **0.9.24 → 0.9.25** пройшли. Пакет `build/packages/git-manager_0.9.25_amd64.deb`, SHA-256 `16f0b3da81d89cc1aef900c695ebc8d6f0cd60e624dc3dbfa89cde5f52d0519c`; докази — `build/verification/b124/`.
+- Додатковий прямий запит: тимчасово залишити лише Ubuntu x64 builds у CI. Зміна вже на main (`da7a6479`), інші reusable workflows збережено, автопублікація повного релізу вимкнена. Actionlint та 10 release-contract tests пройшли. Run [47838453712](https://github.com/just-better-code/git-manager/actions/runs/47838453712) містить лише Ubuntu x64 package job і release-contract, але GitHub не стартував runners через account payments/spending limit; це не збірочна відмова коду.
+
+## B123 — Pull без зайвого блокування merge-історією
+
+- **Реалізовано в 0.9.24, передано для особистої перевірки.** Pull показував Divergent upstream history через merge-коміти в діапазоні, хоча фактичних конфліктів не виявлено. За останнім уточненням користувача діалог має одну основну кнопку **Synchronize Anyway**: продовжити налаштований Pull або зіставлену rewrite-синхронізацію без наступних підтверджень. Самі merge-коміти не подаються як конфлікти.
+- Незакомічені зміни автоматично зберігаються в stash до Pull і відновлюються зі staged/working станом після успіху. Pull використовує стандартне повідомлення merge-коміту; самостійний Merge зберігає налаштований редактор. Stale guards, recovery refs, conflict/recovery dialogs та зупинка Push у stash/rewrite сценаріях залишені.
+- Ubuntu 24.04 / Qt 6.4: PullRebase **17 pass**, OperationErrors **51 pass**, без відмов і пропусків. Перевірено справжній клік кнопки, merge parents/content, rewrite recovery, staged/working/untracked bytes, conflict Continue/Abort і reopen. DEB `build/packages/git-manager_0.9.24_amd64.deb`: host verifier із upgrade simulation **0.9.23 → 0.9.24**, фактичне APT install та X11 startup у чистій Ubuntu 24.04 пройшли. SHA-256 `e56ac9f96108162e58a2042085051cea08f602447d34d8c9186411dac78588f7`; докази — `build/verification/b123/`.
+
 ## B122 — Повноцінний Conflict Solver
 
 - **Реалізовано в 0.9.23, передано для особистої перевірки.** Новий референс користувача `.reference/cr.png` передбачає повний контекст файлів Left / Working Result / Right замість показу лише активного блока в альтернативних панелях. Використано наявний Git Manager стиль, TextEditor, DiffConnections та безпечний ConflictSolverState без копіювання оформлення стороннього інтерфейсу.

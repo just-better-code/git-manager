@@ -1,13 +1,15 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
+#include "conf/Settings.h"
 #include "git/PullRebase.h"
 #include "git/Config.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
 #include <QMessageBox>
-#include <QPushButton>
 #include <QFile>
 #include <QProcess>
+#include <QPushButton>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 
 namespace {
@@ -55,6 +57,17 @@ struct Fixture {
     runGit(local, {"fetch", "origin"}); target = runGit(server, {"rev-parse", "HEAD"});
   }
 };
+
+void clickSynchronizeAnyway(RepoView *view) {
+  QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("PullRewrittenHistory"), 15000);
+  auto dialog = view->findChild<QMessageBox *>("PullRewrittenHistory");
+  auto proceed = dialog->findChild<QPushButton *>("PullSynchronizeAnyway");
+  QVERIFY(proceed);
+  QCOMPARE(dialog->buttons().size(), 2);
+  QVERIFY(dialog->button(QMessageBox::Cancel));
+  QCOMPARE(dialog->defaultButton(), proceed);
+  QTest::mouseClick(proceed, Qt::LeftButton);
+}
 }
 class TestPullRebase : public QObject {
   Q_OBJECT
@@ -71,7 +84,7 @@ private slots:
     QCOMPARE(runGit(f.bare, {"rev-parse", "refs/heads/main"}), f.target);
     QCOMPARE(runGit(f.local, {"status", "--porcelain"}), QByteArray());
   }
-  void explicitUiSynchronizationStopsAutomaticCompletionChain() {
+  void synchronizeAnywayReplaysRewrittenHistoryWithoutPush() {
     Fixture f;
     auto repo = git::Repository::open(f.local);
     repo.appConfig().setValue("autofetch.enable", false);
@@ -81,14 +94,13 @@ private slots:
     auto view = window.currentView(); Test::refresh(view, false);
     bool continuedToPush = false;
     view->pull(RepoView::Default, {}, false, false, [&] { continuedToPush = true; });
-    QTRY_VERIFY(view->findChild<QMessageBox *>("PullRewrittenHistory"));
-    auto dialog = view->findChild<QMessageBox *>("PullRewrittenHistory");
-    auto button = dialog->findChild<QPushButton *>("PullSynchronizeWithoutMerge"); QVERIFY(button);
-    QVERIFY(dialog->findChild<QPushButton *>("PullUseConfiguredIntegration"));
-    button->click();
-    QTRY_COMPARE(runGit(f.local, {"rev-parse", "HEAD"}), f.target);
+    clickSynchronizeAnyway(view);
+    QTRY_COMPARE_WITH_TIMEOUT(runGit(f.local, {"rev-parse", "HEAD"}), f.target, 15000);
+    QTRY_VERIFY(!QApplication::activeModalWidget());
     QTRY_VERIFY(!view->findChild<QObject *>("PullNativeRebaseWorker"));
+    QTRY_VERIFY(!view->isLoading());
     QVERIFY(!continuedToPush);
+    QCOMPARE(runGit(f.local, {"for-each-ref", "--format=%(objectname)", "refs/git-manager/pull-recovery/"}), f.old);
     QCOMPARE(runGit(f.bare, {"rev-parse", "refs/heads/main"}), f.target);
   }
   void uniqueCommitsAreReplayedWithExactContent() {
@@ -164,20 +176,44 @@ private slots:
     const auto plan = git::PullRebase::inspect(f.local); QVERIFY(plan.diverged); QVERIFY(!plan.offered()); QVERIFY(plan.fallback.isEmpty());
     QCOMPARE(runGit(f.local, {"rev-parse", "HEAD"}), f.old);
   }
-  void shallowHistoryRequiresExplicitFallback() {
+  void shallowHistoryDoesNotOfferRewrite() {
     Fixture f;
     write(f.local, ".git/shallow", f.base + '\n');
     const auto plan = git::PullRebase::inspect(f.local); QVERIFY(plan.diverged); QVERIFY(!plan.offered()); QVERIFY(plan.fallback.contains("Shallow"));
     QCOMPARE(runGit(f.local, {"rev-parse", "HEAD"}), f.old);
   }
-  void mergeHistoryRequiresExplicitFallback() {
+  void synchronizeAnywayMergesDivergentMergeHistory() {
     Fixture f;
     runGit(f.local, {"checkout", "-b", "side", QString::fromLatin1(f.base)});
     write(f.local, "side.txt", "side bytes\n"); runGit(f.local, {"add", "."}); runGit(f.local, {"commit", "-m", "Side"});
     runGit(f.local, {"checkout", "main"}); runGit(f.local, {"merge", "--no-ff", "side", "-m", "Local merge"});
     const auto head = runGit(f.local, {"rev-parse", "HEAD"});
     const auto plan = git::PullRebase::inspect(f.local); QVERIFY(plan.diverged); QVERIFY(!plan.offered()); QVERIFY(plan.fallback.contains("merges"));
-    QCOMPARE(runGit(f.local, {"rev-parse", "HEAD"}), head);
+    runGit(f.local, {"config", "branch.main.rebase", "false"});
+    auto settings = Settings::instance();
+    const auto prompt = settings->prompt(Prompt::Kind::Merge);
+    const auto restore = qScopeGuard([&] { settings->setPrompt(Prompt::Kind::Merge, prompt); });
+    settings->setPrompt(Prompt::Kind::Merge, true);
+    auto repo = git::Repository::open(f.local);
+    repo.appConfig().setValue("autofetch.enable", false);
+    repo.appConfig().setValue("index.enable", false);
+    int completions = 0;
+    MainWindow window(repo);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto view = window.currentView();
+    Test::refresh(view, false);
+    view->pull(RepoView::Default, {}, false, false, [&] { ++completions; });
+    clickSynchronizeAnyway(view);
+    QTRY_COMPARE_WITH_TIMEOUT(completions, 1, 15000);
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QTRY_VERIFY(!view->isCommitJobRunning() && !view->findChild<QProcess *>("WorkspaceCommitJob"));
+    QTRY_VERIFY(!view->isLoading());
+    QCOMPARE(runGit(f.local, {"show", "-s", "--format=%P", "HEAD"}), head + ' ' + f.target);
+    QCOMPARE(runGit(f.local, {"show", "HEAD:side.txt"}), QByteArray("side bytes"));
+    QCOMPARE(runGit(f.local, {"show", "HEAD:server.txt"}), QByteArray("server bytes"));
+    QCOMPARE(runGit(f.local, {"status", "--porcelain"}), QByteArray());
+    QCOMPARE(runGit(f.bare, {"rev-parse", "refs/heads/main"}), f.target);
   }
   void repeatedPatchIsAmbiguous() {
     Fixture f;

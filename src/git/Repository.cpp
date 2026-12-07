@@ -459,8 +459,11 @@ QList<Reference> Repository::refs() const {
 
   QList<Reference> refs;
   git_reference *ref = nullptr;
-  while (!git_reference_next(&ref, it))
-    refs.append(Reference(ref));
+  while (!git_reference_next(&ref, it)) {
+    Reference reference(ref);
+    if (!reference.isGitManagerPrivate())
+      refs.append(reference);
+  }
 
   git_reference_iterator_free(it);
 
