@@ -2005,18 +2005,12 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
   git::SelectiveStashResult dirty;
   if (!statusOk) dirty.error = QString::fromUtf8(localStatus);
   else if (!localStatus.isEmpty()) dirty = git::SelectiveStash::inspectAll(mRepo.workdir().path());
-  if (!dirty.ok() || !dirty.snapshot.paths.isEmpty()) {
-    operationError(entry, tr("pull"), !dirty.ok() ? dirty.error :
-        tr("Local changes must be saved before Pull. Stash, Pull and Apply preserves staged and working versions, includes untracked files, and never pushes."), headName,
-        true, [this, dirty, flags, remote, tags, prune, completed, upstream](QMessageBox *dialog) {
-      if (!dirty.ok() || dirty.snapshot.paths.isEmpty()) return;
-      auto button = dialog->addButton(tr("Stash, Pull and Apply"), QMessageBox::ActionRole);
-      button->setObjectName("StashPullApply");
-      connect(button, &QPushButton::clicked, this, [this, dialog, dirty, flags, remote, tags, prune, completed, upstream] {
-        dialog->accept();
-        stashPullApply(flags, remote, tags, prune, completed, dirty.snapshot, upstream.qualifiedName());
-      });
-    });
+  if (!dirty.ok()) {
+    operationError(entry, tr("pull"), dirty.error, headName);
+    return;
+  }
+  if (!dirty.snapshot.paths.isEmpty()) {
+    stashPullApply(flags, remote, tags, prune, completed, dirty.snapshot, upstream.qualifiedName());
     return;
   }
 
@@ -2119,36 +2113,15 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
                   up.qualifiedName() != plan.rebase.upstreamRef || up.target().id().toString() != plan.rebase.onto) {
                 operationError(log, tr("pull"), tr("HEAD or upstream changed during Pull inspection. Fetch and review again.")); return;
               }
-              const auto ordinary = [this, plan, mf, fetched, log, callback] {
-                const auto error = git::PullRebase::validate(plan);
-                if (!error.isEmpty()) { operationError(log, tr("pull"), error); return; }
+              const auto synchronize = [this, mf, fetched, callback, log, submoduleOnly, plan] {
                 if (mWatcher || mRepo.state() != GIT_REPOSITORY_STATE_NONE) {
                   operationError(log, tr("pull"), tr("A repository operation is active. Retry Pull when it finishes.")); return;
                 }
-                merge(mf, fetched, git::AnnotatedCommit(), log, callback);
-              };
-              if (!plan.diverged || (plan.equivalent.isEmpty() && plan.fallback.isEmpty())) {
-                ordinary(); return;
-              }
-              const auto description = plan.offered()
-                  ? tr("%1 local commits have patch-equivalent replacements upstream. Synchronize without a merge commit?\n\n"
-                     "%2 unique local commits will be replayed with native rebase. Original history will remain at:\n%3\n\n"
-                     "Conflicts use native Continue/Abort. This action never pushes and stops any remaining Synchronize Push steps.")
-                      .arg(plan.equivalent.size()).arg(plan.unique.size()).arg(plan.recoveryRef)
-                  : plan.fallback + "\n\n" + tr("You can cancel and inspect the histories, or explicitly use the configured Pull integration strategy.");
-              auto dialog = new QMessageBox(QMessageBox::Question, tr("Divergent upstream history"), description,
-                  QMessageBox::Cancel, this);
-              dialog->setObjectName("PullRewrittenHistory"); dialog->setTextFormat(Qt::PlainText);
-              dialog->setAttribute(Qt::WA_DeleteOnClose);
-              auto integrate = dialog->addButton(mf.testFlag(Rebase) ? tr("Use configured Rebase") : tr("Use configured Merge"), QMessageBox::ActionRole);
-              integrate->setObjectName("PullUseConfiguredIntegration");
-              connect(integrate, &QPushButton::clicked, this, ordinary);
-              if (plan.offered()) {
-              auto synchronize = dialog->addButton(tr("Synchronize without Merge"), QMessageBox::AcceptRole);
-              synchronize->setObjectName("PullSynchronizeWithoutMerge");
-              connect(synchronize, &QPushButton::clicked, this, [this, plan, log, submoduleOnly] {
-                if (mWatcher || mRepo.state() != GIT_REPOSITORY_STATE_NONE) {
-                  operationError(log, tr("pull"), tr("A repository operation is active. Retry Pull when it finishes.")); return;
+                if (!plan.offered()) {
+                  const auto error = git::PullRebase::validate(plan);
+                  if (!error.isEmpty()) { operationError(log, tr("pull"), error); return; }
+                  merge(mf | UseDefaultMergeMessage, fetched, git::AnnotatedCommit(), log, callback);
+                  return;
                 }
                 auto worker = new QFutureWatcher<git::InteractiveRebaseResult>(this);
                 worker->setObjectName("PullNativeRebaseWorker");
@@ -2177,8 +2150,27 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
                   else if (result.ok()) submoduleOnly();
                 });
                 worker->setFuture(QtConcurrent::run([plan] { return git::PullRebase::start(plan); }));
-              });
+              };
+              if (!plan.offered() && plan.fallback.isEmpty()) {
+                synchronize();
+                return;
               }
+              const auto description = plan.offered()
+                  ? tr("%1 local commits have patch-equivalent replacements upstream. "
+                       "Synchronizing will replay %2 unique local commits without pushing. "
+                       "Original history will remain at %3.").arg(plan.equivalent.size()).arg(plan.unique.size()).arg(plan.recoveryRef)
+                  : (mf.testFlag(Rebase)
+                      ? tr("Synchronize using the configured rebase strategy.")
+                      : tr("Synchronize using the configured merge strategy."));
+              auto dialog = new QMessageBox(QMessageBox::Question, tr("Divergent upstream history"),
+                  description, QMessageBox::Cancel, this);
+              dialog->setObjectName("PullRewrittenHistory");
+              dialog->setTextFormat(Qt::PlainText);
+              dialog->setAttribute(Qt::WA_DeleteOnClose);
+              auto proceed = dialog->addButton(tr("Synchronize Anyway"), QMessageBox::AcceptRole);
+              proceed->setObjectName("PullSynchronizeAnyway");
+              dialog->setDefaultButton(proceed);
+              connect(proceed, &QPushButton::clicked, this, synchronize);
               dialog->open();
             });
             inspection->setFuture(QtConcurrent::run([root] { return git::PullRebase::inspect(root); }));
@@ -2664,7 +2656,7 @@ void RepoView::merge(MergeFlags flags, const git::AnnotatedCommit &upstream,
 
   // Read default message.
   QString msg = mRepo.message();
-  if (Settings::instance()->prompt(Prompt::Kind::Merge)) {
+  if (!flags.testFlag(UseDefaultMergeMessage) && Settings::instance()->prompt(Prompt::Kind::Merge)) {
     // Prompt to edit message.
     bool suspended = suspendLogTimer();
     CommitDialog *dialog = new CommitDialog(msg, Prompt::Kind::Merge, this);

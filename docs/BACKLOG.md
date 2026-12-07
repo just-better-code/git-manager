@@ -1,5 +1,11 @@
 # Вхідні репорти
 
+## B123 — Pull без зайвого блокування merge-історією
+
+- **Реалізовано в 0.9.24, передано для особистої перевірки.** Pull показував Divergent upstream history через merge-коміти в діапазоні, хоча фактичних конфліктів не виявлено. За останнім уточненням користувача діалог має одну основну кнопку **Synchronize Anyway**: продовжити налаштований Pull або зіставлену rewrite-синхронізацію без наступних підтверджень. Самі merge-коміти не подаються як конфлікти.
+- Незакомічені зміни автоматично зберігаються в stash до Pull і відновлюються зі staged/working станом після успіху. Pull використовує стандартне повідомлення merge-коміту; самостійний Merge зберігає налаштований редактор. Stale guards, recovery refs, conflict/recovery dialogs та зупинка Push у stash/rewrite сценаріях залишені.
+- Ubuntu 24.04 / Qt 6.4: PullRebase **17 pass**, OperationErrors **51 pass**, без відмов і пропусків. Перевірено справжній клік кнопки, merge parents/content, rewrite recovery, staged/working/untracked bytes, conflict Continue/Abort і reopen. DEB `build/packages/git-manager_0.9.24_amd64.deb`: host verifier із upgrade simulation **0.9.23 → 0.9.24**, фактичне APT install та X11 startup у чистій Ubuntu 24.04 пройшли. SHA-256 `e56ac9f96108162e58a2042085051cea08f602447d34d8c9186411dac78588f7`; докази — `build/verification/b123/`.
+
 ## B122 — Повноцінний Conflict Solver
 
 - **Реалізовано в 0.9.23, передано для особистої перевірки.** Новий референс користувача `.reference/cr.png` передбачає повний контекст файлів Left / Working Result / Right замість показу лише активного блока в альтернативних панелях. Використано наявний Git Manager стиль, TextEditor, DiffConnections та безпечний ConflictSolverState без копіювання оформлення стороннього інтерфейсу.

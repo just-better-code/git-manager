@@ -229,11 +229,11 @@ private slots:
     auto view = f.open(true);
     bool pushed = false;
     view->pull(RepoView::Default, {}, false, false, [&pushed] { pushed = true; });
-    QTRY_VERIFY(errorDialog(view));
-    auto stash = errorDialog(view)->findChild<QPushButton *>("StashPullApply"); QVERIFY(stash); stash->click();
     QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("PullRewrittenHistory"), 15000);
-    auto synchronize = view->findChild<QMessageBox *>("PullRewrittenHistory")->findChild<QPushButton *>("PullSynchronizeWithoutMerge");
-    QVERIFY(synchronize); synchronize->click();
+    auto dialog = view->findChild<QMessageBox *>("PullRewrittenHistory");
+    auto synchronize = dialog->findChild<QPushButton *>("PullSynchronizeAnyway");
+    QVERIFY(synchronize);
+    synchronize->click();
     if (recovery) {
       QTRY_VERIFY_WITH_TIMEOUT(!git(f.root, {"ls-files", "--unmerged"}).isEmpty(), 15000);
       QTRY_VERIFY_WITH_TIMEOUT(view->findChild<InteractiveRebaseDialog *>(), 15000);
@@ -251,11 +251,11 @@ private slots:
       QVERIFY(view->hasPendingPullStash());
       QCOMPARE(read(QDir(f.root).filePath("other.txt")), QByteArray("other base\n"));
     } else {
+      if (!recovery) QTRY_COMPARE_WITH_TIMEOUT(git(f.root, {"rev-parse", "HEAD"}), target, 15000);
       QTRY_COMPARE_WITH_TIMEOUT(read(QDir(f.root).filePath("other.txt")), QByteArray("working draft\r\n"), 15000);
       QTRY_VERIFY_WITH_TIMEOUT(!view->hasPendingPullStash(), 15000);
       QCOMPARE(git(f.root, {"show", ":other.txt"}), QByteArray("staged draft"));
-      if (!recovery) QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), target);
-      else QCOMPARE(read(QDir(f.root).filePath("conflict.txt")), QByteArray("resolved conflict\n"));
+      if (recovery) QCOMPARE(read(QDir(f.root).filePath("conflict.txt")), QByteArray("resolved conflict\n"));
     }
     QVERIFY(!pushed);
     QCOMPARE(git(remote.path(), {"rev-parse", "main"}), target);
@@ -279,20 +279,18 @@ private slots:
     write(QDir(f.root).filePath("local.txt"), "local\n"); git(f.root, {"add", "local.txt"}); git(f.root, {"commit", "-m", "Local"});
     const auto prompt = Settings::instance()->prompt(Prompt::Kind::Merge);
     const auto restorePrompt = qScopeGuard([prompt] { Settings::instance()->setPrompt(Prompt::Kind::Merge, prompt); });
-    Settings::instance()->setPrompt(Prompt::Kind::Merge, false);
+    Settings::instance()->setPrompt(Prompt::Kind::Merge, true);
     f.repo->appConfig().setValue("autopush.enable", true);
     write(QDir(f.root).filePath(f.file), "staged draft\n"); git(f.root, {"add", f.file});
     write(QDir(f.root).filePath(f.file), "working draft\r\n");
     write(QDir(f.root).filePath("private.bin"), QByteArray("private\0bytes", 13));
     auto view = f.open(true);
     view->pull(rebase ? RepoView::Rebase : RepoView::Merge);
-    QTRY_VERIFY(errorDialog(view));
-    auto button = errorDialog(view)->findChild<QPushButton *>("StashPullApply"); QVERIFY(button);
-    button->click();
     QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(QDir(f.root).filePath("incoming.txt")), 15000);
     QTRY_COMPARE_WITH_TIMEOUT(read(QDir(f.root).filePath("incoming.txt")), QByteArray("incoming\n"), 15000);
     QTRY_COMPARE_WITH_TIMEOUT(read(QDir(f.root).filePath(f.file)), QByteArray("working draft\r\n"), 15000);
     QTRY_VERIFY_WITH_TIMEOUT(!view->hasPendingPullStash(), 15000);
+    QVERIFY(!errorDialog(view));
     QCOMPARE(git(f.root, {"show", ":" + f.file}), QByteArray("staged draft"));
     QCOMPARE(read(QDir(f.root).filePath("private.bin")), QByteArray("private\0bytes", 13));
     QVERIFY(!git(f.root, {"stash", "list"}).isEmpty());
@@ -310,7 +308,6 @@ private slots:
     write(QDir(f.root).filePath("other.txt"), "staged draft\n"); git(f.root, {"add", "other.txt"});
     write(QDir(f.root).filePath("other.txt"), "working draft\r\n");
     auto view = f.open(true); view->pull(RepoView::Merge);
-    QTRY_VERIFY(errorDialog(view)); errorDialog(view)->findChild<QPushButton *>("StashPullApply")->click();
     QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(f.repo->dir().filePath("MERGE_HEAD")), 15000);
     QTRY_VERIFY(view->hasPendingPullStash());
     QCOMPARE(read(QDir(f.root).filePath("other.txt")), QByteArray("other base\n"));
@@ -347,7 +344,6 @@ private slots:
     }
     write(QDir(f.root).filePath(f.file), "private draft\n");
     auto view = f.open(true); view->pull();
-    QTRY_VERIFY(errorDialog(view)); errorDialog(view)->findChild<QPushButton *>("StashPullApply")->click();
     if (staged) {
       QTRY_VERIFY_WITH_TIMEOUT(errorDialog(view) && errorDialog(view)->findChild<QPushButton *>("ApplyPullStashWithoutIndex"), 15000);
       QCOMPARE(git(f.root, {"ls-files", "--unmerged"}), QByteArray());

@@ -71,7 +71,8 @@ public:
     NoFastForward = 0x8, // equivalent to --no-ff
     NoCommit = 0x10,     // equivalent to --no-commit
     Squash = 0x20,
-    NoAutoPush = 0x40
+    NoAutoPush = 0x40,
+    UseDefaultMergeMessage = 0x80
   };
 
   Q_DECLARE_FLAGS(MergeFlags, MergeFlag);
