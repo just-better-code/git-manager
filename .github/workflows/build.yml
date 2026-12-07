@@ -22,8 +22,31 @@ jobs:
     with:
       runner: ubuntu-24.04
       arch: amd64
-  # Other native builds are temporarily paused by request. Their reusable
-  # workflows remain available; publication resumes with the full matrix.
+  ubuntu-arm64:
+    uses: ./.github/workflows/ubuntu-package.yml
+    with:
+      runner: ubuntu-24.04-arm
+      arch: arm64
+  fedora-x64:
+    uses: ./.github/workflows/fedora-package.yml
+    with:
+      runner: ubuntu-24.04
+      arch: x86_64
+  fedora-arm64:
+    uses: ./.github/workflows/fedora-package.yml
+    with:
+      runner: ubuntu-24.04-arm
+      arch: aarch64
+  macos-arm64:
+    uses: ./.github/workflows/macos-package.yml
+    with:
+      runner: macos-15
+      arch: arm64
+  macos-x64:
+    uses: ./.github/workflows/macos-package.yml
+    with:
+      runner: macos-15-intel
+      arch: x86_64
 
   release-contract:
     name: Release validation and retry contracts
