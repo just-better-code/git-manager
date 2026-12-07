@@ -1,7 +1,10 @@
 // Copyright (c) 2026 Git Manager contributors. MIT License.
 #include "Test.h"
+#include "git/Config.h"
+#include "git/ReflogRecovery.h"
 #include "ui/CommitGraphPicker.h"
 #include "ui/CommitList.h"
+#include "ui/ConfigKeys.h"
 #include "ui/MainWindow.h"
 #include "ui/RepoView.h"
 #include <QAbstractItemModel>
@@ -51,6 +54,67 @@ class TestCommitPublication : public QObject {
     if (!directory.isEmpty()) widget->grab().save(QDir(directory).filePath(name));
   }
 private slots:
+  void privateStashRecoveryRefsStayOutOfHistory() {
+    Test::ScratchRepository scratch;
+    const git::Repository repo = scratch;
+    git(repo, {"-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Base"});
+    git(repo, {"branch", "-M", "main"});
+    git(repo, {"tag", "base-tag"});
+    const QString base = QString::fromUtf8(git(repo, {"rev-parse", "HEAD"}));
+    QFile file(repo.workdir().filePath("untracked.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("saved\n"), 6);
+    file.close();
+    git(repo, {"stash", "push", "-u", "-m", "Pull backup"});
+    const QString stash = QString::fromUtf8(git(repo, {"rev-parse", "refs/stash"}));
+    const QString indexParent = QString::fromUtf8(git(repo, {"rev-parse", "refs/stash^2"}));
+    const QString untrackedParent = QString::fromUtf8(git(repo, {"rev-parse", "refs/stash^3"}));
+    const QString anchor = "refs/git-manager/pull-stash/test";
+    const QString shared = "refs/git-manager/pull-recovery/test";
+    git(repo, {"update-ref", anchor, stash});
+    git(repo, {"update-ref", shared, base});
+    git(repo, {"stash", "drop"});
+    QVERIFY(!repo.stashRef().isValid());
+    QVERIFY(repo.appConfig().setValue(ConfigKeys::kRefsKey,
+                                      static_cast<int>(CommitList::RefsFilter::AllRefs)));
+
+    QPointer<MainWindow> window = new MainWindow(repo);
+    window->resize(1500, 900);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    const auto close = qScopeGuard([&] {
+      if (window) window->close();
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    });
+    auto view = window->currentView();
+    Test::refresh(view, false);
+    auto commits = view->findChild<CommitList *>();
+    QVERIFY(commits);
+    for (const auto perspective : {RepoView::WorkingTreeLayout, RepoView::HistoryLayout}) {
+      view->setWorkspaceLayout(perspective);
+      QTRY_VERIFY(!commits->isLoading());
+      drain(commits->model());
+      const auto visible = find(commits->model(), base);
+      QVERIFY(visible.isValid());
+      const auto labels = visible.data(CommitList::ReferenceLabelsRole).toStringList();
+      QVERIFY(labels.contains("refs/heads/main"));
+      QVERIFY(labels.contains("refs/tags/base-tag"));
+      QVERIFY(!labels.contains(shared));
+      for (const auto &hidden : {stash, indexParent, untrackedParent})
+        QVERIFY(!find(commits->model(), hidden).isValid());
+      QCoreApplication::processEvents();
+      screenshot(window, perspective == RepoView::WorkingTreeLayout
+                             ? "private-stash-main.png" : "private-stash-history.png");
+    }
+    QCOMPARE(repo.lookupRef(anchor).target().id().toString(), stash);
+    const auto recovery = git::ReflogRecovery::inspect(repo.workdir().path());
+    QVERIFY2(recovery.error.isEmpty(), qPrintable(recovery.error));
+    bool found = false;
+    for (const auto &entry : recovery.entries)
+      if (entry.privateRef == anchor && entry.oid == stash && entry.available)
+        found = true;
+    QVERIFY(found);
+  }
   void unpublishedBranchesWithoutUpstreamAndOutsideActivePair() {
     Test::ScratchRepository scratch;
     const git::Repository repo = scratch;

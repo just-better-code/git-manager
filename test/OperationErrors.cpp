@@ -16,6 +16,7 @@
 #include <QFile>
 #include <QApplication>
 #include <QClipboard>
+#include <QJsonDocument>
 #include <QMessageBox>
 #include <QDialogButtonBox>
 #include <QProcess>
@@ -229,11 +230,11 @@ private slots:
     auto view = f.open(true);
     bool pushed = false;
     view->pull(RepoView::Default, {}, false, false, [&pushed] { pushed = true; });
-    QTRY_VERIFY(errorDialog(view));
-    auto stash = errorDialog(view)->findChild<QPushButton *>("StashPullApply"); QVERIFY(stash); stash->click();
     QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QMessageBox *>("PullRewrittenHistory"), 15000);
-    auto synchronize = view->findChild<QMessageBox *>("PullRewrittenHistory")->findChild<QPushButton *>("PullSynchronizeWithoutMerge");
-    QVERIFY(synchronize); synchronize->click();
+    auto dialog = view->findChild<QMessageBox *>("PullRewrittenHistory");
+    auto synchronize = dialog->findChild<QPushButton *>("PullSynchronizeAnyway");
+    QVERIFY(synchronize);
+    synchronize->click();
     if (recovery) {
       QTRY_VERIFY_WITH_TIMEOUT(!git(f.root, {"ls-files", "--unmerged"}).isEmpty(), 15000);
       QTRY_VERIFY_WITH_TIMEOUT(view->findChild<InteractiveRebaseDialog *>(), 15000);
@@ -251,11 +252,11 @@ private slots:
       QVERIFY(view->hasPendingPullStash());
       QCOMPARE(read(QDir(f.root).filePath("other.txt")), QByteArray("other base\n"));
     } else {
+      if (!recovery) QTRY_COMPARE_WITH_TIMEOUT(git(f.root, {"rev-parse", "HEAD"}), target, 15000);
       QTRY_COMPARE_WITH_TIMEOUT(read(QDir(f.root).filePath("other.txt")), QByteArray("working draft\r\n"), 15000);
       QTRY_VERIFY_WITH_TIMEOUT(!view->hasPendingPullStash(), 15000);
       QCOMPARE(git(f.root, {"show", ":other.txt"}), QByteArray("staged draft"));
-      if (!recovery) QCOMPARE(git(f.root, {"rev-parse", "HEAD"}), target);
-      else QCOMPARE(read(QDir(f.root).filePath("conflict.txt")), QByteArray("resolved conflict\n"));
+      if (recovery) QCOMPARE(read(QDir(f.root).filePath("conflict.txt")), QByteArray("resolved conflict\n"));
     }
     QVERIFY(!pushed);
     QCOMPARE(git(remote.path(), {"rev-parse", "main"}), target);
@@ -279,20 +280,18 @@ private slots:
     write(QDir(f.root).filePath("local.txt"), "local\n"); git(f.root, {"add", "local.txt"}); git(f.root, {"commit", "-m", "Local"});
     const auto prompt = Settings::instance()->prompt(Prompt::Kind::Merge);
     const auto restorePrompt = qScopeGuard([prompt] { Settings::instance()->setPrompt(Prompt::Kind::Merge, prompt); });
-    Settings::instance()->setPrompt(Prompt::Kind::Merge, false);
+    Settings::instance()->setPrompt(Prompt::Kind::Merge, true);
     f.repo->appConfig().setValue("autopush.enable", true);
     write(QDir(f.root).filePath(f.file), "staged draft\n"); git(f.root, {"add", f.file});
     write(QDir(f.root).filePath(f.file), "working draft\r\n");
     write(QDir(f.root).filePath("private.bin"), QByteArray("private\0bytes", 13));
     auto view = f.open(true);
     view->pull(rebase ? RepoView::Rebase : RepoView::Merge);
-    QTRY_VERIFY(errorDialog(view));
-    auto button = errorDialog(view)->findChild<QPushButton *>("StashPullApply"); QVERIFY(button);
-    button->click();
     QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(QDir(f.root).filePath("incoming.txt")), 15000);
     QTRY_COMPARE_WITH_TIMEOUT(read(QDir(f.root).filePath("incoming.txt")), QByteArray("incoming\n"), 15000);
     QTRY_COMPARE_WITH_TIMEOUT(read(QDir(f.root).filePath(f.file)), QByteArray("working draft\r\n"), 15000);
     QTRY_VERIFY_WITH_TIMEOUT(!view->hasPendingPullStash(), 15000);
+    QVERIFY(!errorDialog(view));
     QCOMPARE(git(f.root, {"show", ":" + f.file}), QByteArray("staged draft"));
     QCOMPARE(read(QDir(f.root).filePath("private.bin")), QByteArray("private\0bytes", 13));
     QVERIFY(!git(f.root, {"stash", "list"}).isEmpty());
@@ -310,7 +309,6 @@ private slots:
     write(QDir(f.root).filePath("other.txt"), "staged draft\n"); git(f.root, {"add", "other.txt"});
     write(QDir(f.root).filePath("other.txt"), "working draft\r\n");
     auto view = f.open(true); view->pull(RepoView::Merge);
-    QTRY_VERIFY(errorDialog(view)); errorDialog(view)->findChild<QPushButton *>("StashPullApply")->click();
     QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(f.repo->dir().filePath("MERGE_HEAD")), 15000);
     QTRY_VERIFY(view->hasPendingPullStash());
     QCOMPARE(read(QDir(f.root).filePath("other.txt")), QByteArray("other base\n"));
@@ -347,7 +345,6 @@ private slots:
     }
     write(QDir(f.root).filePath(f.file), "private draft\n");
     auto view = f.open(true); view->pull();
-    QTRY_VERIFY(errorDialog(view)); errorDialog(view)->findChild<QPushButton *>("StashPullApply")->click();
     if (staged) {
       QTRY_VERIFY_WITH_TIMEOUT(errorDialog(view) && errorDialog(view)->findChild<QPushButton *>("ApplyPullStashWithoutIndex"), 15000);
       QCOMPARE(git(f.root, {"ls-files", "--unmerged"}), QByteArray());
@@ -375,6 +372,70 @@ private slots:
     QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("reviewed resolution\n"));
     QCOMPARE(git(f.root, {"show", ":" + f.file}), QByteArray("reviewed resolution"));
     QCOMPARE(git(f.root, {"rev-parse", "refs/stash"}), stash);
+  }
+  void archiveResolvedPullStash_data() {
+    QTest::addColumn<QString>("condition");
+    for (const auto name : {"resolved", "dirty", "unmerged", "stash-retained", "different-branch",
+                            "different-upstream", "ahead", "saved", "archive-exists"})
+      QTest::newRow(name) << QString::fromLatin1(name);
+  }
+  void archiveResolvedPullStash() {
+    QFETCH(QString, condition);
+    Fixture f;
+    QTemporaryDir remote;
+    git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(f.root, {"remote", "add", "origin", remote.path()});
+    git(f.root, {"push", "-u", "origin", "main"});
+    write(QDir(f.root).filePath(f.file), "private stash contents\n");
+    git(f.root, {"stash", "push", "-m", "Before Pull"});
+    const auto oid = git(f.root, {"rev-parse", "refs/stash"});
+    const QString key = "0123456789abcdef0123456789abcdef";
+    const auto anchor = "refs/git-manager/pull-stash/" + key;
+    git(f.root, {"update-ref", anchor, QString::fromLatin1(oid)});
+    if (condition != "stash-retained") git(f.root, {"stash", "drop"});
+
+    if (condition == "dirty") write(QDir(f.root).filePath("untracked.txt"), "new draft\n");
+    if (condition == "unmerged") {
+      git(f.root, {"read-tree", "topic"});
+      git(f.root, {"read-tree", "-i", "-m", "HEAD", "topic", QString::fromLatin1(oid)});
+      QVERIFY(!git(f.root, {"ls-files", "--unmerged"}).isEmpty());
+    }
+    if (condition == "different-branch") git(f.root, {"checkout", "-b", "other", "--track", "origin/main"});
+    if (condition == "different-upstream") {
+      git(f.root, {"push", "origin", "HEAD:alternate"});
+      git(f.root, {"branch", "--set-upstream-to=origin/alternate"});
+    }
+    if (condition == "ahead") git(f.root, {"commit", "--allow-empty", "-m", "Local only"});
+    auto dir = f.repo->dir();
+    QVERIFY(dir.mkpath("git-manager"));
+    const auto record = dir.filePath("git-manager/pull-stash.json");
+    const auto archive = dir.filePath("git-manager/pull-stash-" + key + ".json");
+    const auto bytes = QJsonDocument(QJsonObject{{"version", 1}, {"gitdir", dir.canonicalPath()},
+        {"branch", "refs/heads/main"}, {"upstream", "refs/remotes/origin/main"}, {"stash", QString::fromLatin1(oid)},
+        {"anchor", anchor}, {"phase", condition == "saved" ? "saved" : "conflicts"}}).toJson();
+    write(record, bytes);
+    if (condition == "archive-exists") write(archive, "previous archive");
+    const auto status = git(f.root, {"status", "--porcelain=v1", "-z"});
+    const auto working = read(QDir(f.root).filePath(f.file));
+    f.window = new MainWindow(f.repo);
+    f.window->show();
+    auto view = f.window->currentView();
+    view->refresh();
+    QCOMPARE(view->hasPendingPullStash(), condition != "resolved");
+    if (condition == "resolved") {
+      QCOMPARE(read(archive), bytes);
+    } else {
+      QCOMPARE(read(record), bytes);
+      if (condition == "archive-exists") {
+        QCOMPARE(read(archive), QByteArray("previous archive"));
+        QTRY_VERIFY(errorDialog(view));
+      } else {
+        QVERIFY(!QFileInfo::exists(archive));
+      }
+    }
+    QCOMPARE(git(f.root, {"rev-parse", anchor}), oid);
+    QCOMPARE(git(f.root, {"status", "--porcelain=v1", "-z"}), status);
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), working);
   }
   void blockedIntegrationStashUsesReviewedSnapshot_data() {
     QTest::addColumn<int>("operation");
