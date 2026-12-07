@@ -210,7 +210,9 @@ QList<Reference> Commit::refs() const {
     git_object *obj = nullptr;
     if (!git_reference_peel(&obj, ref, GIT_OBJECT_COMMIT) &&
         git_oid_equal(git_object_id(obj), id)) {
-      refs.append(Reference(ref));
+      Reference reference(ref);
+      if (!reference.isGitManagerPrivate())
+        refs.append(reference);
     } else {
       git_reference_free(ref);
     }

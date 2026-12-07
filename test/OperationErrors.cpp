@@ -16,6 +16,7 @@
 #include <QFile>
 #include <QApplication>
 #include <QClipboard>
+#include <QJsonDocument>
 #include <QMessageBox>
 #include <QDialogButtonBox>
 #include <QProcess>
@@ -371,6 +372,70 @@ private slots:
     QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("reviewed resolution\n"));
     QCOMPARE(git(f.root, {"show", ":" + f.file}), QByteArray("reviewed resolution"));
     QCOMPARE(git(f.root, {"rev-parse", "refs/stash"}), stash);
+  }
+  void archiveResolvedPullStash_data() {
+    QTest::addColumn<QString>("condition");
+    for (const auto name : {"resolved", "dirty", "unmerged", "stash-retained", "different-branch",
+                            "different-upstream", "ahead", "saved", "archive-exists"})
+      QTest::newRow(name) << QString::fromLatin1(name);
+  }
+  void archiveResolvedPullStash() {
+    QFETCH(QString, condition);
+    Fixture f;
+    QTemporaryDir remote;
+    git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(f.root, {"remote", "add", "origin", remote.path()});
+    git(f.root, {"push", "-u", "origin", "main"});
+    write(QDir(f.root).filePath(f.file), "private stash contents\n");
+    git(f.root, {"stash", "push", "-m", "Before Pull"});
+    const auto oid = git(f.root, {"rev-parse", "refs/stash"});
+    const QString key = "0123456789abcdef0123456789abcdef";
+    const auto anchor = "refs/git-manager/pull-stash/" + key;
+    git(f.root, {"update-ref", anchor, QString::fromLatin1(oid)});
+    if (condition != "stash-retained") git(f.root, {"stash", "drop"});
+
+    if (condition == "dirty") write(QDir(f.root).filePath("untracked.txt"), "new draft\n");
+    if (condition == "unmerged") {
+      git(f.root, {"read-tree", "topic"});
+      git(f.root, {"read-tree", "-i", "-m", "HEAD", "topic", QString::fromLatin1(oid)});
+      QVERIFY(!git(f.root, {"ls-files", "--unmerged"}).isEmpty());
+    }
+    if (condition == "different-branch") git(f.root, {"checkout", "-b", "other", "--track", "origin/main"});
+    if (condition == "different-upstream") {
+      git(f.root, {"push", "origin", "HEAD:alternate"});
+      git(f.root, {"branch", "--set-upstream-to=origin/alternate"});
+    }
+    if (condition == "ahead") git(f.root, {"commit", "--allow-empty", "-m", "Local only"});
+    auto dir = f.repo->dir();
+    QVERIFY(dir.mkpath("git-manager"));
+    const auto record = dir.filePath("git-manager/pull-stash.json");
+    const auto archive = dir.filePath("git-manager/pull-stash-" + key + ".json");
+    const auto bytes = QJsonDocument(QJsonObject{{"version", 1}, {"gitdir", dir.canonicalPath()},
+        {"branch", "refs/heads/main"}, {"upstream", "refs/remotes/origin/main"}, {"stash", QString::fromLatin1(oid)},
+        {"anchor", anchor}, {"phase", condition == "saved" ? "saved" : "conflicts"}}).toJson();
+    write(record, bytes);
+    if (condition == "archive-exists") write(archive, "previous archive");
+    const auto status = git(f.root, {"status", "--porcelain=v1", "-z"});
+    const auto working = read(QDir(f.root).filePath(f.file));
+    f.window = new MainWindow(f.repo);
+    f.window->show();
+    auto view = f.window->currentView();
+    view->refresh();
+    QCOMPARE(view->hasPendingPullStash(), condition != "resolved");
+    if (condition == "resolved") {
+      QCOMPARE(read(archive), bytes);
+    } else {
+      QCOMPARE(read(record), bytes);
+      if (condition == "archive-exists") {
+        QCOMPARE(read(archive), QByteArray("previous archive"));
+        QTRY_VERIFY(errorDialog(view));
+      } else {
+        QVERIFY(!QFileInfo::exists(archive));
+      }
+    }
+    QCOMPARE(git(f.root, {"rev-parse", anchor}), oid);
+    QCOMPARE(git(f.root, {"status", "--porcelain=v1", "-z"}), status);
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), working);
   }
   void blockedIntegrationStashUsesReviewedSnapshot_data() {
     QTest::addColumn<int>("operation");

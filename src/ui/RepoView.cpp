@@ -498,7 +498,6 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
   connect(notifier, &git::RepositoryNotifier::stateChanged, this, &RepoView::updateRecoveryBar);
   connect(notifier, &git::RepositoryNotifier::referenceUpdated, this, &RepoView::updateRecoveryBar);
   connect(mCommits, &CommitList::statusChanged, this, &RepoView::updateRecoveryBar);
-  updateRecoveryBar();
   connect(mCommits, &CommitList::statusChanged, mDetails,
           &DetailView::updateCommitDialog);
   connect(mDetails->findChild<QDialog *>("WorkspaceCommitDialog"), &QDialog::finished,
@@ -657,6 +656,7 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
           });
   // Workspace history follows the checked-out HEAD from its first load.
   // Navigation selection is independent and must not supply this initial ref.
+  updateRecoveryBar();
   mCommits->setReference(mRepo.head());
 }
 
@@ -2185,6 +2185,51 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
 
 bool RepoView::hasPendingPullStash() const {
   return QFileInfo::exists(pullStashPath(mRepo));
+}
+
+void RepoView::archiveResolvedPullStash() {
+  QFile record(pullStashPath(mRepo));
+  if (!record.open(QIODevice::ReadOnly)) return;
+  const auto bytes = record.readAll();
+  if (record.error() != QFile::NoError) return;
+  record.close();
+  const auto pending = QJsonDocument::fromJson(bytes).object();
+  if (pending.value("version").toInt() != 1 || pending.value("phase").toString() != "conflicts" ||
+      pending.value("gitdir").toString() != mRepo.dir().canonicalPath()) return;
+
+  const auto oid = pending.value("stash").toString();
+  const auto anchor = pending.value("anchor").toString();
+  const auto key = QRegularExpression("^refs/git-manager/pull-stash/([0-9a-f]{32})$").match(anchor);
+  if (!key.hasMatch() || !QRegularExpression("^[0-9a-f]{40}$").match(oid).hasMatch()) return;
+  const auto head = mRepo.head();
+  if (!head.isValid() || !head.isLocalBranch() || head.qualifiedName() != pending.value("branch").toString())
+    return;
+  const auto upstream = git::Branch(head).upstream();
+  if (!upstream.isValid() || upstream.qualifiedName() != pending.value("upstream").toString() ||
+      !head.target().isValid() || !upstream.target().isValid() || head.target().id() != upstream.target().id()) return;
+
+  bool ok = false;
+  const auto root = mRepo.workdir().path();
+  const auto anchored = checkoutGit(root, {"show-ref", "--verify", "--hash", anchor}, &ok).trimmed();
+  if (!ok || anchored != oid.toLatin1()) return;
+  const auto stashes = checkoutGit(root, {"stash", "list", "--format=%H"}, &ok);
+  if (!ok || stashes.split('\n').contains(oid.toLatin1())) return;
+  const auto status = checkoutGit(root, {"status", "--porcelain=v1", "-z", "--untracked-files=all",
+                                         "--ignore-submodules=none"}, &ok);
+  if (!ok || !status.isEmpty()) return;
+
+  // Preserve the original record and its private ref even when the stash reflog is gone.
+  if (!record.open(QIODevice::ReadOnly) || record.readAll() != bytes || record.error() != QFile::NoError) return;
+  record.close();
+  const auto archive = mRepo.dir().filePath("git-manager/pull-stash-" + key.captured(1) + ".json");
+  if (record.rename(archive)) {
+    mReportedPullStashArchiveError.clear();
+    addLogEntry(tr("Archived Pull stash recovery in %1. The saved changes remain available at %2.")
+                    .arg(archive, anchor), tr("Pull stash"));
+  } else if (mReportedPullStashArchiveError != archive) {
+    mReportedPullStashArchiveError = archive;
+    operationError(nullptr, tr("archive Pull stash recovery"), record.errorString(), archive);
+  }
 }
 
 void RepoView::stashPullApply(MergeFlags flags, const git::Remote &remote, bool tags,
@@ -5275,8 +5320,11 @@ void RepoView::updateRecoveryBar() {
   const bool historical = historicalChangesActive();
   const bool subtree = hasSubtreeIntegrationPending();
   const int state = mRepo.state();
-  const bool pendingStash = hasPendingPullStash();
   const bool operationActive = flow.active || !flow.error.isEmpty() || nativeRebase || replay || historical || subtree || state != GIT_REPOSITORY_STATE_NONE;
+  if (!operationActive && mLogRoot && !mWatcher && !isRepositoryOperationRunning() &&
+      hasPendingPullStash() && !mRepo.dir().exists("BISECT_START"))
+    archiveResolvedPullStash();
+  const bool pendingStash = hasPendingPullStash();
   const bool active = operationActive || pendingStash;
   mRecoveryBar->setVisible(active);
   mRecoveryPullStash->setVisible(pendingStash);

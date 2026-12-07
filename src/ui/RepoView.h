@@ -433,6 +433,8 @@ private:
   bool launchCommitJob(QJsonObject request, LogEntry *entry, const std::function<void(const QString &)> &completed);
   bool trackCreatedBranch(const git::Branch &branch, const git::Branch &upstream, bool checkout, LogEntry *entry);
   void applyPullStash(bool confirm, bool restoreIndex = true);
+  void archiveResolvedPullStash();
+  QString mReportedPullStashArchiveError;
   bool mStartingStashedPull = false;
   void stashPullApply(MergeFlags flags, const git::Remote &remote, bool tags,
       bool prune, const std::function<void()> &completed,
@@ -523,7 +525,7 @@ private:
   void startStashApply(const QByteArray &oid, bool pop, const git::StashApplySnapshot &review, LogEntry *entry = nullptr);
   void saveWorkspaceState() const;
 
-  LogEntry *mLogRoot;
+  LogEntry *mLogRoot = nullptr;
   LogEntry *mRebase{nullptr};
   std::function<void()> mRebaseCompleted;
   bool mSuppressAutomaticPush = false;

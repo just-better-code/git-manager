@@ -42,6 +42,7 @@ public:
   bool isDetachedHead() const;
   bool isHead() const;
   bool isStash() const;
+  bool isGitManagerPrivate() const;
 
   QString name(bool decorateDetachedHead = true) const;
   QString qualifiedName() const;
