@@ -491,6 +491,8 @@ RepoView::RepoView(const git::Repository &repo, MainWindow *parent)
   mRecoveryPullStash = new QPushButton(tr("Restore Pull Stash…"), mRecoveryBar);
   mRecoveryPullStash->setObjectName("WorkspaceRestorePullStash");
   recoveryLayout->addWidget(mRecoveryPullStash);
+  mDismissPullRecovery = createDismissPullRecoveryButton();
+  recoveryLayout->addWidget(mDismissPullRecovery);
   connect(mRecoveryPullStash, &QPushButton::clicked, this, &RepoView::restorePullStash);
   qobject_cast<QVBoxLayout *>(mDetails->layout())->insertWidget(0, mRecoveryBar);
   connect(mRecoveryContinue, &QPushButton::clicked, this, [this] { recoverOperation(false); });
@@ -1990,11 +1992,12 @@ void RepoView::pull(MergeFlags flags, const git::Remote &rmt, bool tags,
   }
 
   if (hasPendingPullStash() && !mStartingStashedPull) {
-    operationError(entry, tr("pull"), tr("A stash from an earlier Pull is still retained. Finish or abort the current operation, then use Restore Pull Stash before starting another Pull."), headName,
+    operationError(entry, tr("pull"), tr("An earlier Pull has an active recovery record. Restore your saved changes or dismiss recovery to unblock Pull and keep the backup."), headName,
         true, [this](QMessageBox *dialog) {
       auto restore = dialog->addButton(tr("Restore Pull Stash…"), QMessageBox::ActionRole);
       restore->setObjectName("RestorePendingPullStash");
       connect(restore, &QPushButton::clicked, this, &RepoView::restorePullStash);
+      createDismissPullRecoveryButton(dialog);
     });
     return;
   }
@@ -2187,6 +2190,49 @@ bool RepoView::hasPendingPullStash() const {
   return QFileInfo::exists(pullStashPath(mRepo));
 }
 
+void RepoView::reviewDismissPullRecovery(QPushButton *button) {
+  QFile record(pullStashPath(mRepo));
+  const bool readable = QFileInfo(record).isFile() && record.open(QIODevice::ReadOnly);
+  const auto bytes = readable ? record.readAll() : QByteArray();
+  button->setProperty("reviewedPullRecord", readable && record.error() == QFile::NoError
+      ? QVariant(bytes) : QVariant());
+  button->setEnabled(!mWatcher && !isRepositoryOperationRunning() && mRepo.state() == GIT_REPOSITORY_STATE_NONE);
+}
+
+QPushButton *RepoView::createDismissPullRecoveryButton(QMessageBox *dialog) {
+  const auto title = tr("Dismiss Pull Recovery");
+  auto button = dialog ? dialog->addButton(title, QMessageBox::ActionRole)
+                       : new QPushButton(title, mRecoveryBar);
+  button->setObjectName(dialog ? "DismissPendingPullRecovery" : "WorkspaceDismissPullRecovery");
+  button->setToolTip(tr("Unblock Pull by archiving the recovery record. Any saved stash and backup references are kept."));
+  if (dialog) reviewDismissPullRecovery(button);
+  connect(button, &QPushButton::clicked, this, [this, button, dialog, title] {
+    const auto reviewed = button->property("reviewedPullRecord");
+    if (dialog) dialog->accept();
+    QFile record(pullStashPath(mRepo));
+    const auto action = tr("dismiss Pull recovery");
+    if (mWatcher || isRepositoryOperationRunning() || mRepo.state() != GIT_REPOSITORY_STATE_NONE) {
+      operationError(nullptr, action, tr("Wait for the current repository operation to finish."));
+      return;
+    }
+    if (!reviewed.isValid() || !QFileInfo(record).isFile() || !record.open(QIODevice::ReadOnly) ||
+        record.readAll() != reviewed.toByteArray() || record.error() != QFile::NoError) {
+      operationError(nullptr, action, tr("The recovery record changed or could not be read. Refresh and try again."));
+      return;
+    }
+    record.close();
+    const auto archive = mRepo.dir().filePath("git-manager/pull-stash-dismissed-" +
+        QUuid::createUuid().toString(QUuid::Id128) + ".json");
+    if (!record.rename(archive)) {
+      operationError(nullptr, action, record.errorString(), archive);
+      return;
+    }
+    addLogEntry(tr("Dismissed Pull recovery. The recovery record is archived in %1.").arg(archive), title);
+    updateRecoveryBar();
+  });
+  return button;
+}
+
 void RepoView::archiveResolvedPullStash() {
   QFile record(pullStashPath(mRepo));
   if (!record.open(QIODevice::ReadOnly)) return;
@@ -2307,7 +2353,9 @@ void RepoView::applyPullStash(bool confirm, bool restoreIndex) {
   if (!valid || !head.isValid() || !head.isLocalBranch() || head.qualifiedName() != branch ||
       mWatcher || mSelectiveStashBusy || mDiscardBusy || mRepo.state() != GIT_REPOSITORY_STATE_NONE ||
       !index.reload() || index.hasConflicts()) {
-    operationError(log, tr("restore pull stash"), tr("The saved stash cannot be restored safely yet. Finish or abort the current operation, resolve and stage conflicts, and check out the original branch %1. Saved stash: %2").arg(branch, oid));
+    const auto displayBranch = branch.startsWith("refs/heads/") ? branch.mid(11) : branch;
+    operationError(log, tr("restore pull stash"), tr("Saved Pull changes cannot be restored here. Resolve any active Git operation and restore on %1, or dismiss recovery to unblock Pull.").arg(displayBranch),
+        {}, true, [this](QMessageBox *dialog) { createDismissPullRecoveryButton(dialog); });
     focusPanel(FilesPanel); return;
   }
   if (phase == "applying" || phase == "conflicts") {
@@ -2336,7 +2384,8 @@ void RepoView::applyPullStash(bool confirm, bool restoreIndex) {
     dialog->open(); return;
   }
   if (phase != "saved") {
-    operationError(log, tr("restore pull stash"), tr("The Pull stash recovery record is invalid. The stash has been retained: %1").arg(oid)); return;
+    operationError(log, tr("restore pull stash"), tr("The Pull stash recovery record is invalid. The stash has been retained: %1").arg(oid),
+        {}, true, [this](QMessageBox *dialog) { createDismissPullRecoveryButton(dialog); }); return;
   }
   bool clean = false;
   const auto status = checkoutGit(mRepo.workdir().path(), {"status", "--porcelain", "--untracked-files=all"}, &clean);
@@ -5328,6 +5377,8 @@ void RepoView::updateRecoveryBar() {
   const bool active = operationActive || pendingStash;
   mRecoveryBar->setVisible(active);
   mRecoveryPullStash->setVisible(pendingStash);
+  mDismissPullRecovery->setVisible(pendingStash);
+  if (pendingStash) reviewDismissPullRecovery(mDismissPullRecovery);
   mRecoveryContinue->setVisible(operationActive); mRecoveryAbort->setVisible(operationActive);
   mRecoveryContinue->setText(historical ? tr("Review…") : tr("Continue"));
   if (!active) return;
@@ -5335,7 +5386,7 @@ void RepoView::updateRecoveryBar() {
   const bool ready = index.reload() && !index.hasConflicts();
   mRecoveryPullStash->setEnabled(!operationActive && ready && !mSelectiveStashBusy && !mWatcher);
   if (!operationActive) {
-    mRecoveryLabel->setText(ready ? tr("Pull stash retained. Restore your saved local changes with their original staging.")
+    mRecoveryLabel->setText(ready ? tr("Pull recovery is active. Restore saved changes or dismiss recovery to unblock Pull.")
         : tr("Pull stash retained. Resolve and stage conflicts before completing restoration."));
     return;
   }

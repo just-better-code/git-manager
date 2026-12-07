@@ -434,6 +434,8 @@ private:
   bool trackCreatedBranch(const git::Branch &branch, const git::Branch &upstream, bool checkout, LogEntry *entry);
   void applyPullStash(bool confirm, bool restoreIndex = true);
   void archiveResolvedPullStash();
+  QPushButton *createDismissPullRecoveryButton(QMessageBox *dialog = nullptr);
+  void reviewDismissPullRecovery(QPushButton *button);
   QString mReportedPullStashArchiveError;
   bool mStartingStashedPull = false;
   void stashPullApply(MergeFlags flags, const git::Remote &remote, bool tags,
@@ -513,6 +515,7 @@ private:
   QPushButton *mRecoveryContinue = nullptr;
   QPushButton *mRecoveryAbort = nullptr;
   QPushButton *mRecoveryPullStash = nullptr;
+  QPushButton *mDismissPullRecovery = nullptr;
   WorkspaceLayout mWorkspaceLayout = WorkingTreeLayout;
   bool mWorkspaceReady = false;
   bool mFocusCommitRequested = false;

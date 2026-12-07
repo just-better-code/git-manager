@@ -437,6 +437,89 @@ private slots:
     QCOMPARE(git(f.root, {"status", "--porcelain=v1", "-z"}), status);
     QCOMPARE(read(QDir(f.root).filePath(f.file)), working);
   }
+  void dismissPullRecovery_data() {
+    QTest::addColumn<QString>("route");
+    QTest::addColumn<bool>("history");
+    for (const auto name : {"bar", "pull", "restore", "corrupt-record", "changed-after-review"}) {
+      QTest::newRow(qPrintable(QString("main-%1").arg(name))) << QString::fromLatin1(name) << false;
+      QTest::newRow(qPrintable(QString("history-%1").arg(name))) << QString::fromLatin1(name) << true;
+    }
+  }
+  void dismissPullRecovery() {
+    QFETCH(QString, route);
+    QFETCH(bool, history);
+    Fixture f;
+    QTemporaryDir remote;
+    git(remote.path(), {"init", "--bare", "-b", "main"});
+    git(f.root, {"remote", "add", "origin", remote.path()});
+    git(f.root, {"push", "-u", "origin", "main"});
+    git(f.root, {"checkout", "topic"});
+    write(QDir(f.root).filePath(f.file), "saved changes\n");
+    git(f.root, {"stash", "push"});
+    const auto oid = git(f.root, {"rev-parse", "refs/stash"});
+    const QString anchor = "refs/git-manager/pull-stash/0123456789abcdef0123456789abcdef";
+    if (route != "corrupt-record") git(f.root, {"update-ref", anchor, QString::fromLatin1(oid)});
+    git(f.root, {"stash", "drop"});
+    git(f.root, {"checkout", "main"});
+    write(QDir(f.root).filePath(f.file), "staged main\n");
+    git(f.root, {"add", f.file});
+    write(QDir(f.root).filePath(f.file), "working main\r\n");
+    write(QDir(f.root).filePath("private"), QByteArray("untracked\0bytes", 15));
+    const auto dir = f.repo->dir();
+    QVERIFY(dir.mkpath("git-manager"));
+    const auto record = dir.filePath("git-manager/pull-stash.json");
+    const auto bytes = route == "corrupt-record" ? QByteArray("{invalid\0json", 13) :
+        QJsonDocument(QJsonObject{{"version", 1}, {"gitdir", dir.canonicalPath()}, {"phase", "conflicts"},
+            {"branch", "refs/heads/topic"}, {"upstream", "refs/remotes/origin/topic"},
+            {"anchor", anchor}, {"stash", QString::fromLatin1(oid)}}).toJson();
+    write(record, bytes);
+    const auto previous = dir.filePath("git-manager/pull-stash-dismissed-previous.json");
+    write(previous, "previous recovery");
+    auto view = f.open(true);
+    view->setWorkspaceLayout(history ? RepoView::HistoryLayout : RepoView::WorkingTreeLayout);
+    auto button = view->findChild<QPushButton *>("WorkspaceDismissPullRecovery");
+    QTRY_VERIFY(button && button->isVisible() && button->isEnabled());
+    const auto shots = qEnvironmentVariable("GIT_MANAGER_SCREENSHOT_DIR");
+    if (route == "bar" && !shots.isEmpty()) {
+      QDir().mkpath(shots);
+      QVERIFY(f.window->grab().save(QDir(shots).filePath(history
+          ? "dismiss-pull-history.png" : "dismiss-pull-main.png")));
+    }
+    if (route == "pull" || route == "restore" || route == "changed-after-review") {
+      if (route == "restore") view->restorePullStash();
+      else view->pull();
+      QTRY_VERIFY(errorDialog(view) && errorDialog(view)->findChild<QPushButton *>("DismissPendingPullRecovery"));
+      button = errorDialog(view)->findChild<QPushButton *>("DismissPendingPullRecovery");
+    }
+    if (route == "changed-after-review") write(record, "replacement recovery");
+    const auto index = read(dir.filePath("index"));
+    const auto refs = git(f.root, {"show-ref"});
+    button->click();
+    if (route == "changed-after-review") {
+      QTRY_VERIFY(errorDialog(view) && errorDialog(view)->isVisible());
+      QCOMPARE(read(record), QByteArray("replacement recovery"));
+    } else {
+      QVERIFY(!view->hasPendingPullStash());
+      auto archives = QDir(dir.filePath("git-manager")).entryList({"pull-stash-dismissed-*.json"}, QDir::Files);
+      archives.removeAll(QFileInfo(previous).fileName());
+      QCOMPARE(archives.size(), 1);
+      QCOMPARE(read(dir.filePath("git-manager/" + archives.front())), bytes);
+    }
+    QCOMPARE(read(previous), QByteArray("previous recovery"));
+    QCOMPARE(read(dir.filePath("index")), index);
+    QCOMPARE(git(f.root, {"show-ref"}), refs);
+    QCOMPARE(git(f.root, {"symbolic-ref", "HEAD"}), QByteArray("refs/heads/main"));
+    QCOMPARE(read(QDir(f.root).filePath(f.file)), QByteArray("working main\r\n"));
+    QCOMPARE(read(QDir(f.root).filePath("private")), QByteArray("untracked\0bytes", 15));
+    if (route == "pull") {
+      git(f.root, {"stash", "push", "--include-untracked"});
+      git(f.root, {"push", "origin", "topic:main"});
+      const auto target = git(f.root, {"rev-parse", "topic"});
+      view->pull();
+      QTRY_COMPARE_WITH_TIMEOUT(git(f.root, {"rev-parse", "HEAD"}), target, 15000);
+      QVERIFY(!view->hasPendingPullStash());
+    }
+  }
   void blockedIntegrationStashUsesReviewedSnapshot_data() {
     QTest::addColumn<int>("operation");
     QTest::addColumn<int>("changeAfterReview");
