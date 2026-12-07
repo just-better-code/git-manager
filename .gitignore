@@ -26,3 +26,4 @@ __pycache__/
 !/.github/
 !/.clang-format
 !/.pre-commit-config.yaml
+!/.gitleaks.toml

@@ -37,6 +37,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           submodules: true
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install build and package dependencies
@@ -48,6 +49,9 @@ jobs:
             qt6-base-dev qt6-5compat-dev qt6-svg-dev qt6-tools-dev qt6-tools-dev-tools \
             libssl-dev libssh2-1-dev zlib1g-dev desktop-file-utils dpkg-dev \
             curl file patchelf xvfb xauth fonts-dejavu-core qt6-wayland qt6-qpa-plugins
+
+      - name: Scan source history for secrets
+        run: bash scripts/scan-secrets.sh
 
       - name: Prepare Git fixtures and pinned Git Flow engine
         run: |
@@ -144,7 +148,10 @@ jobs:
           package_name=${package##*/}
           (cd build/packages && sha256sum "$package_name" > "$package_name.sha256")
 
-      - name: Upload verified Linux packages
+      - name: Archive corresponding source and build inputs
+        run: make source
+
+      - name: Upload verified Linux packages and sources
         id: package-artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

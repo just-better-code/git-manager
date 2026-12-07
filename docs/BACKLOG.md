@@ -1,5 +1,12 @@
 # Вхідні репорти
 
+## B125 — Підготовка до публікації та нативні Make-цілі
+
+- **Підготовка, без зміни видимості та force-push.** Окрема гілка `chore/publication-readiness`; план очищення особистої email та історичних приватних записів — у `docs/PUBLICATION.md`. Наявні refs, теги, релізи й PR не переписуються. Поточні приватні згадки знеособлено, брендове порівняння прибрано, таблицю перейменовано на `docs/FEATURE-STATUS.md`.
+- Публічна документація англійською, LLM-зауваження біля верху README; додано contributing/security/privacy/build/license матеріали. MIT upstream збережена, словники зіставлено з точними джерелами та відновлено notices; спільне CMake install додає notices до пакетів. Права на надану іконку та джерела/повідомлення всіх вкладених macOS/AppImage runtime лишаються умовами перед публічними релізами.
+- Нативні `make deb:amd64`, `make deb:arm64`, `make rpm:amd64`, `make rpm:arm64`, `make app:amd64`, `make app:arm64`, `make dmg:amd64`, `make dmg:arm64`: без контейнерів/завантажень/інсталяції, із локальними перевіреними inputs і відмовою для чужої ОС/CPU. Matching source kit обов’язковий у release contract; окремий `make source` придатний для CI.
+- Gitleaks 8.30.1: єдиний початковий збіг — deterministic fixture ID, вузький allowlist лише для цього literal/path; наступний scan пройшов. Перевірки make dispatch/native preflight/source reproducibility проведено на тимчасових fixtures; release-contract tests, shell syntax та actionlint пройшли. Фінальна фактична native package перевірка — наступний етап.
+
 ## B124 — Службові refs Pull у звичайному графі
 
 - **Реалізовано в 0.9.25, передано для особистої перевірки.** Після очищення користувацького stash граф All Branches показував приватний `refs/git-manager/pull-stash/...` та його index/untracked parents. `Repository::refs()` і `Commit::refs()` тепер виключають приватний namespace зі звичайної історії та badges. Не приховувати ancestry через revwalk hide: спільні реальні коміти залишаються доступними через гілки й теги. `lookupRef()` та ReflogRecovery зберігають доступ до резервних refs.
@@ -71,8 +78,8 @@
 
 ## B114 — Довести відкриті сценарії після 0.9.19
 
-- Уточнення користувача: чи вже досягнуто стану не гірше SmartGit. Відповідь — ні; доставка 0.9.19 не закриває початковий запит.
-- Одразу відновлено виконавців для generic Rebase --onto / збереження merge topology, перенесення змін окремих історичних файлів і mixed ordinary/mainline batch. Паралельно проводиться перевірка щоденних сценаріїв та відповідності офіційним описам SmartGit.
+- Уточнення користувача: чи вже готові всі погоджені сценарії. Відповідь — ні; доставка 0.9.19 не закриває початковий запит.
+- Одразу відновлено виконавців для generic Rebase --onto / збереження merge topology, перенесення змін окремих історичних файлів і mixed ordinary/mainline batch. Паралельно проводиться перевірка щоденних сценаріїв та повноти їх реалізації.
 - Області змін розділені; головний агент інтегрує та централізовано збирає після freeze. Git-мутації — лише у temporary fixtures. Наступна передана збірка має нову patch-версію.
 - Додатковий аудит знайшов щоденні прогалини: partial conflict result неможливо Save/reopen; standalone Apply/Pop синхронно блокує GUI й не пропонує безпечний Working-only retry; клік іншої файлової pane під час loading може зберегти старий selection у двох panes; name filter не знаходить known files, приховані state filters. Виконавців цих виправлень запущено одразу.
 - Доставлено **0.9.20**, `build/packages/git-manager_0.9.20_amd64.deb`, SHA-256 `0c291d788417962cef7f1999fc2844a3f650f6be61224f7a22a17f1c525057ae`. Пакет передано до фінального оновлення документації.
@@ -81,17 +88,17 @@
 - Фінальний прогін **28/28 CTest suites**, 0 failures/skips усередині Qt cases; Workspace **29 pass**, X11 Workspace **6 pass** і partial Conflict Solver **4 pass**. Фактичний APT install із залежностями та X11 startup на чистому Ubuntu 24.04 і host Ubuntu 26.04 package verifier із upgrade simulation **18 → 20** пройшли. Докази — `build/verification/b114/`. Source/screenshot review проведено; повний upstream набір не повторювався.
 - Доставлений функціональний обсяг B114 завершено; актуальні обмеження розширених операцій перенесені до B116–B117. Збереження merge-топології понад можливості еталона є окремим розширенням, а не невиконаною обіцянкою B114.
 
-## B113 — Системна перевірка повноти та якості проти SmartGit
+## B113 — Системна перевірка повноти та якості Git-сценаріїв
 
 - Пряме уточнення користувача 2026-12-02: завершення має охоплювати функціональність еталона й самостійно знайдені прогалини, а не тільки сьогоднішні приклади.
-- Одразу запущено окремі аудити щоденних Git-команд, історії/rebase, файлів/stash/diff і навігації/налаштувань. Джерела — актуальний код, тести, inventory референсів і за потреби офіційна документація SmartGit; наявність команди на screenshot не доводить її поведінку.
+- Одразу запущено окремі аудити щоденних Git-команд, історії/rebase, файлів/stash/diff і навігації/налаштувань. Джерела — актуальний код, тести, inventory референсів; наявність команди на screenshot не доводить її поведінку.
 - Підтверджені прогалини: Stash недоступний для untracked-only; full stash блокується changed symlink; помилки Index write/Remove/config/upstream не перевіряються; Commit обходить hooks; історично видалена картинка підміняється сьогоднішнім Working; пошук не керує активним Unified renderer; relative CLI path і disabled hotkeys не зберігають очікувану поведінку. Окремих Worktrees manager, batch Cherry-pick/Revert та Reword merge-коміту бракує.
 - Після доставки 0.9.18 одразу запущено виконавців усіх цих областей. Наступна збірка 0.9.19; збірка та перевірки централізовані після source freeze.
 - Повторний перегляд History (`104710`) також виявив відсутність доступного GUI відновлення комітів із reflog (референс має Recyclable Commits). Окремому виконавцю одразу передано read-only browser із відновленням через нову гілку, без reset/checkout і зміни Index/Working.
 - Доставлено **0.9.19**: свіжі транзакції повного/partial Index, checked writes, symlink/untracked stash, асинхронний Commit/Amend із hooks та recovery, active-renderer search/navigation, історичні картинки, hotkeys/CLI paths; Worktrees manager, Reflog/Recover Commits, native batch Cherry-pick/Revert та merge Reword. Hook notes/selected-tree identity, orphan recovery ownership, no-commit repeated conflicts і поточний Skip scope також виправлені до доставки.
 - Пакет `build/packages/git-manager_0.9.19_amd64.deb`, SHA-256 `c252ebc360f7f0e0efd4c37c73bb00082c4dc00c23054bb4fb18af6f420bf5e4`. Фактичне встановлення із залежностями й X11 startup у чистому Ubuntu 24.04 та isolated host verifier із upgrade simulation 18 → 19 пройшли.
 - 35 вибраних CTest suites пройшли у своїх останніх запусках: початкові 34/35 та виправлений пов'язаний NativeReplay run 4/4. Workspace 25 pass; додатковий X11 пошук/large diff 4 pass; без skips. Докази — `build/verification/b113/`. Нових commit/push не було через недоступність Git metadata; старий успішний GitHub run не є перевіркою цих змін.
-- Залишок: generic Rebase --onto, selected historical-file Cherry-pick, mixed ordinary/mainline > 1 batch, merge-preserving Modify/Squash, реальні SSH/HTTPS та особиста перевірка. Загальна відповідність SmartGit ще не оголошена завершеною.
+- Залишок: generic Rebase --onto, selected historical-file Cherry-pick, mixed ordinary/mainline > 1 batch, merge-preserving Modify/Squash, реальні SSH/HTTPS та особиста перевірка. Перевірка повноти функціональності триває.
 
 ## Доставка B103–B112 — 0.9.18
 
@@ -140,7 +147,7 @@
 
 ## B103 — Завершити щоденні сценарії та прибрати глухі кути
 
-- Вимога користувача 2026-12-02: довести продукт до зручності SmartGit; усунути незрозумілі помилки без швидкого рішення, непрацюючі кнопки й незавершені переходи між операціями.
+- Вимога користувача 2026-12-02: покращити щоденну роботу з Git: усунути незрозумілі помилки без швидкого рішення, непрацюючі кнопки й незавершені переходи між операціями.
 - Розпочато аудит і виправлення окремими виконавцями: пояснення та дії у помилках; робочі Git-команди й recovery; доступність кнопок та оновлення стану. Головний агент перевіряє результати й централізовано збирає/перевіряє пакет після freeze.
 - Конкретні приклади останніх збоїв уточнюються паралельно з незалежним аудитом. Приймання — встановлюваний `.deb`, перевірені щоденні сценарії та особиста перевірка користувачем.
 
@@ -194,7 +201,7 @@
 - Репорт користувача 2026-11-05: Integrate Main не працює; це базовий і пріоритетний сценарій. Попередні зелені тести не доводять працездатності конкретного користувацького шляху.
 - Негайно запустити виконавця: відтворення від кнопки до actual Git state на тимчасових репозиторіях, виправлення й цільова регресія. Збірка, перевірка та доставка пакета централізовані після freeze.
 - Уточнення: користувач натискав пункт у dropdown. Причина підтверджена failing baseline: `aboutToShow` запускав async context read, а `applyFlowContext()` видаляв натиснутий QAction через `clear()` до mouseRelease. Відкритий список тепер зберігається; перебудова виконується після закриття меню й завершення QAction::triggered.
-- Окреме уточнення про Start Feature зняте користувачем: основна кнопка фактично показує Finish Feature. Read-only перевірка підтвердила configured parent і відсутність нових локальних parent commits; робочий репозиторій не використовувався для пробних інтеграцій. Для появи Integrate важливий configured parent фічі, а не довільна production branch.
+- Окреме уточнення про Start Feature зняте користувачем: основна кнопка фактично показує Finish Feature. Для появи Integrate важливий configured parent фічі, а не довільна production branch.
 - Доставлено `build/packages/git-manager_0.9.12_amd64.deb`, SHA-256 `d043659ec4b7312d90c847b47b30ae1566a6aaed8b9f30e42c2bd3bdff526cfc`. Package verifier перевірив launcher, engine, runtime/startup та apt simulation. FlowToolbar **17 pass**, ToolbarMenus **7 pass**, без failures/skips: actual dropdown press → async refresh → release → Run → parent/feature blobs, Full/Light × Main/History; автоматичний base→feature context без ручного refresh. Logs `/tmp/git-manager-b090-{regression-before.txt,final-tests.log,package-verify.log}`. Особисте схвалення користувача очікується.
 
 ## B089 — Недоступний remote досі не позначається
@@ -252,7 +259,7 @@
 ## B077–B080 — Стабільність панелей, rebase Push, видалені remote-гілки, New Feature
 
 - B077: під час комітів вікно й панелі самовільно змінюють розміри; зберігати геометрію користувача при refresh/commit.
-- B078: non-fast-forward після rebase не означає нові remote-правки. Приклад користувача: `7cb04c5b` і `ac8f07cf` мають ідентичні правки за range-diff. Потрібні Fetch, review і явний Force Push із lease; без автоматичного force та без безумовної поради merge.
+- B078: після rebase локальний і віддалений коміти можуть мати різні ID та еквівалентні правки за range-diff. Після відмови non-fast-forward потрібні Fetch, перегляд відмінностей і явний Force Push із lease.
 - B079: відсутні remote-гілки не блокують Fetch; review дозволяє явно видалити навіть unmerged local branch; видалені remote refs мають зникати з дерева.
 - B080: New Feature — звичайне текстове Name на всю ширину, вдвічі вужчий діалог, без Advanced Options.
 - Чотирьох medium-виконавців запущено одразу; збірка й цільові перевірки централізовано після freeze. Особиста перевірка ще очікується.
@@ -260,9 +267,9 @@
 
 ## B074–B076 — Усі помилки діалогами, upstream і звичайний Fetch
 
-- Прямі репорти користувача після 0.9.4: Pull preflight лишав причину лише в Output; local feature/smart-actions не мав upstream попри origin branch; технічний Prune and Review на ordinary Fetch незрозумілий. Виконавців запущено одразу; документацію оновлено після доставки.
+- Прямі репорти користувача після 0.9.4: Pull preflight лишав причину лише в Output; локальна feature-гілка не мала upstream попри origin branch; технічний Prune and Review на ordinary Fetch незрозумілий. Виконавців запущено одразу; документацію оновлено після доставки.
 - B074: common sink для actual `LogEntry::Error`, збережені reason/details/context, Copy Error/Show Output, queued worker snapshots, aggregation та no duplicate specialized dialogs. Inline-only actual failures Clone/Init, Flow/rebase/subtree/bisect/reset/rename, редакторів/conflict solver/LLM також підключені. Фонові actual failures показуються; Cancel не Error. LogErrorDialogs **12 pass**, OperationErrors **18**; BranchNaming та IndexEditorDeletion пройшли.
-- B075: root відновив actual workspace upstream на origin/feature/smart-actions (попередній CLI Push root був без `-u`). App Push уже налаштовував upstream після успіху; додано guarded Track and Pull для cached same-name origin branch з перевіркою refs/config locks та snapshot. BranchTracking **24 pass**; PushWorkflow і CommitWorkflow пройшли після дозволу localhost у sandbox.
+- B075: для опублікованої через CLI гілки без upstream відновлено tracking. App Push уже налаштовував upstream після успіху; додано guarded Track and Pull для cached same-name origin branch з перевіркою refs/config locks та snapshot. BranchTracking **24 pass**; PushWorkflow і CommitWorkflow пройшли після дозволу localhost у sandbox.
 - B076: один review відсутніх remote branches з Keep Local Branches / Delete Selected, без Prune and Review. Локальний marker `deleted on remote` після confirmed Fetch, unchanged keep-list не питає знову; atomic deletion reviewed local+stale cached ref з guards, permanent fetch pruning preference не змінюється.
 - Доставлено `build/packages/git-manager_0.9.5_amd64.deb`, actual launcher/runtime/engine/icon/apt upgrade verification пройшли. SHA-256 `a17f0afa97aa7cb314287d1d2495246260216b773b1442edcef4d758c8d46792`. Нова особиста перевірка користувачем ще очікується.
 
@@ -354,7 +361,7 @@
 
 ## B014 — Заміна пробілів у назвах гілок
 
-- Пряме побажання користувача: опція в конфігурації для заміни пробілів заданим символом при іменуванні гілки, як у SmartGit.
+- Пряме побажання користувача: опція в конфігурації для заміни пробілів заданим символом у назві гілки.
 - Реалізувати явне вмикання й налаштовуваний replacement (типовий приклад `-`); охопити звичайне створення/перейменування гілок і Git Flow. Залишити кінцеву перевірку коректності Git ref, не змінювати вже наявні гілки або префікси приховано.
 - Статус: реалізовано й перевірено, `cc5167b0`. General checkbox + replacement, default off/`-`; helper змінює видимий input зі збереженням cursor, New/Rename та Flow Start, кінцева Git ref validation. Existing refs/Flow prefixes не змінюються. BranchNaming 6 pass із реальними create/rename/Flow Start на temp repos; `/tmp/git-manager-revision5-BranchNaming-final.log`. Скриншоти General та назви переглянуті. Включено до перевіреного пакета revision 5.
 
@@ -471,13 +478,13 @@
 ## B017 — Tracking-позначка біля локальної гілки
 
 - Побажання користувача: коротка inline-позначка на кшталт `development = origin` у дереві гілок. Screenshot `.reference/codex-clipboard-7pJfKK.png`.
-- Показувати upstream/remote та стан синхронізації без відкриття властивостей; зберегти наявні Lucide icons, branch hierarchy і наскрізний фільтр. Точне значення непідписаних символів SmartGit ще не доведене скриншотом; уточнити за первинною документацією перед копіюванням семантики. Локально можна обчислювати точні equal/ahead/behind/diverged/missing states з refs без мережевих запитів.
+- Показувати upstream/remote та стан синхронізації без відкриття властивостей; зберегти наявні Lucide icons, branch hierarchy і наскрізний фільтр. Точне значення непідписаних символів на скриншоті потребує уточнення. Локально можна обчислювати точні equal/ahead/behind/diverged/missing states з refs без мережевих запитів.
 - Статус: реалізовано, BranchTracking — 4 pass (`/tmp/git-manager-revision6-tracking.log`). Equal/ahead/behind/diverged/missing та counts; async read-only worker, generation/cancel, selection/filter/icons збережені. Увійшло до перевіреного пакета revision 6.
 
 ## B018 — Колір локальних неопублікованих комітів у графі
 
 - Побажання користувача: кольором легко відрізняти локальні коміти від remote у графі, як у `.reference/codex-clipboard-YHFSs3.png`.
-- Окрема візуальна ознака локально відомих unpublished commits (reachable local, not reachable known remote refs), узгоджена з поточною палітрою та selection, без втрати топології/refs. Не стверджувати live стан сервера без fetch; перевірити точне значення в документації SmartGit перед копіюванням. Обидві перспективи, main graph та graph picker не мають розходитися за семантикою.
+- Окрема візуальна ознака локально відомих unpublished commits (reachable local, not reachable known remote refs), узгоджена з поточною палітрою та selection, без втрати топології/refs. Не стверджувати live стан сервера без fetch. Обидві перспективи, main graph та graph picker не мають розходитися за семантикою.
 - Статус: реалізовано й перевірено: CommitPublication — 3 pass (`/tmp/git-manager-revision6-publication-final.log`), pages/filter/Main/History/picker, known remote reachability та оновлення refs, exact index/config/Working bytes. Переглянуті screenshots; класифікація worker/cached/bounded, без обходу історії у paint. Включено в `ffbd54f6`, увійшло до перевіреного пакета revision 6.
 
 ## B019 — Меню Fetch на кнопці Fetch
@@ -485,9 +492,9 @@
 - Пряма вказівка користувача: перенести dropdown із Pull на Fetch; прибрати пункт Fetch із dropdown, оскільки основна кнопка вже виконує цю дію. Залишити Fetch All і Fetch More….
 - Статус: реалізовано. Меню на Fetch, тільки Fetch All / Fetch More…; Pull без меню. Default toolbar отримує Fetch, міграція стосується лише точного старого default; власний набір збережений. RemoteActions dropdown slot — 3 pass, Workspace toolbar migration/persistence — 3 pass (`/tmp/git-manager-revision6-fetch-menu.log`, `toolbar.log`). Увійшло до перевіреного пакета revision 6.
 
-## B020 — Впізнавані образи команд SmartGit у стилі Lucide
+## B020 — Впізнавані образи команд у стилі Lucide
 
-- Користувачеві поточні іконки здаються незвичними й не завжди очевидними. Відтворити образи команд із референсів SmartGit у поточному єдиному монохромному стилі Lucide; почати з основного toolbar.
+- Користувачеві поточні іконки здаються незвичними й не завжди очевидними. Відтворити образи команд із наданих знімків екрана у поточному єдиному монохромному стилі Lucide; почати з основного toolbar.
 - Переглянути відповідні локальні референси й узгодити glyph із реальною командою. Власні SVG мають використовувати той самий stroke/viewBox/currentColor, світлу/темну палітру та disabled state. Наявну атрибуцію Lucide зберегти.
 - Уточнення користувача: не змінювати всі іконки; користувач надасть конкретний список. До цього B020 очікує уточнення, SVG та mappings не змінювати.
 - Остаточний список: Stage, Unstage, History Perspective, усі Git Flow (адаптивні стани й розширені дії), Rebase, Merge, Amend Commit. Інші іконки залишити.
@@ -513,7 +520,7 @@
 
 ## B024 — Fetch More для гілок та окремий Set Depth
 
-- Звірка з [первинною документацією SmartGit](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Repository/Managing-Remotes) виявила помилку попередньої інтерпретації: Fetch More вибирає додаткові remote branches (плюс optional unshallow), Set Depth окремо керує absolute depth. Старий Fetch More показував лише depth і не працював для повного narrow clone.
+- Уточнено призначення команд: Fetch More вибирає додаткові remote branches (плюс optional unshallow), Set Depth окремо керує absolute depth. Старий Fetch More показував лише depth і не працював для повного narrow clone.
 - Fetch More має read-only advertisement/Cancel, явний вибір heads, canonical remote-tracking destinations і додавання обраних mappings до майбутніх Fetch лише після успіху. Existing fetch configuration зберігається; remote URL і ordered mappings повторно звіряються під config lock.
 - History operations не повинні рухати локальні гілки через custom configured destinations: вони використовують canonical mappings джерел refs/heads. Set Depth дозволяє deepen/shorten або unshallow. Fetch dropdown лишається з двома пунктами, як прямо просив користувач; Set Depth — у Remote і configurable toolbar.
 - Статус: завершено в `e5107ecb`. RemoteHistory — 8 pass локальних сценаріїв і 3 actual loopback transport (`/tmp/git-manager-revision7-{remote-history-final,depth-transport-final}.log`). Read-only Cancel, вибір додаткової гілки, future Fetch, insteadOf, stale URL/mappings/configlock, failed network/symbolic destination, 2→5→3→complete, custom local destination invariants і close-active-query перевірені. Native passive updates виправлено transient remote, не лише зміною refspec labels. Screenshots Fetch More/Set Depth переглянуті.
@@ -530,14 +537,13 @@
 - Branch / контекст коміту → Rebase Interactively From: повний вибраний діапазон oldest→HEAD, Pick/Reword/Edit/Squash/Fixup/Drop і перестановка. Root підтримується явно; merges flatten лише з підтвердженням, відомі published commits — з окремим підтвердженням. Не обрізати план мовчки.
 - Native Git sequencer лишається джерелом стану. Reopen, Continue/Skip/Abort, staging конфліктів і Amend Paused Commit працюють через native Git, без автоматичного Push і без старого libgit2 rebase dispatcher. Користувацьке повідомлення — дані, а не виконуваний shell.
 - Захист ignored bytes і shallow ancestry обов'язковий. Окремий Author editor, Split commit та quick shortcuts залишаються наступною роботою.
-- Джерело поведінки: [SmartGit Rebase Interactive](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Branch/Rebase-Interactive).
 - Результат: реалізовано. InteractiveRebase основний прогін 10 pass; final external native session slot 3 pass після fixture quoting fix. NativeHistoryRoutes 5 pass: Commit focus/native Continue/Abort, очікування завершення worker, збереження draft та явна undoable заміна operation message. Ignored/untracked/flags, shallow parent, missing manifest Abort та no-push invariants перевірені. Screenshots plan/recovery переглянуті; Author/Split залишаються відкритими.
 
 ## B027 — Bisect із відновленням сесії
 
 - Branch → Bisect: вибір good/bad через граф, Mark Good/Bad/Skip, first bad або чесний ambiguous result, reopen, Reset до початкової гілки. Підтримати linked worktree й non-ancestor good/bad.
 - Owned session використовує native `--no-checkout` + guarded checkout зі збереженням ignored/untracked bytes; після невдалого checkout доступний Retry. Зовнішні checkout-mode сесії теж відкриваються з guarded Reset.
-- Джерела: [Git bisect](https://git-scm.com/docs/git-bisect), [SmartGit Bisect](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Bisect).
+- Джерело: [Git bisect](https://git-scm.com/docs/git-bisect).
 - Результат: реалізовано, BisectWorkflow 15 pass без skips. Реальні ancestor/non-ancestor, ambiguous skip, dirty/stale/locks/flags, ignored Retry, external session, linked-worktree Reset та UI Start/Cancel/reopen/Mark/Reset перевірені. Screenshot переглянутий; активна сесія позначена в головному вікні.
 
 ## B028 — Subtree Add/Pull/Split/Push
@@ -545,14 +551,13 @@
 - Чинний статус: core operations та навігація/integration з B030 реалізовані. Subtree Reset явно відкладений користувачем; увесь напрям має найнижчий пріоритет. Історичні відкриті пункти нижче не відновлюють цю роботу.
 - Remote → Subtree: native Add/Pull у явну relative folder, optional new remote/local subtree branch, full/squash; Split із annotation/rejoin, fast-forward local branch; explicit no-force Push split commit до вибраної remote branch.
 - Зберігати working/index поза дозволеною операцією, перевіряти snapshot повторно після confirmation, залишати native merge conflict для звичайного resolution/Abort. Discovery existing native trailers виконується асинхронно.
-- Окрема subtree navigation category, root graph markers і точна SmartGit Reset semantics лишаються відкритими; не підміняти їх довільним destructive reset.
-- Джерело: [SmartGit Subtrees](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Repository/Subtrees).
+- Окрема subtree navigation category, root graph markers і точна семантика Subtree Reset лишаються відкритими; не підміняти їх довільним destructive reset.
 - Результат: core operations реалізовані, SubtreeWorkflow 7 pass без skips. Full/squash round trips на локальному bare remote, split index, annotation/rejoin, rejected no-force Push, retained Pull conflict, prefix/native BRE ambiguity, BISECT_START guard, linked worktree й Cancel перевірені. Screenshot Add переглянутий; навігація й Reset залишаються відкритими.
 
 ## B029 — Edit Author, Split Commit і швидкі дії історії
 
 - Чинний статус: Author/Split і reviewed Step реалізовані в R9/R10; старе обмеження Step початкового етапу усунено продовженням R10 нижче. Довготривалий Split після GC захищений B032.
-- Продовження B026 за [первинним описом SmartGit](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Branch/Rebase-Interactive): author вибраного історичного коміту; Modify із можливістю Step; Split із початковими змінами в Index, послідовними частинами й попередженням про відсутні частини перед фінальним Continue.
+- Продовження B026: author вибраного історичного коміту; Modify із можливістю Step; Split із початковими змінами в Index, послідовними частинами й попередженням про відсутні частини перед фінальним Continue.
 - Швидкі Modify/Split/Edit Message/Edit Author/Squash Selected мають заповнювати той самий перевірюваний native plan, без запису Git до Rebase. Старий squash-merge позначити однозначно, не плутати з об'єднанням комітів історії.
 - Split має підтримати root без синтетичного зайвого коміту, reopen/Abort, збереження не пов'язаних bytes та явні Continue Anyway / Put Changes Into Index. Перевірки — тільки temp repositories.
 - Статус: core-сценарії завершено; межі Step наведені нижче.
@@ -569,7 +574,7 @@
 - Folder-only subtree вибирає історію prefix; при поверненні до звичайної гілки відновити попередній path filter, зберігши ручні зміни фільтра користувачем. Не створювати фальшиві Git references.
 - Статус: навігація реалізована. Точна Reset semantics та автоматичний subtree-aware Merge/Cherry-pick лишаються окремими прогалинами.
 - Результат: реалізовано в `89a9109d`, SubtreeNavigation 6 pass без skips: full/squash imports, genuine refs/контекст/фільтр, Main/History root markers, late metadata reset без втрати historical selection, cache/shallow refresh із незмінними refs. Screenshots переглянуті. Raw libgit2 header відрізняє root від shallow graft; Watcher стежить за shallow. Увійшло до перевіреного пакета revision 9.
-- Продовження R11 у роботі: generic Merge/Cherry-Pick мають розпізнавати subtree source та застосовувати explicit prefix; full/squash import, commit/no-commit/squash modes, native pending/Commit/Abort/reopen. Невизначена або неоднозначна subtree identity не повинна мовчки переходити до root merge. Точний SmartGit Reset досі не доведений [офіційним описом](https://docs.syntevo.com/SmartGit/Latest/Manual/GUI/Repository/Subtrees); staging-only restore не підміняє цей пункт.
+- Продовження R11 у роботі: generic Merge/Cherry-Pick мають розпізнавати subtree source та застосовувати explicit prefix; full/squash import, commit/no-commit/squash modes, native pending/Commit/Abort/reopen. Невизначена або неоднозначна subtree identity не повинна мовчки переходити до root merge. Точна семантика Subtree Reset досі потребує уточнення; staging-only restore не підміняє цей пункт.
 - Реалізовано й перевірено R11: SubtreeIntegration **13 pass**, SubtreeWorkflow **11**, RemoteActions Sync/Pull **12**, нуль skips. GUI проходить full/squash pending Merge Commit і conflict Cherry-pick Commit/Abort, Cancel та незмінний remote при auto-push preference. Виправлено реальний stale libgit2 index після зовнішнього native resolution: pending Commit виконує checked force reload, перевіряє конфлікти й комітить actual staged blobs. Abort зберігає outside staging або відмовляє до запису; staged rename guard має --no-renames. Reset лишається відкритим.
 
 ## B031 — Git Flow remote Track і явний Start fetch
@@ -598,7 +603,7 @@
 
 ## B035 — Hide View та окреме вікно Output
 
-- Window reference `111319` підтверджує Hide View із поверненням через Focus. Окремий Output зі збереженням того самого журналу й поверненням у workspace — розширення чинного пункту parity-таблиці; screenshot сам по собі не доводить окремого SmartGit Output. Не ламати 4/3 секції Main/History, Maximize/Restore, зміну репозиторію та повторне відкриття.
+- Window reference `111319` підтверджує Hide View із поверненням через Focus. Окремий Output зі збереженням того самого журналу й поверненням у workspace — розширення чинного пункту parity-таблиці; screenshot сам по собі не доводить наявності окремого вікна Output. Не ламати 4/3 секції Main/History, Maximize/Restore, зміну репозиторію та повторне відкриття.
 - Статус: реалізовано й перевірено R11. WorkspacePanels **7 pass** + фінальна root coverage **4**, чинний Workspace focus/maximize/navigation/output **19**; нуль skips. Hide Files звільняє порожні containers, History metadata повертаються; inactive Attach очищає hidden flag правильного owner. Output використовує той самий LogModel, forwarding cancel/copy/live updates і збереження mode/geometry. Первинні focus failures — offscreen parent activation у fixture, production focus logic не змінена. Screenshot QA виявила pending root splitter relayout: перед grab тепер чекаємо hidden-child size 0 та суцільного visible coverage; оновлені Main/History зображення переглянуті, порожньої області немає.
 
 ## Прямі правки користувача — пріоритет після зауваження про Git Flow
@@ -662,11 +667,10 @@
 ### B046 — Падіння під час merge master у dev
 
 - Репорт користувача 2026-10-24: під час merge `master` у `dev` встановлений `/usr/bin/git-manager` аварійно завершився із Signal 11 (SEGV). Точний етап merge, наявність конфліктів і стан репозиторію після падіння не встановлені.
-- Coredump: 2026-10-24 10:10:27 EEST, PID `185774`, архітектура AMD x86-64; systemd повідомляє про збережений core (28.2M).
-- Шлях із репорту: `/var/lib/systemd/coredump/core.git-manager.1000.af21f3f6ae0541fbbb329ae5d63d4ab0.185774.1792825827000000.zst`.
-- Наданий stack trace головного потоку: `#0 0x0000591c5c4286c0 n/a (n/a + 0x0)`; `#1 0x0000591c462aea88 n/a (/usr/bin/git-manager + 0x90ca88)`. Символізованого backtrace немає; причина не визначена. У списку модулів — Qt 6.10.2, Wayland і KDE Breeze; причинного зв'язку не встановлено.
-- Додатковий apport-репорт користувача зі signature `[heap]+552a6c0`, executable offsets `772229`, `772325`, `5c65a4`, `751049`, `5ed5bc`, `1116b6`, `112af3`, `105774` **точно збігається** з `StacktraceAddressSignature` у `/var/crash/_usr_bin_git-manager.1000.crash` (Date 2026-10-24 10:10:27, package 0.9.0). Це той самий B046, а не нове підтверджене падіння.
-- Coredump зіставлено з ELF правильно: apport offsets відраховані від executable mapping, не ELF load base. Signature `+772229` відповідає ELF `+83b229`; точний fingerprint інструкцій і caller frames визначають ланцюг `git_refdb_lookup` → `git_refdb_resolve` → `git_merge_analysis` → `AnnotatedCommit::analysis` → відкладений `RepoView::merge`. Lookup HEAD використовував звільнений приватний repository/refdb handle picker, звідси стрибок у heap. Матеріали `/tmp/git-manager-b046-{gdb,caller,frames,repo}.txt` і core збережені локально.
+- Systemd зберіг core процесу x86-64 після SIGSEGV.
+- У початковому stack trace головного потоку бракувало символів. Наявність Qt, Wayland та KDE Breeze у списку модулів не встановлює причину падіння.
+- При зіставленні signature та executable offsets додатковий apport-репорт відповідав цьому самому падінню версії 0.9.0.
+- Під час зіставлення core з ELF потрібно відраховувати apport offsets від executable mapping. Caller frames виявили причину: відкладений merge виконував lookup HEAD через уже звільнений repository/refdb handle діалогу вибору коміту.
 - Повідомлення apport про obsolete `libsystemd0`/`libudev1` — перевірка версій пакетів, не доведена причина цього SIGSEGV. Не вважати оновлення цих бібліотек виправленням помилки застосунку.
 - Результат реалізації 2026-10-25: `CommitGraphPicker::target()` перевідкриває вибраний OID у довготривалому GUI repository; `AnnotatedCommit` утримує сильного власника Repository протягом власного життя. CommitGraphPicker **6 pass**, MergeTarget **9 pass**, без skips: перевірено owner identity, annotation після знищення reader, знищення справжнього dialog/picker до queued merge із allocation churn, фактичні trees/parents та сторонні bytes. Лог `/tmp/git-manager-backlog-integration-tests.log`; пакет із виправленням ще готується.
 
@@ -707,7 +711,7 @@
 
 Це відкриті завдання на виправлення. Попередні позначки «не розпочато за вказівкою користувача» описують лише історичний стан запису, а не заборону виправлення. Нижче — результати перевірки поточного коду; runtime встановленої збірки окремо не відтворювали, крім аналізу збереженого core. У робочому дереві вже є сторонні незавершені зміни RepoView/OperationErrors; під час цієї діагностики їх не змінювали.
 
-- **B046:** coredump прочитаний через gdb. Головний потік: невідомий target `0x591c5c4286c0`, далі executable frames, потім `QFutureWatcherBase::event` і Qt event loop. Отже, crash відбувся під час доставки завершення асинхронної задачі; dangling callback/object — напрям перевірки, не доведена причина. Installed binary stripped; його build ID `ebdb7b2544f38a430e005bc0448e1009f0995034` відрізняється від поточного `build/release/git-manager` (`00d62f4b5fc8d618ff015b254f0fbbdc166388df`). Не символізувати адреси іншою збіркою. Для точного source frame потрібен matching unstripped binary/debug symbols; core збережений. Системний короткий trace мав лише два frames, gdb розгорнув ланцюг до Qt event loop.
+- **B046:** початковий аналіз core показав падіння під час доставки результату асинхронної задачі через Qt event loop. Для символізації stripped binary потрібні символи з тим самим build ID. Остаточну причину наведено в описі B046.
 - **B047:** `ReferenceModel::trackingText()` уже вміє показувати `? … (missing)` для `%(upstream:track) == [gone]`. Це стан локального cache: без prune видалена на сервері гілка може залишатися в refs/remotes і не отримати позначку. `RepoView::fetch()` передає налаштований prune у `Remote::fetch()`, де він стає `GIT_FETCH_PRUNE`; автоматичної пропозиції видалити відповідні локальні гілки в перевіреному ReferenceView немає. Потрібні надійне виявлення remote deletion, явна пропозиція cleanup та захист незлитої роботи.
 - **B048:** у файлових TreeView/DoubleTreeWidget немає підключення double-click до окремого resolver. `DoubleTreeWidget` маршрутизує conflicted patch у Unified; `DiffView/FileWidget` double-click лише згортає/розгортає diff. Окремий resolver — відсутній сценарій, а не приховане готове вікно. Потрібні окремий діалог і маршрут із конфліктного файла.
 - **B049:** `CommitEditor` має Abort Merge, але він знаходиться всередині окремого Commit dialog; `updateButtons()` показує його за merging state. Головний workspace не отримує потрібну постійну смугу recovery. Звичайний merge завершується Commit; Flow Continue/Abort існують у `GitFlowDialog::reload()`, їх enabled state визначається pending recovery та engine, без перевірки відсутності конфліктів для Continue на цьому рівні. Потрібне видиме керування в workspace з правильним маршрутом до власника операції й фактичним станом готовності.
@@ -718,15 +722,15 @@
 
 ### B064 — Показувати відставання origin від локалі прямо в журналі
 
-- Новий референс користувача `.reference/Screenshot_20261025_113612.png` (2026-10-25) переглянуто. Текстовий опис: мітка локальної `feature/ci-cd` стоїть на верхньому коміті; окрема мітка `origin` — на нижчому коміті. Два коміти вище origin та ребро між ними помаранчеві, історія нижче — сіра. Так прямо видно відстань між локальним tip і remote tip, а не лише лічильник біля гілки.
+- На референсі від 2026-10-25 мітка локальної гілки стоїть на два коміти вище за мітку її upstream. Ці коміти та ребро між ними помаранчеві, спільна історія нижче — сіра.
 - Вимога: позначати розрив origin і локальної гілки в журналі за цим референсом: окремі refs на їхніх фактичних комітах і зрозуміле забарвлення outgoing ділянки. Для протилежного напрямку врахувати B050 (зелені incoming коміти); screenshot підтверджує саме локальне випередження, а не поведінку diverged histories.
 - Перевірка коду: `CommitList` уже має orange local-only/gray other, але класифікує reachable від усіх local refs мінус усі remote refs; це не тотожне різниці поточної гілки та її origin upstream. `ReferenceModel::trackingText()` показує ahead/behind/diverged числа в дереві гілок — це інше місце й не заміна позначень у журналі. Потрібно звірити label placement і scope забарвлення з active branch/upstream, включно з однаковими tips і розходженням історій.
 - Результат 2026-10-25: окремі refs стоять на фактичних tips, outgoing ділянка помаранчева, incoming зелена, спільна нейтральна. Scope actual HEAD/configured upstream, а не всі local мінус усі remote. CommitPublication **8 pass**, без skips; screenshots Main/History переглядаються перед передачею пакета.
 
-### B063 — Checkout links-resolving → ci-cd: непомітна відмова через staged changes
+### B063 — Checkout не пояснює відмову через staged changes
 
-- Репорт користувача 2026-10-25: неможливо перемкнутися з `feature/links-resolving` на `feature/ci-cd`.
-- Причина конкретного випадку підтверджена: є 7 staged paths (3 Modified, 4 Added), зокрема `AGENTS.md`; цільова гілка також змінює цей файл. Native `git read-tree --dry-run -m -u HEAD refs/heads/feature/ci-cd` відмовив: `Entry 'AGENTS.md' would be overwritten by merge. Cannot merge.` Dry-run не перемикає HEAD, не переписує index/Working; його запуск потребував тимчасового index.lock. Merge/bisect session і pre-existing index.lock відсутні; ci-cd не зайнята іншим worktree.
+- Репорт користувача 2026-10-25: checkout іншої локальної гілки завершується відмовою.
+- Причину підтвердив пробний checkout: цільова гілка змінює файл, який уже має staged changes. Dry-run залишає HEAD, index і Working без змін, але тимчасово бере index.lock. Конфлікту з іншою Git-операцією або worktree не виявлено.
 - UI-проблема: `RepoView::checkout()` записує помилку й список conflicts лише в LogEntry, а пропозицію stash — посиланням усередині Output. Видимого діалогу відмови немає. `ReferenceView::checkout()` безумовно emit checkedOut навіть після невдалого checkout, що також не відображає реальний результат.
 - Очікування: видиме пояснення, які локальні зміни блокують checkout, і явний безпечний вибір Commit / Stash та перемкнутися / Cancel. Не відкидати чи переносити незакомічені зміни мовчки; зберегти staging. `checkedOut`/selection відображають лише успіх. Робочі зміни користувача під час діагностики не чіпали.
 - Результат 2026-10-25: видимий діалог із причиною/files/details і Commit Changes… / Stash and Checkout / Cancel. Commit зберігає draft/partial staging; Stash перевіряє snapshot і target повторно та лишає saved stash доступним. Сигнал checkout лише за успіху. OperationErrors **14 pass**, без skips; перевірено зміну target під час stash та збережені bytes/index. Новий пакет готується.
@@ -734,7 +738,7 @@
 ### B062 — Rename локальної гілки не працює з дерева гілок
 
 - Репорт користувача 2026-10-25: Rename у гілках не працює, локальну гілку неможливо перейменувати.
-- Уточнення конкретного випадку: знайдено локальну `feature/links-resolving` у робочому репозиторії користувача; read-only `symbolic-ref --short HEAD` підтвердив, що це **поточна гілка**. Отже, для цього репорту причина встановлена: `ReferenceView` забороняє Rename для `ref.isHead()`, а legacy `BranchTableModel::flags()` також не дозволяє редагування Name поточної гілки. Це UI-обмеження, не заборона Git на перейменування поточної гілки. Гілку під час діагностики не змінювали.
+- Read-only перевірка підтвердила, що для перейменування вибрана поточна гілка. ReferenceView забороняє для неї Rename, а попередній діалог вимикає поле Name. Git підтримує перейменування поточної гілки.
 - Перевірка коду: ПКМ Rename у `ReferenceView::contextMenuEvent()` відкриває `configureSettings(ConfigDialog::Branches)` і `editBranch(ref.name())`, а не спеціальний `RenameBranchDialog`. Для поточної гілки дія явно вимкнена через `rename->setEnabled(!ref.isHead())` — підтверджена причина недоступності Rename на current local branch.
 - Верхнє Branch → Rename Branch має інший шлях `RepoView::promptToRenameBranch()` → `RenameBranchDialog` → `git::Branch::rename()` → `git_branch_move`. У спеціальному діалозі результат rename і помилка backend ігноруються, тоді як accepted закриває діалог; можлива мовчазна відмова. Для непоточної гілки точний failure користувача ще не відтворено.
 - Очікування: робоче перейменування локальної гілки без переходу в загальні налаштування, включно з поточною гілкою там, де Git дозволяє; однакова поведінка ПКМ і меню Branch, видимі помилки без передчасного закриття, актуальне дерево й tracking після успіху. Перевірити на тимчасових fixtures current/noncurrent branch, duplicate/invalid name та гілку, зайняту іншим worktree.
@@ -758,7 +762,7 @@
 
 - Репорт користувача 2026-10-25: **Discard не працює**. Конкретний вхід (toolbar, ПКМ файла чи кнопка diff) і тип вибраної зміни поки не уточнені; не вважати доведеною відмову всіх трьох шляхів.
 - Уточнення користувача: **виділяє всі файли й натискає Discard, але скидається лише один**. Потрібен повний результат для всього явно вибраного набору, а не мовчазна часткова обробка.
-- Read-only перевірка одразу після уточнення: у робочому репозиторії залишилися чотири untracked файли (ті самі нові файли з попереднього staged набору); tracked/index changes більше не показуються. Це підтверджує залишок нових файлів після дій користувача, але без snapshot безпосередньо перед натисканням не доводить кількість реально оброблених файлів чи автора зміни стану. Поточний код виділення `DoubleTreeWidget::selectedFiles()` збирає всі selectedRows обох списків, не лише current row; явного обмеження до одного файла тут немає. Натомість фільтрація `handlePath()` виключає Added/Untracked із modified, а force checkout HEAD не видаляє залишені нові untracked bytes. Це підтверджена прогалина для mixed selection. Перед видаленням нових файлів потрібне явне destructive confirmation, із точним переліком і збереженням сторонніх untracked.
+- Після Discard залишилися untracked-файли. Без початкового snapshot кількість оброблених файлів невідома. Поточний код виділення `DoubleTreeWidget::selectedFiles()` збирає всі selectedRows обох списків, не лише current row; явного обмеження до одного файла тут немає. Натомість фільтрація `handlePath()` виключає Added/Untracked із modified, а force checkout HEAD не видаляє залишені нові untracked bytes. Це підтверджена прогалина для mixed selection. Перед видаленням нових файлів потрібне явне destructive confirmation, із точним переліком і збереженням сторонніх untracked.
 - Перевірка коду по гарячих слідах: toolbar → `RepoView::discardSelection()` → `FileContextMenu` action `file.discard` → confirmation → `Repository::checkout()` для відібраних paths. Кнопка diff має окремий шлях `revertWorkdirBlock()` з перевіркою snapshot і власним повідомленням помилки.
 - Підтверджене обмеження: `isDiscardSelectionEnabled()` допускає лише Modified/Deleted, а `FileContextMenu::handlePath()` також ігнорує Added/Renamed/Copied/Typechange/Conflicted. Для таких tracked changes дія не виконується/недоступна; untracked має окремий Remove. `discardSelection()` мовчки виходить при невідповідності guard або не знаходить enabled action, без пояснення користувачу.
 - Ще один підтверджений source defect: рекурсивний `handlePath()` збирає вміст лише наявних директорій через QDir. Видалена цілком директорія вже не є `isDir()`, а exact path не має file patch — її видалені descendants не потрапляють до modified. Це пояснює відсутність Discard для вибору такого каталогу; відповідність конкретному репорту ще не встановлена.
@@ -816,13 +820,13 @@
 
 ### B052 — Незрозуміле Native result: -11 для remote-операції
 
-- Репорт користувача 2026-10-24: застосунок показав повідомлення `Source: refs/heads/feature/ci-cd`, `Destination: refs/heads/feature/ci-cd`, `Remote: origin`, `Native result: -11`.
+- Репорт користувача 2026-10-24: під час Push журнал показав refspec операції та Native result: -11 без пояснення причини.
 - Уточнення користувача: журналу в нього немає. Діагностика помилки має бути доступна в самому застосунку з можливістю скопіювати подробиці; не вимагати від користувача відсутнього журналу.
 - Read-only діагностика за окремим дорученням користувача: джерело повідомлення — Push у `RepoView.cpp`, результат походить із `git_remote_push` (`Remote.cpp`). У bundled libgit2 `GIT_ENONFASTFORWARD = -11` (`dep/libgit2/libgit2/include/git2/errors.h`): це відмова non-fast-forward, **не сигнал SIGSEGV**. Попереднє припущення про subprocess crash спростоване. Потрібне зрозуміле пояснення розходження історій замість голого коду; force push не пропонувати як автоматичне виправлення.
 - Прямі вимоги користувача: (1) описова, зрозуміла помилка замість внутрішнього коду; (2) конкретна пропозиція виправлення, що відповідає фактичному стану історій, із явною дією користувача.
 - Важливе уточнення сценарію: користувач увімкнув **Fetch changes before integrate**, виконав інтеграцію, але наступний Push отримав non-fast-forward. Під час майбутньої діагностики перевірити, що Fetch справді виконався, які refs оновив, що саме інтегрувалося (configured parent чи upstream поточної feature), чи включено remote feature tip у локальну історію та чи змінювався remote між Fetch і Push. Це напрями перевірки, а не встановлені причини. UI має пояснювати охоплення Fetch/Integrate й пропонувати безпечне узгодження з фактичним push destination; не видавати виконаний Fetch за гарантію можливості Push.
-- Пошук наявних записів: user journal і coredumpctl містять ранковий crash B046 о 10:10, але окремого запису Push після 10:11 для `_COMM=git-manager` немає. У `~/.local/share/Git Manager` знайдено лише `user.dic`, файлового журналу операції не знайдено; LogModel/RemoteCallbacks утримують діагностику в пам'яті. Фактичні local/remote refs у користувацькому репозиторії не перевіряли.
+- Журнал системи не містив запису про цей Push. LogModel і RemoteCallbacks зберігали діагностику в пам’яті.
 - Повідомлення має зрозуміло називати операцію, причину відмови/аварії та відомий фактичний результат, а не залишати користувачеві лише внутрішній числовий код і refs. Не стверджувати успіх чи незмінність remote без перевірки.
-- Підтверджений сценарій: чиста `feature/ci-cd` містила merge configured parent, але не містила чотирьох комітів remote feature. Після свіжого Fetch звичайний merge remote feature завершився без конфліктів; Push без force успішний. Причина розходження підтверджена: чинний Fetch+Integrate інтегрує parent, але не upstream самої feature.
+- Підтверджений сценарій: після інтеграції configured parent у чисту feature-гілку частини комітів її upstream бракувало локально. Після Fetch та звичайного merge з upstream звичайний Push пройшов. Fetch+Integrate інтегрує parent і може залишити розходження з upstream самої feature.
 - Потрібне виправлення: враховувати розходження з upstream поточної feature у сценарії Fetch+Integrate, пропонувати безпечне узгодження історій і показувати зрозумілу причину та дію для non-fast-forward. Успішна інтеграція parent не має приховувати невирішене розходження з push destination.
 - Результат 2026-10-25: Fetch+Integrate спочатку узгоджує fetched upstream feature, потім configured parent; конфлікт першого кроку має durable reopen/Continue/Abort. Небезпечний published Rebase відмовляє з пропозицією Merge. Push non-fast-forward пояснює причину й пропонує Fetch Remote for Review. GitFlow та GitFlowSequentialRecovery пройшли без skips; точні ancestry/content/remote та відмова без local ref changes перевірені. Новий пакет готується.

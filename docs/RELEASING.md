@@ -1,5 +1,24 @@
 # GitHub releases
 
+## Current status
+
+Automatic publication is paused. The active workflow builds and verifies only
+Ubuntu x86-64 DEB and AppImage packages, uploaded as Actions artifacts. The
+Fedora, ARM64, and macOS reusable workflows are not called. Keep this configuration
+until the maintainer requests a full matrix.
+
+The release helper requires all eight platform packages, the matching source
+archive, their SHA-256 files, and `Version.txt` (19 files): DEB, RPM and AppImage
+for x86-64 and ARM64, plus DMG for Intel and Apple Silicon. It refuses a partial
+set and validates the source archive's commit and submodule revision manifest.
+Publication must also deliver applicable dependency notices and source materials.
+Do not weaken the artifact contract to publish a partial set implicitly.
+
+The single-DEB process below is retained as historical context; its artifact
+description is superseded by the eight-package contract.
+
+## Historical publication process
+
 The `Git Manager` workflow builds, tests and verifies the Ubuntu package first. A
 push to `main` publishes a release only after both `ubuntu` and `release-contract`
 succeed. Pull requests, other branches, manually dispatched runs and tag pushes

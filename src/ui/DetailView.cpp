@@ -76,7 +76,7 @@ const QString kItalicFmt = "<i>%1</i>";
 const QString kLinkFmt = "<a href='%1'>%2</a>";
 const QString kAuthorFmt = "<b>%1 &lt;%2&gt;</b>";
 const QString kAltFmt = "<span style='color: %1'>%2</span>";
-const QString kUrl = "http://www.gravatar.com/avatar/%1?s=%2&d=mm";
+const QString kUrl = "https://www.gravatar.com/avatar/%1?s=%2&d=mm";
 
 const Qt::TextInteractionFlags kTextFlags =
     Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse;

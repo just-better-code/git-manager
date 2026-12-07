@@ -7,6 +7,43 @@ import {pathToFileURL} from 'node:url';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
+function verifySourceArchive(path, source, cmake) {
+  const directory = 'git-manager/';
+  // Only list members or read two specific files to stdout. Never materialize
+  // archive-controlled paths or follow archive links in the workspace.
+  const tar = (args, maxBuffer) => execFileSync('tar', args, {
+    encoding: 'utf8', maxBuffer, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let members;
+  try {
+    members = tar(['--quoting-style=escape', '-tzf', path], 32 * 1024 * 1024).trimEnd().split('\n');
+  } catch {
+    throw Error('Invalid source archive.');
+  }
+  const entries = new Set(members);
+  if (entries.size !== members.length || members.some(name =>
+    !name.startsWith(directory) || name.split('/').some(part => ['.', '..', '.git'].includes(part)) ||
+    name.split('/')[1] === 'build'))
+    throw Error('Unexpected path in the source archive.');
+  const readMember = name => {
+    if (!entries.has(directory + name)) throw Error(`Missing source archive member: ${name}.`);
+    return tar(['-xOzf', path, '--', directory + name], 1024 * 1024);
+  };
+  if (readMember('CMakeLists.txt') !== cmake) throw Error('Source archive CMakeLists.txt differs from the checked-out project.');
+  if (!entries.has(directory + 'src/app/Gittyup.cpp')) throw Error('Missing application source in the source archive.');
+  const head = execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], {encoding: 'utf8'}).trim();
+  const tree = execFileSync('git', ['-C', source, 'ls-tree', '-rz', head], {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024});
+  let manifest = `Git Manager ${head}\n`;
+  for (const entry of tree.split('\0')) {
+    if (!entry.startsWith('160000 commit ')) continue;
+    const [metadata, module] = entry.split('\t');
+    manifest += `${module} ${metadata.split(' ')[2]}\n`;
+    if (!members.some(name => name.startsWith(directory + module + '/') && !name.endsWith('/')))
+      throw Error(`Missing submodule source in the source archive: ${module}.`);
+  }
+  if (readMember('SOURCE-REVISION.txt') !== manifest) throw Error('Source revision manifest differs from the checked-out commit.');
+}
+
 export async function releaseFiles(directory, source = '.') {
   const names = (await readdir(directory)).sort();
   const version = (await readFile(join(directory, 'Version.txt'), 'utf8')).trim();
@@ -22,9 +59,10 @@ export async function releaseFiles(directory, source = '.') {
   const rpmNames = ['x86_64', 'aarch64'].map(arch => `git-manager-${version}-1.${arch}.rpm`);
   const appImageNames = ['x86_64', 'aarch64'].map(arch => `git-manager_${version}_${arch}.AppImage`);
   const dmgNames = ['arm64', 'x86_64'].map(arch => `git-manager_${version}_${arch}.dmg`);
-  const packageNames = [...debNames, ...rpmNames, ...appImageNames, ...dmgNames];
-  const expected = ['Version.txt', ...packageNames.flatMap(name => [name, `${name}.sha256`])].sort();
-  if (JSON.stringify(names) !== JSON.stringify(expected)) throw Error('Expected exactly eight platform packages, their SHA-256 files and Version.txt.');
+  const sourceName = `git-manager_${version}_source.tar.gz`;
+  const assetNames = [...debNames, ...rpmNames, ...appImageNames, ...dmgNames, sourceName];
+  const expected = ['Version.txt', ...assetNames.flatMap(name => [name, `${name}.sha256`])].sort();
+  if (JSON.stringify(names) !== JSON.stringify(expected)) throw Error('Expected exactly eight platform packages, one source archive, their SHA-256 files and Version.txt.');
   const files = [];
   for (const name of names) {
     const path = join(directory, name);
@@ -33,10 +71,11 @@ export async function releaseFiles(directory, source = '.') {
     files.push({name, bytes, digest: `sha256:${hash(bytes)}`});
   }
   const bytesFor = name => files.find(file => file.name === name).bytes;
-  for (const name of packageNames) {
+  for (const name of assetNames) {
     const checksum = bytesFor(`${name}.sha256`).toString('utf8');
-    if (checksum !== `${hash(bytesFor(name))}  ${name}\n`) throw Error(`Package SHA-256 does not match: ${name}.`);
+    if (checksum !== `${hash(bytesFor(name))}  ${name}\n`) throw Error(`Asset SHA-256 does not match: ${name}.`);
   }
+  verifySourceArchive(join(directory, sourceName), source, cmake);
   for (const name of debNames) {
     const fields = execFileSync('dpkg-deb', ['--field', join(directory, name), 'Package', 'Version', 'Architecture'], {encoding: 'utf8'});
     const metadata = Object.fromEntries(fields.trim().split('\n').map(line => line.split(/:\s+/, 2)));

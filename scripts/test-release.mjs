@@ -13,7 +13,8 @@ const digest = bytes => `sha256:${createHash('sha256').update(bytes).digest('hex
 const platforms = ['git-manager_0.9.0_amd64.deb', 'git-manager-0.9.0-1.x86_64.rpm',
   'git-manager_0.9.0_x86_64.AppImage', 'git-manager_0.9.0_arm64.dmg', 'git-manager_0.9.0_x86_64.dmg',
   'git-manager_0.9.0_arm64.deb', 'git-manager-0.9.0-1.aarch64.rpm', 'git-manager_0.9.0_aarch64.AppImage'];
-const files = [...platforms.flatMap(name => [name, `${name}.sha256`]), 'Version.txt']
+const sourceName = `git-manager_${version}_source.tar.gz`;
+const files = [...[...platforms, sourceName].flatMap(name => [name, `${name}.sha256`]), 'Version.txt']
   .map(name => { const bytes = Buffer.from(`fixture ${name}`); return {name, bytes, digest: digest(bytes)}; });
 
 function server({tag = null, draft, existing = [], annotated = false, failUpload = false, race = false, legacyDigest = false} = {}) {
@@ -133,7 +134,43 @@ test('actual Debian metadata and eight-package transport contract reject missing
     await buildDeb(platforms[0], 'amd64');
     await buildDeb(platforms[5], 'arm64');
     await writeFile(join(artifact, 'Version.txt'), '0.9.0');
-    await writeFile(join(dir, 'CMakeLists.txt'), 'set(GITTYUP_VERSION_MAJOR 0)\nset(GITTYUP_VERSION_MINOR 9)\nset(GITTYUP_VERSION_PATCH 0)\n');
+    const cmake = 'set(GITTYUP_VERSION_MAJOR 0)\nset(GITTYUP_VERSION_MINOR 9)\nset(GITTYUP_VERSION_PATCH 0)\n';
+    await writeFile(join(dir, 'CMakeLists.txt'), cmake);
+    const git = (...args) => execFileSync('git', ['-C', dir, ...args], {encoding: 'utf8'}).trim();
+    git('init', '--quiet');
+    git('add', 'CMakeLists.txt');
+    const module = 'dep/example', moduleOid = 'b'.repeat(40);
+    git('update-index', '--add', '--cacheinfo', `160000,${moduleOid},${module}`);
+    git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '--quiet', '-m', 'Release fixture');
+    const revision = `Git Manager ${git('rev-parse', 'HEAD')}\n${module} ${moduleOid}\n`;
+    const kit = join(dir, 'git-manager');
+    await mkdir(join(kit, module), {recursive: true});
+    await mkdir(join(kit, 'src/app'), {recursive: true});
+    await writeFile(join(kit, 'src/app/Gittyup.cpp'), 'int main() {}\n');
+    await writeFile(join(kit, 'CMakeLists.txt'), cmake);
+    async function packSource() {
+      await writeAsset(sourceName, execFileSync('tar', ['-czf', '-', '-C', dir, 'git-manager']));
+    }
+    await assert.rejects(releaseFiles(artifact, dir), /one source archive/);
+    await writeAsset(sourceName, Buffer.from('corrupt archive with a matching checksum'));
+    await assert.rejects(releaseFiles(artifact, dir), /Invalid source archive/);
+    await packSource();
+    await assert.rejects(releaseFiles(artifact, dir), /Missing submodule source/);
+    await writeFile(join(kit, module, 'example.c'), 'int example;\n');
+    await packSource();
+    await assert.rejects(releaseFiles(artifact, dir), /Missing source archive member: SOURCE-REVISION/);
+    await writeFile(join(kit, 'SOURCE-REVISION.txt'), revision.replace(moduleOid, 'c'.repeat(40)));
+    await packSource();
+    await assert.rejects(releaseFiles(artifact, dir), /revision manifest differs/);
+    await writeFile(join(kit, 'SOURCE-REVISION.txt'), revision);
+    await mkdir(join(kit, '.git'));
+    await packSource();
+    await assert.rejects(releaseFiles(artifact, dir), /Unexpected path/);
+    await rm(join(kit, '.git'), {recursive: true});
+    await packSource();
+    await writeFile(join(artifact, `${sourceName}.sha256`), `${'0'.repeat(64)}  ${sourceName}\n`);
+    await assert.rejects(releaseFiles(artifact, dir), /SHA-256/);
+    await packSource();
     assert.equal((await releaseFiles(artifact, dir)).files.length, files.length);
     await rm(join(artifact, platforms[3]));
     await assert.rejects(releaseFiles(artifact, dir), /eight platform packages/);
