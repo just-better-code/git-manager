@@ -22,31 +22,8 @@ jobs:
     with:
       runner: ubuntu-24.04
       arch: amd64
-  ubuntu-arm64:
-    uses: ./.github/workflows/ubuntu-package.yml
-    with:
-      runner: ubuntu-24.04-arm
-      arch: arm64
-  fedora-x64:
-    uses: ./.github/workflows/fedora-package.yml
-    with:
-      runner: ubuntu-24.04
-      arch: x86_64
-  fedora-arm64:
-    uses: ./.github/workflows/fedora-package.yml
-    with:
-      runner: ubuntu-24.04-arm
-      arch: aarch64
-  macos-arm64:
-    uses: ./.github/workflows/macos-package.yml
-    with:
-      runner: macos-15
-      arch: arm64
-  macos-x64:
-    uses: ./.github/workflows/macos-package.yml
-    with:
-      runner: macos-15-intel
-      arch: x86_64
+  # Other native builds are temporarily paused by request. Their reusable
+  # workflows remain available; publication resumes with the full matrix.
 
   release-contract:
     name: Release validation and retry contracts
@@ -61,34 +38,3 @@ jobs:
           node-version: '24'
       - name: Verify release contracts without network writes
         run: node --test scripts/test-release.mjs
-
-  release:
-    name: Tag and publish the verified main commit
-    needs: [ubuntu-x64, ubuntu-arm64, fedora-x64, fedora-arm64, macos-arm64, macos-x64, release-contract]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    permissions:
-      contents: write
-    concurrency:
-      group: git-manager-release
-      cancel-in-progress: false
-    steps:
-      - name: Checkout the successful commit
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-      - name: Download the exact verified package artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          artifact-ids: ${{ needs.ubuntu-x64.outputs.verified-package-artifact }},${{ needs.ubuntu-arm64.outputs.verified-package-artifact }},${{ needs.fedora-x64.outputs.verified-package-artifact }},${{ needs.fedora-arm64.outputs.verified-package-artifact }},${{ needs.macos-arm64.outputs.verified-package-artifact }},${{ needs.macos-x64.outputs.verified-package-artifact }}
-          merge-multiple: true
-          path: release-artifact
-      - name: Create immutable tag and publish verified assets
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/publish-release.mjs release-artifact
