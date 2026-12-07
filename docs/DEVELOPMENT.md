@@ -50,6 +50,14 @@ MergeDialog має явні flags: Create Merge-Commit = Merge|NoFastForward, Wo
 
 ## Мережеві дії
 
+**Dismiss Pull Recovery** archives the exact reviewed recovery-record bytes and
+keeps saved Git refs intact. It is available in the recovery bar and Pull/Restore
+errors, including on a different branch or with malformed JSON. It never applies
+a stash, changes refs/index/working files, or overwrites an archive. Active Git
+operations and workers disable it; a changed record is refused. B126 fixtures
+cover both perspectives, preservation of dirty/staged/untracked data, stale
+review, and a successful subsequent Pull.
+
 Приватні `refs/git-manager/` не входять у user-facing `Repository::refs()` та `Commit::refs()`: це прибирає службові roots/labels графа без приховування реальних спільних ancestors. Прямий lookup і ReflogRecovery використовують збережені refs. Після ручного завершення Pull conflict та видалення stash активний JSON може бути заархівований лише за валідного exact anchor, чистого status (включно untracked/submodules), оригінальних branch/upstream, HEAD == upstream та відсутності активних операцій. Сам anchor зберігається, JSON перейменовується без перезапису; жодного повторного apply. Перевірки B124 — CommitPublication Main/History і OperationErrors.
 
 Pull автоматично виконує наявний guarded stash/Pull/apply для dirty Index/Working та untracked, зберігаючи recovery record й оригінальний stash. Для unsupported rewrite matching (зокрема merge-історії) та зіставленої rewrite-історії діалог має одну основну кнопку `Synchronize Anyway`: configured integration або native rewrite відповідно. Merge-коміти самі не означають конфлікти. `UseDefaultMergeMessage` обходить редактор повідомлення лише в Pull; standalone Merge поважає свою настройку. Реальні помилки й конфлікти залишаються в штатному recovery. B123 перевірено `PullRebase` та `OperationErrors` на temporary bare remotes; журнали — `build/verification/b123/`.
