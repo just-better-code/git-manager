@@ -4,7 +4,7 @@
 
 - Develop the existing Gittyup-based client: C++17, Qt 6, libgit2. Keep upstream attribution and licenses; do not reconsider the base without a request.
 - Communicate in Ukrainian; never use Russian. Write public documentation and this file in English. Keep en/uk language registration extensible; translation work is deferred.
-- This file contains current instructions only. Put requirements and progress in `docs/BACKLOG.md`, technical details in `docs/DEVELOPMENT.md`, and capability status in `docs/FEATURE-STATUS.md`. Do not add release history or test reports here.
+- This file contains current instructions only. Keep backlog entries brief: the task and its status. Put implementation/verification details in PRs, technical contracts in `docs/DEVELOPMENT.md`, and capability status in `docs/FEATURE-STATUS.md`.
 - Use `git-manager-dev` for project work. Keep the LLM disclosure near the top of README; do not add AI signatures to code or commits.
 
 ## Workflow
@@ -22,8 +22,8 @@
 - Build relevant `test_*` targets before CTest. See `docs/BUILDING.md` for dependencies and focused commands. Prepare Git Flow with `scripts/setup-git-flow.sh` outside offline builds.
 - `make deb:amd64`, `make rpm:arm64`, `make app:amd64`, and `make dmg:arm64` illustrate the format/architecture targets. Make is native-only and offline: no Docker, downloads, package installation, or cross-compilation. CI provisions dependencies separately.
 - Keep matching source/relink archives and third-party notices with distributed binaries. Use a new application patch version for each delivered build; do not add numeric Debian revisions or overwrite published assets.
-- CI currently builds only Ubuntu x64. Do not restore ARM/Fedora/macOS jobs or automatic release publication without a request.
-- Keep the repository private. History rewriting, force-pushes, old-release changes, and public visibility require approval after reviewing `docs/PUBLICATION.md`.
+- CI uses the existing tested Ubuntu/Fedora/macOS workflows on both supported architectures. Do not migrate CI builders to Make or restore automatic release publication without a request.
+- Repository visibility is owner-managed. History rewriting, force-pushes, old-release changes, and visibility changes require an explicit request.
 
 ## Workspace and Git invariants
 

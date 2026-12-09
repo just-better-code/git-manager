@@ -1,5 +1,13 @@
 # Вхідні репорти
 
+## B128 — ARM64 CI secret scanner bootstrap
+
+- Fixed: select the pinned Linux ARM64 archive and its separate SHA-256; keep mandatory history scanning. Bootstrap fixtures and local history scan passed; native ARM64 CI confirmation pending.
+
+## B127 — Відновлення повної матриці CI
+
+- Відновлено всі 6 наявних native jobs / 8 пакетів без зміни перевірених білдерів. Автопублікація лишається вимкненою.
+
 ## B126 — Відкидання застарілого стану Pull з іншої гілки
 
 - **Реалізовано в 0.9.27, передано для особистої перевірки.** Активний JSON попереднього Pull блокував наступний Pull навіть у іншій гілці, а Restore вимагав повернутися в початкову гілку. Додано **Dismiss Pull Recovery** в recovery bar і діалоги Pull/Restore без додаткового підтвердження.

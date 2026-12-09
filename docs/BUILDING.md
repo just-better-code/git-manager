@@ -72,7 +72,8 @@ it cannot be built on Linux. Check the additional redistribution requirements
 in the [third-party notices](THIRD-PARTY.md) before publishing bundled libraries.
 
 Package filenames use the CMake version. Do not reuse a released version for
-different bytes. CI currently invokes only Ubuntu x86-64.
+different bytes. CI invokes the existing Ubuntu, Fedora and macOS builders on
+x86-64 and ARM64.
 
 ## Checks
 
@@ -107,7 +108,7 @@ bash scripts/scan-secrets.sh
 node --test scripts/test-release.mjs
 ```
 
-Secret scanning uses pinned, checksum-verified Gitleaks on Linux x86-64. It scans
+Secret scanning uses pinned, checksum-verified Gitleaks on Linux x86-64 and ARM64. It scans
 locally reachable history with one narrow exception for a fixed test identifier.
 It does not inspect GitHub PR caches, release attachments, or Actions logs.
 [Release process](RELEASING.md)
