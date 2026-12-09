@@ -2,7 +2,7 @@
 
 ## GitHub Actions
 
-За прямою вказівкою користувача 2026-12-07 `build.yml` тимчасово запускає лише Ubuntu x64 package build та легкі release-contract tests. ARM, Fedora й macOS reusable workflows збережені, але не викликаються; автопублікація релізу також призупинена, оскільки її контракт вимагає всі вісім пакетів. Зміна на main — `da7a6479`. GitHub run 47838453712 не стартував runners через account payments/spending limit. Опис повної матриці нижче стосується конфігурації до цієї тимчасової зміни.
+`build.yml` again invokes all six native Ubuntu, Fedora and macOS jobs plus release-contract tests. Automatic release publication remains disabled. The pinned Gitleaks bootstrap supports Linux x86-64 and ARM64 with separate archive checksums.
 
 `.github/workflows/build.yml` оркеструє шість нативних jobs: Ubuntu 24.04 x64/ARM64 (DEB і AppImage), Fedora 43 x64/ARM64 (RPM) та macOS Intel/Apple Silicon (DMG). Контракти публікації виконуються на Ubuntu 26.04. Reusable workflows зберігають один опис для кожної пари архітектур. Checkout має direct submodules (`submodules: true`, без recursive OpenSSL fixtures) і не зберігає credentials. Ubuntu CI готує system Qt/OpenSSL/libssh2/Git та pinned engine, збирає `gittyup` і явний набір test targets. Поточні CTest/Workspace slots перелічені у `ubuntu-package.yml`; це не повний upstream suite з зовнішніми GitHub fixtures. Обов'язкові engine preparation і `--no-tests=error` захищають від порожнього набору перевірок.
 
